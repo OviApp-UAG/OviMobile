@@ -1,6 +1,6 @@
 # OviMobile
 
-Aplicación móvil de **OviApp** para productores y encargados de ranchos ovinos, dentro del proyecto académico de la UAG.
+Aplicación móvil de **OviApp** para productores, encargados y veterinarios dentro de su ámbito autorizado, dentro del proyecto académico de la UAG.
 
 Su propósito es facilitar la captura de información desde el rancho, incluso cuando la cobertura es limitada, y conservar los registros pendientes hasta recuperar conexión.
 
@@ -8,7 +8,7 @@ Su propósito es facilitar la captura de información desde el rancho, incluso c
 
 Repositorio en preparación. Actualmente contiene documentación inicial; todavía no incluye un proyecto Flutter ejecutable, dependencias, pantallas ni pruebas automatizadas.
 
-**Flutter** es la tecnología indicada por el usuario. Las versiones, los dispositivos objetivo y el almacenamiento local siguen por definir.
+La aplicación está definida con **Flutter + Dart** y **SQLite** para persistencia local. Siguen pendientes las versiones, los dispositivos objetivo, la estructura local y los detalles de sincronización.
 
 ## Responsabilidades previstas
 
@@ -33,7 +33,7 @@ Estas reglas resumen el diseño vigente. Consulta sus detalles y excepciones en 
 
 ## Integración y primera entrega
 
-La aplicación consumirá [OviAPI](https://github.com/OviApp-UAG/OviAPI) mediante HTTPS y mantendrá datos locales para las operaciones offline que se acuerden.
+La aplicación consumirá la API REST de [OviAPI](https://github.com/OviApp-UAG/OviAPI), construida con Python y Django REST Framework, sobre HTTPS. La API centraliza autenticación y autorización RBAC con permisos por rancho; el móvil conservará en SQLite los datos locales de las operaciones offline que se acuerden. PostgreSQL y Amazon S3 son los almacenes centrales gestionados por la API.
 
 La demostración académica utilizará datos de prueba y contempla nacimientos, fórmulas de dietas, estados de las borregas y KPIs. La distribución de escenarios entre móvil y web y la lista final de funciones siguen pendientes.
 
@@ -48,6 +48,6 @@ Trabaja en una rama para cada cambio y presenta un pull request con el requisito
 | Repositorio | Responsabilidad | Tecnología indicada |
 | --- | --- | --- |
 | [OviDocs](https://github.com/OviApp-UAG/OviDocs) | Contexto, requisitos, modelos y decisiones del proyecto | Markdown y fuentes documentales |
-| [OviAPI](https://github.com/OviApp-UAG/OviAPI) | Reglas de negocio, permisos y acceso compartido a los datos | Por definir |
-| [OviWeb](https://github.com/OviApp-UAG/OviWeb) | Interfaz web de la asociación ganadera | Django, con comportamiento de PWA previsto |
-| [OviMobile](https://github.com/OviApp-UAG/OviMobile) | Captura y consulta desde el dispositivo del productor o encargado | Flutter |
+| [OviAPI](https://github.com/OviApp-UAG/OviAPI) | Reglas de negocio, permisos y acceso compartido a los datos | Python + Django REST Framework |
+| [OviWeb](https://github.com/OviApp-UAG/OviWeb) | Interfaz web de la asociación ganadera | React + TypeScript + Vite |
+| [OviMobile](https://github.com/OviApp-UAG/OviMobile) | Captura y consulta desde el dispositivo del productor o encargado | Flutter + Dart; SQLite local |
