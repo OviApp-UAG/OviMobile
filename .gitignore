@@ -1,0 +1,84 @@
+# Instrucciones del asistente: conservar solo en cada equipo
+[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
+
+# Variables de entorno locales (las plantillas sí se versionan)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+
+# Archivos del sistema y temporales del editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+~$*
+.~lock.*#
+
+# Registros y directorios temporales locales
+*.log
+/tmp/
+/temp/
+/.cache/
+
+# Dart y Flutter: cachés y artefactos generados
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+build/
+coverage/
+doc/api/
+.widget_preview/
+app.*.symbols
+app.*.map.json
+
+# Android: compilación, configuración local y claves de firma
+.gradle/
+**/android/.cxx/
+**/android/local.properties
+**/android/key.properties
+**/android/captures/
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+*.jks
+*.keystore
+
+# Apple: dependencias y estado local de Xcode
+**/Pods/
+**/.symlinks/
+**/DerivedData/
+**/xcuserdata/
+**/.swiftpm/
+**/Flutter/ephemeral/
+**/ios/Flutter/.last_build_id
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_export_environment.sh
+**/ios/Flutter/App.framework/
+**/ios/Flutter/Flutter.framework/
+**/ios/Flutter/Flutter.podspec
+**/ios/Runner/GeneratedPluginRegistrant.*
+
+# Escritorio: archivos generados por Flutter
+**/windows/flutter/ephemeral/
+**/linux/flutter/ephemeral/
+**/windows/flutter/generated_plugin_registrant.*
+**/windows/flutter/generated_plugins.cmake
+**/linux/flutter/generated_plugin_registrant.*
+**/linux/flutter/generated_plugins.cmake
+**/macos/Flutter/GeneratedPluginRegistrant.swift
+
+# IDE: estado del proyecto generado localmente
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# pubspec.lock y los wrappers de Gradle se conservan en Git.
