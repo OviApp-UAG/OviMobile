@@ -26,6 +26,11 @@ Desktop.ini
 /.cache/
 
 # Dart y Flutter: cachés y artefactos generados
+*.class
+.build/
+.buildlog/
+.history/
+migrate_working_dir/
 .dart_tool/
 .packages
 .flutter-plugins

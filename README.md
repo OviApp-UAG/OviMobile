@@ -1,53 +1,80 @@
 # OviMobile
 
-Aplicación móvil de **OviApp** para productores, encargados y veterinarios dentro de su ámbito autorizado, dentro del proyecto académico de la UAG.
+Aplicación móvil de OviApp para productores, trabajadores y veterinarios autorizados. Base generada con **Flutter 3.50.0 y Dart 3.14.0**, con proyectos nativos de Android e iOS.
 
-Su propósito es facilitar la captura de información desde el rancho, incluso cuando la cobertura es limitada, y conservar los registros pendientes hasta recuperar conexión.
+## Qué incluye
 
-## Estado actual
+- Entrada en lib/main.dart y aplicación/pantalla de bienvenida en lib/app.dart.
+- Tema Material y nombre visible OviApp.
+- Análisis estático y una prueba de arranque de la interfaz.
+- Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
+- Archivos de dependencias, bloqueo y wrappers de Gradle para compartir el proyecto.
 
-Repositorio en preparación. Actualmente contiene documentación inicial; todavía no incluye un proyecto Flutter ejecutable, dependencias, pantallas ni pruebas automatizadas.
+La captura, SQLite, conexión a la API, autenticación, permisos y sincronización todavía no están implementados. No hay datos o cuentas de demostración que aparenten funciones terminadas.
 
-La aplicación está definida con **Flutter + Dart** y **SQLite** para persistencia local. Siguen pendientes las versiones, los dispositivos objetivo, la estructura local y los detalles de sincronización.
+## Preparar el equipo
 
-## Responsabilidades previstas
+Instala [Flutter 3.50.0](https://docs.flutter.dev/install/archive) y agrega su carpeta bin al PATH. Dart viene incluido en ese SDK. Comprueba:
 
-- Consultar el inventario y la ficha de cada animal.
-- Capturar nacimientos, parentesco, fotografías y pesajes incluidos en el alcance.
-- Registrar los eventos sanitarios autorizados.
-- Consultar dietas, estados de los animales y avisos de destete.
-- Conservar capturas pendientes y sincronizarlas automáticamente al recuperar conexión.
-- Distinguir lo guardado en el dispositivo de lo confirmado para el rancho.
+```powershell
+flutter --version
+flutter doctor
+```
 
-El trabajador participa en un único rancho y opera en las secciones autorizadas por su dueño. Las funciones concretas de la primera entrega deben cerrarse en la documentación del proyecto.
+Para Android necesitas Android Studio, Android SDK y un teléfono Android 10 o posterior con depuración USB, o un emulador. Completa las licencias cuando corresponda:
 
-## Reglas que guían la experiencia
+```powershell
+flutter doctor --android-licenses
+```
 
-- El productor no modifica directamente un nacimiento una vez registrado; solicita la corrección a la asociación con evidencia.
-- El alta directa de nacimientos corresponde al mismo mes calendario; el tratamiento exacto de capturas offline al cierre sigue pendiente.
-- Un destete parcial mantiene a la madre en lactancia hasta que todas sus crías hayan sido destetadas.
-- Las capturas pendientes se conservan hasta recuperar conexión, con límites y recuperación aún por especificar.
-- El orden de conflictos y la revocación de acceso en dispositivos desconectados requieren definición antes de implementar.
+La compilación de iOS requiere macOS, Xcode y las herramientas que indique flutter doctor. No se puede generar un IPA desde Windows. Referencia: [instalación y plataformas de Flutter](https://docs.flutter.dev/install).
 
-Estas reglas resumen el diseño vigente. Consulta sus detalles y excepciones en [OviDocs](https://github.com/OviApp-UAG/OviDocs).
+## Instalar y ejecutar
 
-## Integración y primera entrega
+Desde la raíz del repositorio:
 
-La aplicación consumirá la API REST de [OviAPI](https://github.com/OviApp-UAG/OviAPI), construida con Python y Django REST Framework, sobre HTTPS. La API centraliza autenticación y autorización RBAC con permisos por rancho; el móvil conservará en SQLite los datos locales de las operaciones offline que se acuerden. PostgreSQL y Amazon S3 son los almacenes centrales gestionados por la API.
+```powershell
+flutter pub get
+flutter devices
+flutter run -d <id-del-dispositivo>
+```
 
-La demostración académica utilizará datos de prueba y contempla nacimientos, fórmulas de dietas, estados de las borregas y KPIs. La distribución de escenarios entre móvil y web y la lista final de funciones siguen pendientes.
+Sustituye <id-del-dispositivo> por el identificador que muestre flutter devices. No necesitas ejecutar flutter create otra vez ni crear un segundo proyecto dentro de este.
 
-## Desarrollo y colaboración
+## Comprobaciones
 
-Las instrucciones de instalación, configuración y ejecución se incorporarán cuando exista una implementación y se definan sus dependencias.
+El análisis y la prueba de interfaz pueden ejecutarse sin teléfono ni SDK Android:
 
-Trabaja en una rama para cada cambio y presenta un pull request con el requisito relacionado, el propósito y la validación realizada. Antes de implementar sincronización, consulta las decisiones pendientes sobre tiempo, conflictos y envío parcial de fotografías.
+```powershell
+dart format --output=none --set-exit-if-changed lib test
+flutter analyze
+flutter test
+```
 
-## Repositorios del proyecto
+Con Android configurado, un APK de desarrollo se genera con:
 
-| Repositorio | Responsabilidad | Tecnología indicada |
-| --- | --- | --- |
-| [OviDocs](https://github.com/OviApp-UAG/OviDocs) | Contexto, requisitos, modelos y decisiones del proyecto | Markdown y fuentes documentales |
-| [OviAPI](https://github.com/OviApp-UAG/OviAPI) | Reglas de negocio, permisos y acceso compartido a los datos | Python + Django REST Framework |
-| [OviWeb](https://github.com/OviApp-UAG/OviWeb) | Interfaz web de la asociación ganadera | React + TypeScript + Vite |
-| [OviMobile](https://github.com/OviApp-UAG/OviMobile) | Captura y consulta desde el dispositivo del productor o encargado | Flutter + Dart; SQLite local |
+```powershell
+flutter build apk --debug
+```
+
+No hay firma de publicación configurada. Los identificadores com.oviapp.ovimobile son de desarrollo y deben confirmarse antes de publicar en tiendas.
+
+## Estructura
+
+```text
+lib/main.dart       Arranque
+lib/app.dart        Aplicación, tema y pantalla inicial
+test/app_test.dart  Prueba de arranque
+android/            Proyecto nativo, Android 10+, wrappers de Gradle
+ios/                Proyecto nativo de iOS
+pubspec.yaml        Dependencias y versión de la aplicación
+pubspec.lock        Dependencias resueltas; conservar en Git
+```
+
+Se mantiene material_ui, usado por la plantilla oficial de esta versión de Flutter. No mezcles tipos de material_ui con los del antiguo flutter/material.dart. Referencia: [migración de los componentes Material](https://docs.flutter.dev/release/breaking-changes/material-ui-and-cupertino-ui).
+
+## Integración y colaboración
+
+El móvil consumirá [OviAPI](https://github.com/OviApp-UAG/OviAPI) por HTTPS. SQLite se incorporará como almacenamiento local según las reglas de cola, permisos y acuses del [SRS de OviDocs](https://github.com/OviApp-UAG/OviDocs/blob/main/requerimientos/REQUERIMIENTOS.md). La pantalla inicial no guarda datos ni realiza llamadas a la API.
+
+Las claves, rutas locales, cachés y firmas quedan excluidas de Git. Conserva pubspec.lock, .metadata y los wrappers de Gradle. Trabaja en una rama por cambio y abre un PR hacia testing conforme al flujo del equipo.
