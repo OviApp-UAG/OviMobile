@@ -1,0 +1,180 @@
+# Verificaciones de OviMobile
+
+Qué se comprueba, cómo repetirlo en otro equipo y qué evidencia hay hasta hoy. Corresponde a MOB-003 y a RNF-01 (compatibilidad), RNF-03 (que otra persona pueda repetirlo sin ayuda del autor) y RNF-07 (integridad de la cola) del SRS.
+
+Los comandos suponen que estás en la raíz del repositorio y que `flutter` y `dart` están en el PATH. Si no lo están, usa la ruta completa del `dart` de tu SDK de Flutter (por ejemplo `C:\src\flutter\bin\dart.bat`); las herramientas localizan Flutter a partir de él.
+
+## Resumen
+
+| Comprobación | Dónde corre | Qué demuestra |
+|---|---|---|
+| Formato, análisis y pruebas de host | Cualquier equipo y CI | El código compila, sigue el estilo y pasa las pruebas con SQLite sin cifrar y dobles del almacén de claves |
+| Compilación del APK de depuración | Equipo con Android SDK y CI | El proyecto nativo y sus dependencias compilan |
+| Pruebas de integración | Teléfono o emulador | SQLCipher y el almacén seguro reales: cifrado, separación por cuenta, persistencia y cambio de cuenta |
+| Ensayo de cierre y reinicio | Teléfono o emulador | Matar el proceso en plena captura no pierde, duplica ni deja a medias la cola ni el borrador |
+
+## Una sola orden
+
+```powershell
+dart run tool/verificar.dart
+```
+
+Corre, en este orden, formato (`lib`, `test`, `integration_test`, `tool`), `flutter analyze` y `flutter test`, aunque alguno falle, y termina con una tabla de resultados. Opciones:
+
+| Opción | Efecto |
+|---|---|
+| `--dispositivo <serial>` | Agrega las pruebas de integración y el ensayo de cierre y reinicio en ese teléfono o emulador. El serial es el que muestra `flutter devices` |
+| `--permitir-desinstalar` | Se pasa al ensayo; ver la advertencia de abajo |
+| `--apk` | Agrega `flutter build apk --debug`. Va al final para que el `app-debug.apk` que queda en `build/` sea el de la aplicación y no el de las pruebas |
+| `--ayuda` | Muestra el uso |
+
+Los pasos de dispositivo y de compilación se omiten si falló formato, análisis o pruebas de host.
+
+Códigos de salida, iguales en `verificar.dart` y `ensayo_reinicio.dart`: `0` todo lo ejecutado pasó; `1` alguna comprobación falló; `2` el entorno no permitió ejecutar (no hay dispositivo, falla la compilación, falta Flutter); `64` argumentos incorrectos.
+
+En Windows, si Gradle falla con «Unable to establish loopback connection», define antes una carpeta temporal corta y sin espacios:
+
+```powershell
+New-Item -ItemType Directory -Force C:\src\tmp | Out-Null
+$env:JAVA_TOOL_OPTIONS = '-Djdk.net.unixdomain.tmpdir=C:\src\tmp'
+```
+
+## Verificación automática en GitHub
+
+`.github/workflows/verificaciones.yml` corre `dart run tool/verificar.dart --apk` en cada Pull Request hacia `testing` o `main`, y a mano desde la pestaña Actions. Usa Flutter 3.50.0 (fijado en el archivo), Java 17 y solo acciones oficiales de GitHub; no usa secretos. Deja el APK de depuración como artefacto durante 7 días.
+
+No corre pruebas en dispositivo: en emulador de CI son lentas e inestables. Esas se ejecutan a mano y su evidencia se registra en este documento.
+
+**Estado:** el flujo todavía no se ha ejecutado en GitHub; su primera corrida será la del Pull Request que lo agrega. Hasta ver esa corrida en verde no debe darse por comprobado. El repositorio es privado y cada corrida consume minutos de Actions de la organización.
+
+## Pruebas de integración en dispositivo
+
+```powershell
+flutter test integration_test -d <serial>
+```
+
+| Archivo | Qué comprueba |
+|---|---|
+| `integration_test/local_store_device_test.dart` | La base se crea cifrada, se relee tras cerrar, no abre con otra clave ni se borra por intentarlo, y otra cuenta obtiene archivo y clave distintos |
+| `integration_test/account_switch_persistence_test.dart` | La cuenta A encola y guarda borradores en dos ranchos; la cuenta B, en el mismo teléfono, no ve nada de A; al volver, A conserva todo con los mismos estados. Lo mismo con `SessionController` y `LocalStoreController` reales, incluido que cambiar de rancho no reabre la base |
+
+Usan cuentas y ranchos sintéticos y borran sus archivos y claves al terminar.
+
+> **Advertencia:** `flutter test integration_test` instala un APK de pruebas con el mismo identificador que la aplicación (`com.oviapp.ovimobile`) y lo **desinstala al terminar**, junto con sus datos locales. No lo corras en un teléfono que tenga capturas sin sincronizar.
+
+## Ensayo de cierre y reinicio durante una captura
+
+```powershell
+dart run tool/ensayo_reinicio.dart --dispositivo <serial>
+```
+
+Todavía no hay formularios de captura, así que la captura se ejercita en la capa real de almacenamiento. El script compila e instala una herramienta de pruebas (`tool/restart_rehearsal/main.dart`, que en pantalla dice que no es la aplicación) y repite este ciclo:
+
+1. La herramienta abre la base cifrada de una cuenta sintética, informa por logcat todo lo que encuentra y sigue capturando: guarda un borrador y encola una operación, una tras otra, cada 15 ms. Acusa cada escritura solo después de que quedó guardada.
+2. Tras al menos 15 operaciones acusadas, y con un retraso aleatorio, el script mata el proceso con `adb shell am force-stop`.
+3. Al relanzarla, el script compara lo que la herramienta encuentra con lo que había acusado.
+
+Comprobaciones en cada arranque:
+
+1. Toda operación acusada antes del cierre sigue en la cola.
+2. La cola es exactamente la secuencia 1..m: sin huecos, sin repetidas y con el mismo conteo que informa `pendingCount`.
+3. Cada operación se lee completa y cuadra con su suma de verificación.
+4. El borrador existe y no retrocedió respecto del último guardado acusado.
+5. La base abre con la misma clave del almacén seguro.
+6. Ninguna operación es rechazada como duplicada al continuar.
+
+Opciones:
+
+| Opción | Efecto |
+|---|---|
+| `--ciclos N` | Número de cierres forzados; 3 por omisión |
+| `--modo debug\|release` | Modo de compilación de la herramienta; `release` ejercita SQLCipher y el almacén seguro con R8 |
+| `--reinicio-dispositivo` | Agrega un ciclo que reinicia el teléfono (`adb reboot`) en vez de cerrar la app, para comprobar que la clave sobrevive al reinicio |
+| `--permitir-desinstalar` | Permite continuar si `com.oviapp.ovimobile` ya está instalado |
+| `--evidencia <carpeta>` | Dónde escribir la evidencia; `build/evidencia` por omisión |
+
+> **Advertencia:** la herramienta usa el mismo identificador que la aplicación y el script la desinstala al terminar. Si la aplicación ya está instalada, el script se niega a continuar; con `--permitir-desinstalar` la desinstala primero y **se pierden sus datos locales**. Úsalo solo en un teléfono o emulador de pruebas.
+
+El APK de la herramienta queda en `build/ensayo/`, no en la carpeta del APK de la aplicación.
+
+### Evidencia que genera
+
+Cada corrida escribe en `build/evidencia/` un Markdown con fecha y hora de la Ciudad de México, commit, modo, condiciones del dispositivo, una fila por arranque y el veredicto, más el logcat filtrado de cada arranque. `build/` no se versiona: copia a `docs/evidencia/` el Markdown de las corridas que deban conservarse. Los `.log` quedan fuera de Git por la regla `*.log`; consérvalos aparte si documentan un fallo.
+
+### Cómo saber que el ensayo sí detecta fallos
+
+Se comprobó provocando una pérdida: mientras corría el ensayo, justo después del primer cierre se borraron los datos de la app con `adb shell pm clear com.oviapp.ovimobile`. El script terminó con código `1` e informó «Se perdieron 19 operaciones acusadas antes del cierre: seq 1…19» y «El borrador desapareció». Evidencia: [`evidencia/ensayo-reinicio-20261119-140342-falla-inducida.md`](evidencia/ensayo-reinicio-20261119-140342-falla-inducida.md).
+
+## Pruebas de host relacionadas
+
+Corren con `flutter test`, sin teléfono:
+
+| Archivo | Qué comprueba |
+|---|---|
+| `test/storage/restart_resilience_test.dart` | Encolar 20 veces la misma operación deja una sola fila, en secuencia, tras reabrir y en simultáneo (RNF-07, lado local). Una conexión nueva sin `close()` y una copia del disco de un proceso muerto conservan cola y borrador. Una transacción cortada a medias no deja operaciones parciales |
+| `test/storage/account_separation_test.dart` | Separación por cuenta y conservación de pendientes al cerrar sesión (A-22) |
+| `test/storage/local_store_controller_test.dart` | Apertura y cierre del almacén al cambiar de sesión, incluida la secuencia A → B → A |
+| `test/storage/migrations_test.dart` | Migraciones, incluida una que falla a la mitad sin perder pendientes |
+
+Estas pruebas usan SQLite sin cifrar y dobles del almacén de claves; no sustituyen a las de dispositivo.
+
+## Dispositivos ensayados
+
+| Dispositivo | Android | Pruebas de integración | Ensayo debug | Ensayo release | Reinicio del dispositivo |
+|---|---|---|---|---|---|
+| Emulador «Medium Phone», x86_64, 3.82 GiB de RAM | 17 (API 37) | Pasan | Pasa | Pasa | **No concluyó** |
+| Android 10 (API 29), el mínimo declarado | — | Sin probar | Sin probar | Sin probar | Sin probar |
+| Teléfono físico | — | Sin probar | Sin probar | Sin probar | Sin probar |
+
+El ciclo con `--reinicio-dispositivo` no concluyó en el emulador: tras `adb reboot` el emulador dejó de responder y el script terminó con código `2` a los 6 minutos. Los tres cierres forzados previos de esa corrida sí pasaron. Es una limitación de ese emulador ante el reinicio iniciado desde Android; la supervivencia de la clave al reinicio queda **sin verificar** y debe ensayarse en un teléfono físico.
+
+## Registro de evidencia
+
+| Fecha (Ciudad de México) | Base del código | Dispositivo | Comando | Resultado |
+|---|---|---|---|---|
+| 2026-11-19 14:10 | `755b5ba` más los cambios de MOB-003 aún sin commit | Emulador Android 17 | `dart run tool/verificar.dart --apk --dispositivo emulator-5554` | Código 0. Formato: 54 archivos sin cambios. Análisis: sin problemas. Host: 150 pasan, 1 omitida. Integración: 3 pasan. Ensayo debug: 3 cierres, 54 operaciones íntegras. APK de depuración compilado. [Evidencia](evidencia/ensayo-reinicio-20261119-141025-debug.md) |
+| 2026-11-19 14:12 | Igual | Emulador Android 17 | `dart run tool/ensayo_reinicio.dart --dispositivo emulator-5554 --modo release` | Código 0. 3 cierres, 55 operaciones íntegras; un cierre cayó entre guardar el borrador y encolar. [Evidencia](evidencia/ensayo-reinicio-20261119-141217-release.md) |
+| 2026-11-19 14:03 | Igual | Emulador Android 17 | Ensayo con `pm clear` provocado tras el primer cierre | Código 1, como se esperaba. [Evidencia](evidencia/ensayo-reinicio-20261119-140342-falla-inducida.md) |
+| 2026-11-19 | Igual | Emulador Android 17 | Ensayo con `--reinicio-dispositivo` | Código 2: el emulador no volvió tras `adb reboot`. Sin verificar |
+
+La prueba de host omitida es la comprobación opcional contra un OviAPI real (`test/integration/oviapi_health_test.dart`), que solo corre si se define `OVIAPI_TEST_BASE_URL`.
+
+Al agregar una fila, anota el commit exacto y si el árbol tenía cambios sin commit; el Markdown de evidencia ya lo incluye.
+
+## Condiciones de dispositivo para reproducir un fallo
+
+Un fallo de persistencia depende del teléfono. Al reportarlo incluye todo lo siguiente; el ensayo ya lo recoge en su evidencia, así que basta adjuntar ese Markdown y sus `.log`.
+
+| Dato | Cómo obtenerlo |
+|---|---|
+| Commit y cambios sin commit | `git rev-parse --short HEAD` y `git status --short` |
+| Modo de compilación | debug, profile o release |
+| Fabricante y modelo | `adb shell getprop ro.product.manufacturer` y `ro.product.model` |
+| Versión de Android y nivel de API | `adb shell getprop ro.build.version.release` y `ro.build.version.sdk` |
+| Arquitectura | `adb shell getprop ro.product.cpu.abi` |
+| Emulador o físico | `adb shell getprop ro.kernel.qemu` |
+| RAM total | `adb shell cat /proc/meminfo` (línea `MemTotal`) |
+| Espacio libre | `adb shell df -h /data` |
+| Pantalla y densidad | `adb shell wm size` y `adb shell wm density` |
+| Tamaño de letra | `adb shell settings get system font_scale` |
+| Idioma y zona horaria | `adb shell getprop persist.sys.locale` y `persist.sys.timezone` |
+| Bloqueo de pantalla | Si el teléfono tiene PIN, patrón o huella, y si estaba desbloqueado al fallar |
+| Cómo se cerró la app | Cierre forzado, deslizar desde recientes, reinicio, batería agotada o falta de espacio |
+
+Además: el comando exacto, qué se esperaba, qué ocurrió y el logcat del momento:
+
+```powershell
+adb -s <serial> logcat -d -v time flutter:V AndroidRuntime:E *:S > fallo.txt
+```
+
+No incluyas datos reales de ranchos, animales o personas en un reporte: las pruebas y el ensayo solo usan datos sintéticos.
+
+## Límites de lo comprobado
+
+- Solo se ha ensayado en un emulador con Android 17. Falta Android 10, que es el mínimo declarado, y falta cualquier teléfono físico (RNF-01).
+- No está verificado que la clave del almacén seguro sobreviva al reinicio del teléfono.
+- El ensayo cierra el proceso con `force-stop`. No cubre batería agotada, falta de espacio ni reloj alterado, que el SRS 10.1 también pide para QA.
+- La captura del ensayo es sintética y ocurre en la capa de almacenamiento, porque aún no existen formularios. Cuando existan, el ensayo debe repetirse sobre un formulario real.
+- La parte de RNF-07 que depende del servidor (repetir un envío 20 veces, perder un acuse, procesar 1,000 pendientes en 5 minutos) no puede comprobarse hasta que exista la sincronización.
+- El flujo de GitHub Actions no se ha ejecutado todavía.
+- No se ha compilado ni probado el APK de publicación de la aplicación; el ensayo en `release` usa la firma de depuración.

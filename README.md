@@ -161,24 +161,48 @@ OviAPI rechaza los hosts que no están en su lista: para usarlo desde el emulado
 
 ## Comprobaciones
 
-El análisis y las pruebas pueden ejecutarse sin teléfono ni SDK Android:
+Una sola orden corre formato, análisis y pruebas de host, sin teléfono ni SDK de Android, y termina con una tabla de resultados:
 
 ```powershell
-dart format --output=none --set-exit-if-changed lib test integration_test
+dart run tool/verificar.dart
+```
+
+Con `--dispositivo <serial>` agrega las pruebas de integración y el ensayo de cierre y reinicio en un teléfono o emulador; con `--apk`, la compilación del APK de depuración. Las mismas comprobaciones corren en GitHub en cada Pull Request hacia `testing` o `main` (`.github/workflows/verificaciones.yml`). El detalle, la evidencia registrada, los dispositivos ensayados y los datos que hay que reunir para reproducir un fallo están en [docs/VERIFICACIONES.md](docs/VERIFICACIONES.md).
+
+Los pasos sueltos equivalentes son:
+
+```powershell
+dart format --output=none --set-exit-if-changed lib test integration_test tool
 flutter analyze
 flutter test
 ```
 
-Las pruebas del almacenamiento local (`test/storage/`) corren en el equipo con `sqflite_common_ffi` (SQLite sin cifrado) y dobles del almacén de claves; no necesitan teléfono. Cubren migraciones (incluida una v2 que falla a la mitad sin perder pendientes), separación por rancho y por cuenta (A-22), cola y acuses, descargas y el controlador.
+Las pruebas del almacenamiento local (`test/storage/`) corren en el equipo con `sqflite_common_ffi` (SQLite sin cifrado) y dobles del almacén de claves; no necesitan teléfono. Cubren migraciones (incluida una v2 que falla a la mitad sin perder pendientes), separación por rancho y por cuenta (A-22), cola y acuses, descargas, el controlador, y la resistencia a reintentos y cierres abruptos (20 intentos de la misma operación dejan una sola; una transacción cortada no deja operaciones a medias).
 
 ### Prueba del almacenamiento en dispositivo
 
-`integration_test/local_store_device_test.dart` usa las implementaciones **reales** (SQLCipher y el almacén seguro de Android) y comprueba: que la base de una cuenta se crea, guarda y relee tras cerrar; que el archivo en disco no empieza con `SQLite format 3` ni contiene el texto guardado; que una clave incorrecta no lo abre ni lo borra; que la clave está en el almacén seguro y no en la base; y que otra cuenta obtiene archivo y clave distintos sin ver nada de la primera. Al terminar borra sus archivos y claves ficticios. Con un emulador o teléfono conectado:
+`integration_test/local_store_device_test.dart` usa las implementaciones **reales** (SQLCipher y el almacén seguro de Android) y comprueba: que la base de una cuenta se crea, guarda y relee tras cerrar; que el archivo en disco no empieza con `SQLite format 3` ni contiene el texto guardado; que una clave incorrecta no lo abre ni lo borra; que la clave está en el almacén seguro y no en la base; y que otra cuenta obtiene archivo y clave distintos sin ver nada de la primera. Al terminar borra sus archivos y claves ficticios.
+
+`integration_test/account_switch_persistence_test.dart` comprueba, también con las implementaciones reales, la persistencia y el cambio de cuenta: lo que una cuenta encola y guarda en dos ranchos no lo ve otra cuenta en el mismo teléfono, y sigue íntegro al volver.
+
+Esta orden instala un APK de pruebas con el identificador de la aplicación y lo desinstala al terminar, con sus datos locales: no la corras en un teléfono con capturas sin sincronizar. Con un emulador o teléfono conectado:
 
 ```powershell
 $env:JAVA_TOOL_OPTIONS = '-Djdk.net.unixdomain.tmpdir=C:\src\tmp'
 flutter test integration_test -d emulator-5554
 ```
+
+### Ensayo de cierre y reinicio durante una captura
+
+`tool/ensayo_reinicio.dart` instala una herramienta de pruebas que guarda un borrador y encola operaciones sin parar en la base cifrada real, mata el proceso con `am force-stop` en plena captura y, al relanzarla, comprueba que nada de lo guardado se perdió, se duplicó o quedó a medias. Deja la evidencia, con las condiciones del dispositivo, en `build/evidencia/`:
+
+```powershell
+dart run tool/ensayo_reinicio.dart --dispositivo emulator-5554
+```
+
+Si la aplicación ya está instalada en ese dispositivo el ensayo se niega a correr, porque al terminar desinstala el paquete; `--permitir-desinstalar` lo autoriza y borra los datos locales de esa instalación. El 19 de noviembre de 2026 pasó en emulador con Android 17, en debug y en release. Opciones, resultados y límites: [docs/VERIFICACIONES.md](docs/VERIFICACIONES.md).
+
+### Compilación
 
 Con Android configurado, un APK de desarrollo se genera con:
 
@@ -205,7 +229,7 @@ El 19 de noviembre de 2026 se instaló el APK de depuración en un emulador «Me
 - Con el tamaño de letra del sistema al 200 % (`adb shell settings put system font_scale 2.0`) no hay desbordes y ambas pestañas siguen alcanzables.
 - El árbol de accesibilidad expone los textos de la barra de contexto, los avisos y las pestañas en español («Pestaña 1 de 2»); «Reintentar» mide 131 × 48 dp.
 
-No se ha probado en un teléfono físico ni en otras versiones de Android; el mínimo declarado sigue siendo Android 10 (API 29).
+No se ha probado en un teléfono físico ni en otras versiones de Android; el mínimo declarado sigue siendo Android 10 (API 29). La tabla de dispositivos ensayados está en [docs/VERIFICACIONES.md](docs/VERIFICACIONES.md).
 
 ### Comprobación contra un OviAPI real
 
@@ -259,13 +283,23 @@ test/config/                    Pruebas de configuración
 test/api/                       Pruebas del cliente y del lector del contrato
 test/session/                   Pruebas del contexto de cuenta y rancho
 test/storage/                   Pruebas de migraciones, repositorios,
-                                separación por cuenta y controlador
+                                separación por cuenta, controlador y
+                                resistencia a reintentos y cierres abruptos
 test/widgets/                   Pruebas de navegación, conexión, 360 px,
                                 accesibilidad y aviso de almacenamiento
 test/integration/               Comprobación opcional contra un OviAPI real
 test/app_test.dart              Prueba de arranque
 test/auth_test.dart             Pruebas de acceso y verificación simulados
-integration_test/               Prueba del almacenamiento cifrado en dispositivo
+integration_test/               Pruebas en dispositivo: almacenamiento cifrado,
+                                persistencia y cambio de cuenta
+tool/verificar.dart             Una sola orden para todas las comprobaciones
+tool/ensayo_reinicio.dart       Ensayo de cierre y reinicio en dispositivo
+tool/restart_rehearsal/         Herramienta de pruebas que usa el ensayo; no es
+                                parte de la aplicación
+tool/src/environment.dart       Localiza Flutter y adb, y ejecuta procesos
+docs/VERIFICACIONES.md          Comprobaciones, evidencia y dispositivos ensayados
+docs/evidencia/                 Evidencia conservada de los ensayos
+.github/workflows/              Verificación automática en cada Pull Request
 android/                        Proyecto nativo, Android 10+, wrappers de Gradle,
                                 sin copias de seguridad
 ios/                            Proyecto nativo de iOS
