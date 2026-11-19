@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show AutofillHints, TextInput;
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_services.dart';
@@ -78,7 +79,10 @@ class _AuthPageState extends State<AuthPage> {
       };
     });
 
-    if (result == AccessResult.preview) _password.clear();
+    if (result == AccessResult.preview) {
+      TextInput.finishAutofillContext(shouldSave: false);
+      _password.clear();
+    }
     if (result == AccessResult.preview && widget.register) {
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
@@ -134,85 +138,98 @@ class _AuthPageState extends State<AuthPage> {
       body: SafeArea(
         child: Form(
           key: _form,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text('Modo de prueba. Usa datos de ejemplo.'),
-                const SizedBox(height: 16),
-                if (widget.register) ...[
-                  TextFormField(
-                    controller: _name,
-                    enabled: !_loading,
-                    decoration: const InputDecoration(labelText: 'Nombre'),
-                    validator: (value) {
-                      final length = (value ?? '').trim().runes.length;
-                      if (length == 0) return 'Escribe tu nombre.';
-                      if (length < 2 || length > 120) {
-                        return 'Usa entre 2 y 120 caracteres.';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                TextFormField(
-                  controller: _identifier,
-                  enabled: !_loading,
-                  decoration: InputDecoration(
-                    labelText: widget.register
-                        ? 'Correo electrónico'
-                        : 'Teléfono o correo electrónico',
-                    helperText: widget.register
-                        ? null
-                        : 'Para teléfono, incluye + y código de país.',
-                  ),
-                  keyboardType: widget.register
-                      ? TextInputType.emailAddress
-                      : TextInputType.text,
-                  autocorrect: false,
-                  validator: widget.register ? _emailError : _identifierError,
-                ),
-                if (widget.register) ...[
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _phone,
-                    enabled: !_loading,
-                    decoration: const InputDecoration(
-                      labelText: 'Teléfono',
-                      helperText: 'Incluye + y código de país, sin espacios.',
+          child: AutofillGroup(
+            onDisposeAction: AutofillContextAction.cancel,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Modo de prueba. Usa datos de ejemplo.'),
+                  const SizedBox(height: 16),
+                  if (widget.register) ...[
+                    TextFormField(
+                      controller: _name,
+                      autofillHints: const [AutofillHints.name],
+                      enabled: !_loading,
+                      decoration: const InputDecoration(labelText: 'Nombre'),
+                      validator: (value) {
+                        final length = (value ?? '').trim().runes.length;
+                        if (length == 0) return 'Escribe tu nombre.';
+                        if (length < 2 || length > 120) {
+                          return 'Usa entre 2 y 120 caracteres.';
+                        }
+                        return null;
+                      },
                     ),
-                    keyboardType: TextInputType.phone,
-                    validator: (value) {
-                      final phone = (value ?? '').trim();
-                      if (phone.isEmpty) return 'Escribe tu teléfono.';
-                      if (!_phoneFormat.hasMatch(phone)) {
-                        return 'Usa + y hasta 15 dígitos, con código de país.';
-                      }
-                      return null;
-                    },
+                    const SizedBox(height: 12),
+                  ],
+                  TextFormField(
+                    controller: _identifier,
+                    autofillHints: widget.register
+                        ? const [AutofillHints.email]
+                        : const [AutofillHints.username],
+                    enabled: !_loading,
+                    decoration: InputDecoration(
+                      labelText: widget.register
+                          ? 'Correo electrónico'
+                          : 'Teléfono o correo electrónico',
+                      helperText: widget.register
+                          ? null
+                          : 'Para teléfono, incluye + y código de país.',
+                    ),
+                    keyboardType: widget.register
+                        ? TextInputType.emailAddress
+                        : TextInputType.text,
+                    autocorrect: false,
+                    validator: widget.register ? _emailError : _identifierError,
+                  ),
+                  if (widget.register) ...[
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _phone,
+                      autofillHints: const [AutofillHints.telephoneNumber],
+                      enabled: !_loading,
+                      decoration: const InputDecoration(
+                        labelText: 'Teléfono',
+                        helperText: 'Incluye + y código de país, sin espacios.',
+                      ),
+                      keyboardType: TextInputType.phone,
+                      validator: (value) {
+                        final phone = (value ?? '').trim();
+                        if (phone.isEmpty) return 'Escribe tu teléfono.';
+                        if (!_phoneFormat.hasMatch(phone)) {
+                          return 'Usa + y hasta 15 dígitos, con código de país.';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _password,
+                    autofillHints: widget.register
+                        ? const [AutofillHints.newPassword]
+                        : const [AutofillHints.password],
+                    enabled: !_loading,
+                    decoration: const InputDecoration(labelText: 'Contraseña'),
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    validator: _passwordError,
+                  ),
+                  const SizedBox(height: 24),
+                  if (_loading) const LinearProgressIndicator(),
+                  if (_message case final message?)
+                    Semantics(liveRegion: true, child: Text(message)),
+                  FilledButton(
+                    onPressed: _loading ? null : _submit,
+                    child: Text(
+                      widget.register ? 'Continuar' : 'Iniciar sesión',
+                    ),
                   ),
                 ],
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _password,
-                  enabled: !_loading,
-                  decoration: const InputDecoration(labelText: 'Contraseña'),
-                  obscureText: true,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  validator: _passwordError,
-                ),
-                const SizedBox(height: 24),
-                if (_loading) const LinearProgressIndicator(),
-                if (_message case final message?)
-                  Semantics(liveRegion: true, child: Text(message)),
-                FilledButton(
-                  onPressed: _loading ? null : _submit,
-                  child: Text(widget.register ? 'Continuar' : 'Iniciar sesión'),
-                ),
-              ],
+              ),
             ),
           ),
         ),

@@ -20,13 +20,20 @@ class PreviewAuthServices implements AccessService, ContactVerificationService {
   }) => Future.delayed(_delay, () => AccessResult.preview);
 
   @override
-  Future<bool> sendCode(ContactChannel channel, String contact) =>
-      Future.delayed(_delay, () => true);
+  Future<VerificationSendResult> sendCode(
+    ContactChannel channel,
+    String contact,
+  ) => Future.delayed(_delay, () => VerificationSendResult.sent);
 
   @override
-  Future<bool> verifyCode(
+  Future<VerificationResult> verifyCode(
     ContactChannel channel,
     String contact,
     String code,
-  ) => Future.delayed(_delay, () => code == '123456');
+  ) => Future.delayed(
+    _delay,
+    () => code == '123456'
+        ? VerificationResult.verified
+        : VerificationResult.invalidCode,
+  );
 }

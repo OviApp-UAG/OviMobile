@@ -67,6 +67,52 @@ void main() {
     expect(find.text('Escribe un correo electrónico válido.'), findsOneWidget);
   });
 
+  for (final (register, hints) in [
+    (
+      false,
+      {
+        'Teléfono o correo electrónico': AutofillHints.username,
+        'Contraseña': AutofillHints.password,
+      },
+    ),
+    (
+      true,
+      {
+        'Nombre': AutofillHints.name,
+        'Correo electrónico': AutofillHints.email,
+        'Teléfono': AutofillHints.telephoneNumber,
+        'Contraseña': AutofillHints.newPassword,
+      },
+    ),
+  ]) {
+    testWidgets('Autocompletado agrupado para registro=$register', (
+      tester,
+    ) async {
+      await _openForm(tester, register: register);
+      final group = find.byType(AutofillGroup);
+      expect(group, findsOneWidget);
+      expect(
+        tester.widget<AutofillGroup>(group).onDisposeAction,
+        AutofillContextAction.cancel,
+      );
+      for (final MapEntry(:key, :value) in hints.entries) {
+        final editable = find.descendant(
+          of: _field(key),
+          matching: find.byType(EditableText),
+        );
+        expect(tester.widget<EditableText>(editable).autofillHints, [value]);
+        expect(find.ancestor(of: editable, matching: group), findsOneWidget);
+      }
+      final password = tester.widget<EditableText>(
+        find.descendant(
+          of: _field('Contraseña'),
+          matching: find.byType(EditableText),
+        ),
+      );
+      expect(password.enableInteractiveSelection, isTrue);
+    });
+  }
+
   testWidgets('Registro comprueba los límites de los campos', (tester) async {
     final access = _PendingRegistration();
     await _openForm(tester, register: true, access: access);
@@ -95,7 +141,7 @@ void main() {
     await _enter(tester, 'Nombre', 'á' * 120);
     await _enter(tester, 'Correo electrónico', email);
     await _enter(tester, 'Teléfono', phone);
-    for (final password in [' ${'a' * 13} ', 'a' * 128]) {
+    for (final password in [' ${'á' * 12}🔑 ', 'a' * 128]) {
       await _enter(tester, 'Contraseña', password);
       await _tap(tester, submit);
       await tester.pumpAndSettle();
@@ -124,13 +170,13 @@ void main() {
     );
     expect(access.calls, 0);
     await tester.enterText(_field(label), 'campo@example.com');
-    await tester.enterText(_field('Contraseña'), ' corta ');
+    await tester.enterText(_field('Contraseña'), ' aún 🔑 ');
     await tester.tap(submit);
     await tester.pump();
 
     expect(access.calls, 1);
     expect(access.identifier, 'campo@example.com');
-    expect(access.password, ' corta ');
+    expect(access.password, ' aún 🔑 ');
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     expect(tester.widget<FilledButton>(submit).onPressed, isNull);
 
@@ -141,7 +187,7 @@ void main() {
       findsOneWidget,
     );
     expect(_value(tester, label), 'campo@example.com');
-    expect(_value(tester, 'Contraseña'), ' corta ');
+    expect(_value(tester, 'Contraseña'), ' aún 🔑 ');
     expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
   });
 
@@ -182,6 +228,11 @@ void main() {
     await _tap(tester, find.text('Continuar'));
     await _finishPreview(tester);
 
+    final finishAutofill = tester.testTextInput.log.where(
+      (call) => call.method == 'TextInput.finishAutofillContext',
+    );
+    expect(finishAutofill, isNotEmpty);
+    expect(finishAutofill.map((call) => call.arguments), everyElement(false));
     expect(find.byType(VerificationPage), findsOneWidget);
     expect(find.text('Pendiente de verificar'), findsNWidgets(2));
     await tester.tap(find.text('Solicitar código').first);
@@ -238,7 +289,85 @@ void main() {
     expect(_field('Código de correo'), findsOneWidget);
     expect(find.text('Reenviar código'), findsOneWidget);
   });
+
+  testWidgets(
+    'Un fallo de conexión permite verificar de nuevo el mismo código',
+    (tester) async {
+      final service = _InterruptedVerification();
+      await _openVerification(tester, service);
+      await tester.tap(find.text('Solicitar código').first);
+      await _finishPreview(tester);
+      await _enter(tester, 'Código de correo', '123456');
+      final verify = find.widgetWithText(FilledButton, 'Verificar correo');
+      await _tap(tester, verify);
+      await _tap(tester, verify);
+      await tester.pump();
+      expect(service.codes, ['123456']);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(tester.widget<FilledButton>(verify).onPressed, isNull);
+
+      service.first.completeError(TimeoutException('Fallo simulado'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('No pudimos comprobar el código'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Revisa el código y reintenta'), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(_value(tester, 'Código de correo'), '123456');
+
+      await _tap(tester, verify);
+      await _finishPreview(tester);
+      expect(service.codes, ['123456', '123456']);
+      expect(find.text('Verificado en la simulación'), findsOneWidget);
+      expect(find.text('Pendiente de verificar'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Un reenvío fallido conserva el código ingresado', (
+    tester,
+  ) async {
+    await _openVerification(tester, _RetryVerification(failOn: 2));
+    await tester.tap(find.text('Solicitar código').first);
+    await tester.pumpAndSettle();
+    await _enter(tester, 'Código de correo', '123456');
+    await _tap(tester, find.text('Reenviar código'));
+    await tester.pumpAndSettle();
+    expect(_value(tester, 'Código de correo'), '123456');
+    expect(find.text('Reintentar envío'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
+  testWidgets('Una verificación tardía respeta el desmontaje de la pantalla', (
+    tester,
+  ) async {
+    final service = _InterruptedVerification();
+    await _openVerification(tester, service);
+    await tester.tap(find.text('Solicitar código').first);
+    await _finishPreview(tester);
+    await _enter(tester, 'Código de correo', '123456');
+    await _tap(tester, find.text('Verificar correo'));
+    await tester.pump();
+    expect(service.codes, ['123456']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    service.first.completeError(TimeoutException('Fallo simulado'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }
+
+Future<void> _openVerification(
+  WidgetTester tester,
+  ContactVerificationService service,
+) => tester.pumpWidget(
+  MaterialApp(
+    home: VerificationPage(
+      email: 'campo@example.com',
+      phone: '+12025550100',
+      service: service,
+    ),
+  ),
+);
 
 Future<void> _openForm(
   WidgetTester tester, {
@@ -316,9 +445,33 @@ class _PendingRegistration extends PreviewAuthServices {
 }
 
 class _RetryVerification extends PreviewAuthServices {
+  _RetryVerification({this.failOn = 1});
+
+  final int failOn;
   int _attempts = 0;
 
   @override
-  Future<bool> sendCode(ContactChannel channel, String contact) async =>
-      ++_attempts > 1;
+  Future<VerificationSendResult> sendCode(
+    ContactChannel channel,
+    String contact,
+  ) async => ++_attempts == failOn
+      ? VerificationSendResult.unavailable
+      : VerificationSendResult.sent;
+}
+
+class _InterruptedVerification extends PreviewAuthServices {
+  final first = Completer<VerificationResult>();
+  final codes = <String>[];
+
+  @override
+  Future<VerificationResult> verifyCode(
+    ContactChannel channel,
+    String contact,
+    String code,
+  ) {
+    codes.add(code);
+    return codes.length == 1
+        ? first.future
+        : super.verifyCode(channel, contact, code);
+  }
 }

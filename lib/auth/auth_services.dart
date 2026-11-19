@@ -2,6 +2,10 @@ enum ContactChannel { email, phone }
 
 enum AccessResult { preview, invalidCredentials, unavailable }
 
+enum VerificationSendResult { sent, unavailable }
+
+enum VerificationResult { verified, invalidCode, unavailable }
+
 abstract interface class AccessService {
   Future<AccessResult> signIn({
     required String identifier,
@@ -17,7 +21,14 @@ abstract interface class AccessService {
 }
 
 abstract interface class ContactVerificationService {
-  Future<bool> sendCode(ContactChannel channel, String contact);
+  Future<VerificationSendResult> sendCode(
+    ContactChannel channel,
+    String contact,
+  );
 
-  Future<bool> verifyCode(ContactChannel channel, String contact, String code);
+  Future<VerificationResult> verifyCode(
+    ContactChannel channel,
+    String contact,
+    String code,
+  );
 }
