@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../storage/local_store_controller.dart';
+import '../ui/local_store_notice.dart';
 import 'context_bar.dart';
 import 'destinations.dart';
 
@@ -32,6 +34,13 @@ class _AppShellState extends State<AppShell> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const ContextBar(),
+            // Si el almacenamiento local falló, el aviso queda visible en
+            // todos los destinos. Ocupa a lo sumo la mitad del espacio y se
+            // desplaza si el texto crece.
+            if (LocalStoreScope.maybeOf(context)?.state is LocalStoreFailed)
+              const Flexible(
+                child: SingleChildScrollView(child: LocalStoreNotice()),
+              ),
             Expanded(
               child: KeyedSubtree(
                 key: ValueKey(current.label),

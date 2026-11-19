@@ -2,6 +2,7 @@
 //
 // Todos los nombres son claramente ficticios. Nada de esto se usa en lib/.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,8 @@ import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
+import 'package:ovimobile/storage/local_store.dart';
+import 'package:ovimobile/storage/local_store_failure.dart';
 
 const testBaseUrl = 'https://api-prueba.example.test';
 
@@ -88,18 +91,29 @@ http.Response healthOk({String requestId = 'req-prueba-salud'}) =>
 /// Cliente simulado que siempre responde con disponibilidad correcta.
 MockClient healthyClient() => MockClient((_) async => healthOk());
 
+/// Apertura del almacenamiento local que nunca termina: las pruebas de
+/// widgets no usan plugins nativos y el aviso de fallo no aparece.
+Future<LocalStore> neverOpensLocalStore(String accountId) =>
+    Completer<LocalStore>().future;
+
+/// Apertura que siempre falla con [failure].
+LocalStoreOpenFn failingLocalStore(LocalStoreFailure failure) =>
+    (_) async => throw failure;
+
 /// Monta la aplicación con dependencias de prueba.
 Future<void> pumpOviApp(
   WidgetTester tester, {
   ApiConfig? config,
   http.Client? client,
   SessionController? session,
+  LocalStoreOpenFn? openLocalStore,
 }) async {
   await tester.pumpWidget(
     OviApp(
       apiConfig: config ?? testConfig,
       httpClient: client ?? healthyClient(),
       sessionController: session,
+      openLocalStore: openLocalStore ?? neverOpensLocalStore,
     ),
   );
   await tester.pumpAndSettle();

@@ -9,6 +9,9 @@ import 'config/api_config.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
 import 'session/session_controller.dart';
+import 'storage/device_storage.dart';
+import 'storage/local_store.dart';
+import 'storage/local_store_controller.dart';
 
 /// Color semilla del tema de OviApp.
 const Color oviSeedColor = Color(0xFF28613D);
@@ -46,6 +49,7 @@ class OviApp extends StatefulWidget {
     this.httpClient,
     this.sessionController,
     this.welcomeActions,
+    this.openLocalStore,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -62,6 +66,11 @@ class OviApp extends StatefulWidget {
   /// ninguna.
   final Widget? welcomeActions;
 
+  /// Abre el almacenamiento local de una cuenta. Por omisión usa las
+  /// implementaciones del teléfono (SQLCipher y almacén seguro del sistema),
+  /// que solo se invocan cuando hay una sesión.
+  final LocalStoreOpenFn? openLocalStore;
+
   @override
   State<OviApp> createState() => _OviAppState();
 }
@@ -69,12 +78,17 @@ class OviApp extends StatefulWidget {
 class _OviAppState extends State<OviApp> {
   late final SessionController _session;
   late final ConnectionController _connection;
+  late final LocalStoreController _localStore;
   http.Client? _ownedHttpClient;
 
   @override
   void initState() {
     super.initState();
     _session = widget.sessionController ?? SessionController();
+    _localStore = LocalStoreController(
+      session: _session,
+      openStore: widget.openLocalStore ?? deviceLocalStoreFactory().open,
+    );
 
     final config = widget.apiConfig ?? ApiConfig.fromEnvironment();
     if (config is ApiConfigured) {
@@ -91,6 +105,8 @@ class _OviAppState extends State<OviApp> {
 
   @override
   void dispose() {
+    // Antes que la sesión: deja de escucharla y cierra la base abierta.
+    _localStore.dispose();
     if (widget.sessionController == null) {
       _session.dispose();
     }
@@ -103,22 +119,25 @@ class _OviAppState extends State<OviApp> {
   Widget build(BuildContext context) {
     return SessionScope(
       controller: _session,
-      child: ConnectionScope(
-        controller: _connection,
-        child: MaterialApp(
-          title: 'OviApp',
-          debugShowCheckedModeBanner: false,
-          // La aplicación solo existe en español de México: también las
-          // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
-          // para lectores de pantalla) deben salir en ese idioma.
-          locale: oviLocale,
-          supportedLocales: const [oviLocale],
-          localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          theme: buildOviTheme(),
-          home: AppShell(
-            destinations: widget.welcomeActions == null
-                ? null
-                : buildAppDestinations(welcomeActions: widget.welcomeActions),
+      child: LocalStoreScope(
+        controller: _localStore,
+        child: ConnectionScope(
+          controller: _connection,
+          child: MaterialApp(
+            title: 'OviApp',
+            debugShowCheckedModeBanner: false,
+            // La aplicación solo existe en español de México: también las
+            // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
+            // para lectores de pantalla) deben salir en ese idioma.
+            locale: oviLocale,
+            supportedLocales: const [oviLocale],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: buildOviTheme(),
+            home: AppShell(
+              destinations: widget.welcomeActions == null
+                  ? null
+                  : buildAppDestinations(welcomeActions: widget.welcomeActions),
+            ),
           ),
         ),
       ),
