@@ -49,6 +49,7 @@ void main() {
         find.textContaining('Recuperación simulada de la misma cuenta'),
         findsOneWidget,
       );
+      _expectAutofillFinishedWithoutSaving(tester);
       await _tap(tester, 'Volver a inicio de sesión');
       expect(find.text('Inicio de sesión'), findsOneWidget);
       await tester.pageBack();
@@ -190,9 +191,20 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: ContactChangePage(service: service)),
       );
-      await _enter(tester, 'contact-password', Preview.examplePassword);
+      _expectPasswordAutofill(
+        tester,
+        'contact-password',
+        AutofillHints.password,
+      );
+      const exactPassword = '  frase ficticia 🔑 e\u0301  ';
+      await _enter(tester, 'contact-password', exactPassword);
       await _enter(tester, 'contact-factor', Preview.exampleSecondFactor);
       await _tap(tester, 'Comprobar reautenticación', waitsForPreview: true);
+      expect(service.password, exactPassword);
+      expect(find.textContaining('No se pudo confirmar'), findsOneWidget);
+      await _enter(tester, 'contact-password', Preview.examplePassword);
+      await _tap(tester, 'Comprobar reautenticación', waitsForPreview: true);
+      _expectAutofillFinishedWithoutSaving(tester);
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Nuevo teléfono'),
         '+12025550123',
@@ -241,14 +253,21 @@ void main() {
       await _tap(tester, 'Abrir recorrido');
       await _enter(tester, 'recovery-identifier', Preview.exampleEmail);
       await _tap(tester, 'Solicitar recuperación', waitsForPreview: true);
+      _expectPasswordAutofill(
+        tester,
+        'recovery-password',
+        AutofillHints.newPassword,
+      );
       await _enter(tester, 'recovery-code', 'incorrecto');
-      await _enter(tester, 'recovery-password', 'nueva frase ficticia');
+      const exactPassword = '  nueva frase ficticia 🔑 e\u0301  ';
+      await _enter(tester, 'recovery-password', exactPassword);
       final confirm = find.widgetWithText(FilledButton, 'Simular recuperación');
       await tester.ensureVisible(confirm);
       await tester.tap(confirm);
       await tester.tap(confirm);
       await tester.pump();
       expect(service.calls, 1);
+      expect(service.password, exactPassword);
       expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
       await tester.pageBack();
       await tester.pump(const Duration(milliseconds: 400));
@@ -258,6 +277,27 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+void _expectPasswordAutofill(WidgetTester tester, String key, String hint) {
+  final field = find.byKey(ValueKey(key));
+  final editable = tester.widget<EditableText>(
+    find.descendant(of: field, matching: find.byType(EditableText)),
+  );
+  final group = tester.widget<AutofillGroup>(
+    find.ancestor(of: field, matching: find.byType(AutofillGroup)),
+  );
+  expect(group.onDisposeAction, AutofillContextAction.cancel);
+  expect(editable.autofillHints, [hint]);
+  expect(editable.enableInteractiveSelection, isTrue);
+}
+
+void _expectAutofillFinishedWithoutSaving(WidgetTester tester) {
+  final finish = tester.testTextInput.log.where(
+    (call) => call.method == 'TextInput.finishAutofillContext',
+  );
+  expect(finish, isNotEmpty);
+  expect(finish.map((call) => call.arguments), everyElement(false));
 }
 
 Future<void> _tap(
@@ -293,6 +333,13 @@ class _RecoverableContact extends Preview {
   final result = Completer<SecurityOutcome>();
   int requests = 0;
   int confirmations = 0;
+  String? password;
+
+  @override
+  Future<SecurityOutcome> reauthenticate(String password, String secondFactor) {
+    this.password = password;
+    return super.reauthenticate(password, secondFactor);
+  }
 
   @override
   Future<ChallengeResult> requestContactChange(
@@ -316,6 +363,7 @@ class _RecoverableContact extends Preview {
 class _PendingConfirmation extends Preview {
   final result = Completer<SecurityOutcome>();
   int calls = 0;
+  String? password;
 
   @override
   Future<SecurityOutcome> completeRecovery({
@@ -324,6 +372,7 @@ class _PendingConfirmation extends Preview {
     required String newPassword,
   }) {
     calls++;
+    password = newPassword;
     return result.future;
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show AutofillHints, TextInput;
 import 'package:material_ui/material_ui.dart';
 
 import 'account_security_services.dart';
@@ -85,6 +86,7 @@ class _RecoveryPageState extends State<RecoveryPage> {
         _completed = result == SecurityOutcome.confirmed;
         if (_completed) {
           _expiry?.cancel();
+          TextInput.finishAutofillContext(shouldSave: false);
           _code.clear();
           _password.clear();
           _focusStep();
@@ -123,107 +125,111 @@ class _RecoveryPageState extends State<RecoveryPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('Recuperar cuenta')),
       body: SafeArea(
-        child: Form(
-          key: _form,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Demostración. Usa datos ficticios. No se envían mensajes.',
-                ),
-                const SizedBox(height: 16),
-                if (_completed) ...[
-                  Semantics(
-                    liveRegion: true,
-                    child: const Text(
-                      'Recuperación simulada de la misma cuenta. Vuelve al inicio de sesión.',
-                    ),
+        child: AutofillGroup(
+          onDisposeAction: AutofillContextAction.cancel,
+          child: Form(
+            key: _form,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Demostración. Usa datos ficticios. No se envían mensajes.',
                   ),
-                  FilledButton(
-                    focusNode: _stepFocus,
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Volver a inicio de sesión'),
-                  ),
-                ] else ...[
-                  if (challenge == null)
-                    TextFormField(
-                      key: const ValueKey('recovery-identifier'),
-                      controller: _identifier,
-                      focusNode: _stepFocus,
-                      enabled: !_busy,
-                      decoration: const InputDecoration(
-                        labelText: 'Teléfono o correo electrónico',
-                      ),
-                      validator: (value) {
-                        final identifier = value?.trim() ?? '';
-                        return isSecurityEmail(identifier) ||
-                                isSecurityPhone(identifier)
-                            ? null
-                            : 'Escribe un correo válido o un teléfono con + y código de país.';
-                      },
-                    )
-                  else ...[
+                  const SizedBox(height: 16),
+                  if (_completed) ...[
                     Semantics(
                       liveRegion: true,
                       child: const Text(
-                        'Si los datos corresponden a una cuenta elegible, sigue las instrucciones de recuperación.',
+                        'Recuperación simulada de la misma cuenta. Vuelve al inicio de sesión.',
                       ),
                     ),
-                    TextFormField(
-                      key: const ValueKey('recovery-code'),
-                      controller: _code,
+                    FilledButton(
                       focusNode: _stepFocus,
-                      enabled: !_busy && !_confirmationBlocked,
-                      keyboardType: TextInputType.number,
-                      obscureText: true,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      decoration: const InputDecoration(
-                        labelText: 'Código de verificación',
-                      ),
-                      validator: requiredSecurityValue,
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Volver a inicio de sesión'),
                     ),
-                    TextFormField(
-                      key: const ValueKey('recovery-password'),
-                      controller: _password,
-                      enabled: !_busy && !_confirmationBlocked,
-                      obscureText: true,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      decoration: const InputDecoration(
-                        labelText: 'Nueva contraseña',
+                  ] else ...[
+                    if (challenge == null)
+                      TextFormField(
+                        key: const ValueKey('recovery-identifier'),
+                        controller: _identifier,
+                        focusNode: _stepFocus,
+                        enabled: !_busy,
+                        decoration: const InputDecoration(
+                          labelText: 'Teléfono o correo electrónico',
+                        ),
+                        validator: (value) {
+                          final identifier = value?.trim() ?? '';
+                          return isSecurityEmail(identifier) ||
+                                  isSecurityPhone(identifier)
+                              ? null
+                              : 'Escribe un correo válido o un teléfono con + y código de país.';
+                        },
+                      )
+                    else ...[
+                      Semantics(
+                        liveRegion: true,
+                        child: const Text(
+                          'Si los datos corresponden a una cuenta elegible, sigue las instrucciones de recuperación.',
+                        ),
                       ),
-                      validator: securityPasswordError,
-                    ),
+                      TextFormField(
+                        key: const ValueKey('recovery-code'),
+                        controller: _code,
+                        focusNode: _stepFocus,
+                        enabled: !_busy && !_confirmationBlocked,
+                        keyboardType: TextInputType.number,
+                        obscureText: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: const InputDecoration(
+                          labelText: 'Código de verificación',
+                        ),
+                        validator: requiredSecurityValue,
+                      ),
+                      TextFormField(
+                        key: const ValueKey('recovery-password'),
+                        controller: _password,
+                        autofillHints: const [AutofillHints.newPassword],
+                        enabled: !_busy && !_confirmationBlocked,
+                        obscureText: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: const InputDecoration(
+                          labelText: 'Nueva contraseña',
+                        ),
+                        validator: securityPasswordError,
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'En una recuperación real se cierran las sesiones anteriores y se avisa a los canales previos.',
+                      ),
+                    ],
                     const SizedBox(height: 12),
+                    if (_busy) const LinearProgressIndicator(),
+                    if (_message case final message?)
+                      Semantics(liveRegion: true, child: Text(message)),
+                    FilledButton(
+                      onPressed: _busy || _confirmationBlocked ? null : _submit,
+                      child: Text(
+                        challenge == null
+                            ? 'Solicitar recuperación'
+                            : 'Simular recuperación',
+                      ),
+                    ),
+                    if (challenge != null)
+                      TextButton(
+                        onPressed: _busy ? null : _restart,
+                        child: const Text('Volver a la solicitud'),
+                      ),
                     const Text(
-                      'En una recuperación real se cierran las sesiones anteriores y se avisa a los canales previos.',
+                      'Si perdiste acceso a tus medios verificados y a la alternativa de recuperación, soporte debe revisar tu caso. Sin evidencia suficiente, la cuenta permanece protegida. El canal oficial de soporte está pendiente de confirmación.',
                     ),
                   ],
-                  const SizedBox(height: 12),
-                  if (_busy) const LinearProgressIndicator(),
-                  if (_message case final message?)
-                    Semantics(liveRegion: true, child: Text(message)),
-                  FilledButton(
-                    onPressed: _busy || _confirmationBlocked ? null : _submit,
-                    child: Text(
-                      challenge == null
-                          ? 'Solicitar recuperación'
-                          : 'Simular recuperación',
-                    ),
-                  ),
-                  if (challenge != null)
-                    TextButton(
-                      onPressed: _busy ? null : _restart,
-                      child: const Text('Volver a la solicitud'),
-                    ),
-                  const Text(
-                    'Si perdiste acceso a tus medios verificados y a la alternativa de recuperación, soporte debe revisar tu caso. Sin evidencia suficiente, la cuenta permanece protegida. El canal oficial de soporte está pendiente de confirmación.',
-                  ),
                 ],
-              ],
+              ),
             ),
           ),
         ),
