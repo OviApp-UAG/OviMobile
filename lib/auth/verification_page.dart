@@ -78,10 +78,12 @@ class _ContactFormState extends State<_ContactForm> {
   }
 
   Future<void> _send() async {
-    final sent = await _run(
+    final result = await _run(
       () => widget.service.sendCode(widget.channel, widget.contact),
+      unavailable: VerificationSendResult.unavailable,
     );
-    if (!mounted || sent == null) return;
+    if (!mounted || result == null) return;
+    final sent = result == VerificationSendResult.sent;
     setState(() {
       _sendFailed = !sent;
       if (sent) {
@@ -98,34 +100,39 @@ class _ContactFormState extends State<_ContactForm> {
   Future<void> _verify() async {
     if (_loading || !_form.currentState!.validate()) return;
     final code = _code.text.trim();
-    final verified = await _run(
+    final result = await _run(
       () => widget.service.verifyCode(widget.channel, widget.contact, code),
+      unavailable: VerificationResult.unavailable,
     );
-    if (!mounted || verified == null) return;
+    if (!mounted || result == null) return;
     setState(() {
-      _verified = verified;
-      if (verified) _code.clear();
-      _message = verified
-          ? null
-          : 'Revisa el código y reintenta, o solicita uno nuevo.';
+      _verified = result == VerificationResult.verified;
+      if (_verified) _code.clear();
+      _message = switch (result) {
+        VerificationResult.verified => null,
+        VerificationResult.invalidCode =>
+          'Revisa el código y reintenta, o solicita uno nuevo.',
+        VerificationResult.unavailable => 'No pudimos comprobar el código. Revisa tu conexión y vuelve a verificar.',
+      };
     });
   }
 
-  Future<bool?> _run(Future<bool> Function() operation) async {
+  Future<T?> _run<T>(
+    Future<T> Function() operation, {
+    required T unavailable,
+  }) async {
     if (_loading) return null;
     setState(() {
       _loading = true;
       _message = null;
     });
-    bool result;
     try {
-      result = await operation();
+      return await operation();
     } on Exception {
-      result = false;
+      return unavailable;
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
-    if (!mounted) return null;
-    setState(() => _loading = false);
-    return result;
   }
 
   @override
