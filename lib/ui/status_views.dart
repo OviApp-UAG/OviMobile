@@ -1,0 +1,166 @@
+import 'package:material_ui/material_ui.dart';
+
+/// Tipo de aviso. El significado siempre se expresa con texto e icono,
+/// nunca solo con color.
+enum StatusKind { info, success, warning, error, empty }
+
+/// Indicador de carga con etiqueta visible y accesible.
+class LoadingView extends StatelessWidget {
+  const LoadingView({super.key, required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      label: label,
+      child: ExcludeSemantics(
+        child: Row(
+          children: [
+            const SizedBox.square(
+              dimension: 24,
+              child: CircularProgressIndicator(strokeWidth: 3),
+            ),
+            const SizedBox(width: 16),
+            Expanded(child: Text(label)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Aviso con icono, título, qué hacer y una acción opcional.
+///
+/// Sirve para errores, estados vacíos, avisos y confirmaciones.
+class StatusPanel extends StatelessWidget {
+  const StatusPanel({
+    super.key,
+    required this.kind,
+    required this.title,
+    required this.message,
+    this.supportReference,
+    this.actionLabel,
+    this.actionIcon,
+    this.onAction,
+    this.liveRegion = false,
+  }) : assert(
+         (actionLabel == null) == (onAction == null),
+         'La acción necesita etiqueta y función.',
+       );
+
+  final StatusKind kind;
+  final String title;
+  final String message;
+
+  /// Identificador para soporte. Se muestra como dato secundario, nunca como
+  /// instrucción.
+  final String? supportReference;
+  final String? actionLabel;
+  final IconData? actionIcon;
+  final VoidCallback? onAction;
+
+  /// Anuncia el aviso a lectores de pantalla cuando aparece o cambia.
+  final bool liveRegion;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final (IconData icon, Color iconColor, String kindLabel) = switch (kind) {
+      StatusKind.info => (Icons.info_outline, colors.primary, 'Información'),
+      StatusKind.success => (
+        Icons.check_circle_outline,
+        colors.primary,
+        'Correcto',
+      ),
+      StatusKind.warning => (
+        Icons.warning_amber_outlined,
+        colors.tertiary,
+        'Aviso',
+      ),
+      StatusKind.error => (Icons.error_outline, colors.error, 'Error'),
+      StatusKind.empty => (Icons.inbox_outlined, colors.primary, 'Sin datos'),
+    };
+
+    final reference = supportReference;
+    final label = actionLabel;
+
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      liveRegion: liveRegion,
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(icon, color: iconColor, semanticLabel: kindLabel),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(title, style: theme.textTheme.titleMedium),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Semantics(
+                container: true,
+                child: Text(message, style: theme.textTheme.bodyMedium),
+              ),
+              if (reference != null) ...[
+                const SizedBox(height: 8),
+                Semantics(
+                  container: true,
+                  child: Text(
+                    'Referencia para soporte: $reference',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+              if (label != null) ...[
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: onAction,
+                  icon: Icon(actionIcon ?? Icons.refresh),
+                  label: Text(label),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Encabezado de sección marcado para lectores de pantalla.
+class SectionHeading extends StatelessWidget {
+  const SectionHeading(this.text, {super.key, this.large = false});
+
+  final String text;
+  final bool large;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Semantics(
+      header: true,
+      child: Text(
+        text,
+        style: large ? textTheme.headlineSmall : textTheme.titleLarge,
+      ),
+    );
+  }
+}

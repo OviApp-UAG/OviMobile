@@ -1,0 +1,121 @@
+/// Resultado de una solicitud a OviAPI según ADR-001 y ADR-002.
+///
+/// Se distinguen cuatro casos: éxito, error normalizado, error de transporte
+/// y respuesta fuera de contrato. Ninguna decisión del cliente debe tomarse
+/// comparando el texto de `message`.
+library;
+
+sealed class ApiResult {
+  const ApiResult();
+
+  /// Identificador de la solicitud HTTP, si el servidor lo entregó.
+  ///
+  /// Sirve para soporte; no acredita que una operación se haya guardado.
+  String? get requestId;
+}
+
+/// Respuesta exitosa del contrato (`success: true`) o `204 No Content`.
+final class ApiSuccess extends ApiResult {
+  const ApiSuccess({
+    required this.statusCode,
+    required this.data,
+    required this.hasBody,
+    required this.requestId,
+  });
+
+  final int statusCode;
+
+  /// Valor JSON de `data`; puede ser `null`, lista, objeto u otro valor.
+  final Object? data;
+
+  /// `false` cuando la respuesta fue `204` sin cuerpo.
+  final bool hasBody;
+
+  @override
+  final String? requestId;
+}
+
+/// Cualquier resultado que no es éxito.
+sealed class ApiFailure extends ApiResult {
+  const ApiFailure();
+}
+
+/// Incidencia de `error.details`.
+final class ApiErrorDetail {
+  const ApiErrorDetail({
+    required this.field,
+    required this.code,
+    required this.message,
+  });
+
+  /// Ruta del campo o `null` si el problema es general.
+  final String? field;
+  final String code;
+  final String message;
+}
+
+/// Error JSON normalizado (`success: false`) con su estado HTTP.
+final class ApiNormalizedError extends ApiFailure {
+  const ApiNormalizedError({
+    required this.statusCode,
+    required this.code,
+    required this.message,
+    required this.details,
+    required this.requestId,
+  });
+
+  final int statusCode;
+  final String code;
+
+  /// Explicación del servidor. Solo informativa; no se usa para decidir.
+  final String message;
+  final List<ApiErrorDetail> details;
+
+  @override
+  final String requestId;
+}
+
+enum ApiTransportProblem {
+  /// No se pudo establecer o completar la comunicación.
+  noConnection,
+
+  /// El servidor no respondió dentro del tiempo límite.
+  timeout,
+}
+
+/// Fallo de red o tiempo agotado: no hubo respuesta HTTP utilizable.
+final class ApiTransportError extends ApiFailure {
+  const ApiTransportError(this.problem);
+
+  final ApiTransportProblem problem;
+
+  @override
+  String? get requestId => null;
+}
+
+enum ApiContractProblem {
+  /// La respuesta no trae cuerpo y no es `204`.
+  missingBody,
+
+  /// El cuerpo no es JSON (por ejemplo, HTML de un proxy).
+  notJson,
+
+  /// Es JSON, pero no sigue el envoltorio de ADR-001/ADR-002.
+  unrecognizedJson,
+}
+
+/// Respuesta que no puede interpretarse como contrato de OviAPI.
+final class ApiOutOfContract extends ApiFailure {
+  const ApiOutOfContract({
+    required this.statusCode,
+    required this.problem,
+    required this.requestId,
+  });
+
+  final int statusCode;
+  final ApiContractProblem problem;
+
+  /// Tomado del encabezado `X-Request-ID` cuando existe.
+  @override
+  final String? requestId;
+}
