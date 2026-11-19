@@ -10,7 +10,17 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
 - Archivos de dependencias, bloqueo y wrappers de Gradle para compartir el proyecto.
 
-La captura, SQLite, conexión a la API, autenticación, permisos y sincronización todavía no están implementados. No hay datos o cuentas de demostración que aparenten funciones terminadas.
+La entrada normal `lib/main.dart` muestra la bienvenida y no incluye el flujo de autenticación simulado. La captura, SQLite, conexión a la API, autenticación real, permisos y sincronización siguen pendientes.
+
+## Demostración de MOB-004
+
+Para abrir los formularios simulados, usa el punto de entrada de desarrollo con datos ficticios:
+
+```powershell
+flutter run --target lib/main_dev.dart -d <id-del-dispositivo>
+```
+
+El acceso admite correo o teléfono internacional con `+` y código de país. El registro lleva a la verificación simulada de correo y teléfono con el código `123456`. La demostración no crea cuentas ni sesiones y no envía mensajes. El alta real queda pendiente de API-005 y del aviso de privacidad versionado. Usa `lib/main.dart` para cualquier compilación distribuible; `lib/main_dev.dart` se reserva para desarrollo y pruebas.
 
 ## Preparar el equipo
 
@@ -63,8 +73,11 @@ No hay firma de publicación configurada. Los identificadores com.oviapp.ovimobi
 
 ```text
 lib/main.dart       Arranque
+lib/main_dev.dart   Entrada a la demostración de MOB-004
 lib/app.dart        Aplicación, tema y pantalla inicial
+lib/auth/           Formularios, interfaces de servicio y simulador de desarrollo
 test/app_test.dart  Prueba de arranque
+test/auth_test.dart Pruebas de acceso y verificación simulados
 android/            Proyecto nativo, Android 10+, wrappers de Gradle
 ios/                Proyecto nativo de iOS
 pubspec.yaml        Dependencias y versión de la aplicación
