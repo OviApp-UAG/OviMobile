@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12 (API 31) o posterior: ningún dato de OviApp sale del teléfono por
+  copia de seguridad en la nube ni por transferencia a otro dispositivo.
+
+  Las bases locales están cifradas con una clave guardada en el Android
+  Keystore, que no viaja con la copia: restaurarlas en otro teléfono solo
+  produciría archivos ilegibles. Además, una copia de la cola de una cuenta
+  no debe aparecer en otro equipo (REGLAS_DE_NEGOCIO 4.2).
+
+  En Android 12+ android:allowBackup="false" ya desactiva la copia en la nube,
+  pero no la transferencia entre dispositivos; por eso se excluye todo aquí.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

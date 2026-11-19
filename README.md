@@ -13,15 +13,84 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Interfaz fija en español de México (`es-MX`), incluidas las etiquetas propias de Material que leen los lectores de pantalla.
 - Tema Material 3 con el color semilla `0xFF28613D`, botones de al menos 48 px lógicos y avisos con texto e icono, no solo color.
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
+- Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 
-No hay datos ni cuentas de demostración en la entrada normal `lib/main.dart`: la aplicación siempre arranca sin sesión y no incluye el flujo de autenticación simulado. Los datos sintéticos, con nombres claramente ficticios, solo existen en `test/` y en la demostración de desarrollo de MOB-004 (`lib/main_dev.dart`).
+No hay datos ni cuentas de demostración en la entrada normal `lib/main.dart`: la aplicación siempre arranca sin sesión y no incluye el flujo de autenticación simulado. Los datos sintéticos, con nombres claramente ficticios, solo existen en `test/`, `integration_test/` y en la demostración de desarrollo de MOB-004 (`lib/main_dev.dart`).
 
 ## Qué sigue sin implementarse
 
 - Inicio de sesión real, renovación y cierre de sesión. Los formularios de MOB-004 son una demostración: no crean cuentas ni sesiones. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`), pero hoy no recibe ningún token.
 - Consulta de `auth/me/` y `ranches/` para llenar el contexto de cuenta y rancho con datos reales.
-- Almacenamiento local en SQLite, cola offline y sincronización.
+- Sincronización: envío de la cola, consulta de acuses, reintentos y el estado «Enviando» (ADR-005). Hoy la cola guarda y conserva, pero nada la envía.
+- Descarga real de paquetes de consulta (ADR-007): existe dónde guardarlos y cómo activarlos, pero no se descargan.
+- Autorización offline de 7 días, contraste de reloj y bloqueo por vencimiento (4.3).
+- Bloqueo local con PIN o biometría y recuperación de borradores en pantalla.
 - Captura de animales, partos, pesos y demás eventos.
+
+## Almacenamiento local
+
+Implementa la parte de dispositivo de RF-14, RNF-02 y RNF-07 (reglas de negocio 4.2–4.4, ADR-005 y ADR-007). Código en `lib/storage/`.
+
+### Una base cifrada por cuenta
+
+- Cada cuenta tiene **su propio archivo** SQLite cifrado con [SQLCipher](https://www.zetetic.net/sqlcipher/) (`sqflite_sqlcipher`), en la carpeta privada de bases de datos de la app. El nombre del archivo se deriva del SHA-256 del identificador de cuenta; el identificador no aparece tal cual.
+- Cada cuenta tiene **su propia clave** aleatoria de 256 bits (`Random.secure()`), guardada en el almacén seguro del sistema (`flutter_secure_storage`, que la protege con el Android Keystore). La clave nunca se guarda en SQLite, en archivos o preferencias sin cifrar, en registros ni en mensajes.
+- Al abrir, la base comprueba en su tabla `meta` a qué cuenta pertenece. Si no coincide, **no se abre** (tampoco se borra ni se mezcla).
+- Al cerrar sesión o cambiar de cuenta, `LocalStoreController` deja de exponer de inmediato la base anterior, la cierra y suelta su referencia; después abre la de la cuenta nueva. Los datos de la cuenta anterior quedan cifrados en su archivo y reaparecen intactos cuando esa cuenta vuelve. Cambiar de rancho dentro de la misma cuenta no reabre nada.
+- Si la cuenta cambia mientras una apertura sigue en curso, esa apertura se cierra al terminar y nunca se expone.
+
+### Tablas (esquema 1)
+
+| Tabla | Para qué sirve |
+|---|---|
+| `meta` | Cuenta dueña del archivo y fecha de creación. No cambia entre versiones. |
+| `operations` | Cola de capturas confirmadas en el teléfono (ADR-005): `operation_id`, rancho, dispositivo, tipo, recurso, `base_version`, fecha efectiva, autorización, contexto de captura, contenido y estado (`ON_DEVICE`, `SENDING`, `CONFIRMED`, `EVIDENCE_PENDING`, `UNDER_REVIEW`, `CONFLICT`, `REJECTED`). |
+| `receipts` | Acuses del servidor, uno por operación. Se guardan en la misma transacción que el cambio de estado. |
+| `drafts` | Borradores que la persona aún no confirma. No son cola: eliminarlos es una acción explícita. |
+| `download_packages` / `download_records` | Copias de consulta (ADR-007): un paquete en preparación (`STAGING`) y, a lo sumo, uno activo (`ACTIVE`) por rancho. |
+
+Reglas que el código y la propia base hacen cumplir:
+
+- Todo registro lleva `ranch_id` y **toda consulta exige el rancho**: un identificador de otro rancho se trata igual que uno inexistente. La única lectura de toda la cuenta son los conteos de pendientes por rancho (4.4).
+- Un `operation_id` repetido se rechaza sin sobrescribir la operación guardada.
+- **No existe forma de borrar una operación sin confirmar**: un disparador de la base lo impide incluso con SQL directo. La única purga retira operaciones `CONFIRMED` con acuse `CONFIRMED`. Rechazos y conflictos se conservan.
+- Activar un paquete de consulta reemplaza el anterior del mismo rancho en una transacción; si falla, se conserva el anterior. Retirar copias de consulta no toca cola, acuses ni borradores.
+- Instantes en UTC con formato RFC 3339; JSON guardado como texto; llaves foráneas activas en cada apertura.
+
+### Migraciones
+
+`lib/storage/schema.dart` tiene la lista ordenada `schemaMigrations`; la posición `i` lleva el esquema a la versión `i + 1`. Al abrir, `runMigrations` lee `PRAGMA user_version` y aplica **todas** las pendientes, junto con el nuevo `user_version`, en **una sola transacción**.
+
+- Si una migración falla, se revierte todo y la base queda exactamente como estaba, con sus pendientes. La app muestra el aviso de fallo; no borra ni recrea el archivo.
+- Si la base es de una versión **más nueva** que la app (por ejemplo, tras instalar una versión anterior), se rechaza sin modificarla y se pide actualizar OviApp.
+
+**Cómo agregar una migración:**
+
+1. Escribe una función `Future<void> _migrateV2(Transaction txn)` en `schema.dart` que use solo `txn` (nunca la base directamente) y solo cambios que conserven datos: `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN`, índices o copias de datos dentro de la misma transacción. No borres ni recrees tablas con datos.
+2. Agrégala **al final**: `const schemaMigrations = [Migration(1, _createV1), Migration(2, _migrateV2)];`. Nunca edites ni reordenes una migración ya publicada.
+3. No cambies la tabla `meta`: se lee antes de migrar para verificar la cuenta.
+4. Agrega una prueba en `test/storage/migrations_test.dart` que parta de una base v1 con pendientes y compruebe que, después de migrar, siguen íntegros.
+5. Corre `flutter test` y, si la migración toca algo del dispositivo, la prueba de integración.
+
+### Si algo falla al abrir
+
+El estado pasa a fallo y en todas las pantallas aparece un aviso persistente con icono y texto: qué pasó, que **lo pendiente no se borró** y qué hacer (actualizar la app o contactar a soporte, y no desinstalarla). No hay botón para «reintentar borrando». Los fallos son tipados (`MigrationFailed`, `SchemaNewerThanApp`, `AccountMismatch`, `KeyUnavailable`, `OpenFailed`).
+
+Si un archivo existe pero el almacén seguro no entrega su clave, **no se genera otra clave** (dejaría los datos ilegibles para siempre): se informa el fallo y el archivo no se toca. Por la misma razón el almacén seguro se configura con `resetOnError: false`; su valor por omisión borraría todas las claves ante un error de descifrado. Se comprobó en el código de `sqlcipher-android` 4.10.0 que su manejador de corrupción no borra archivos cifrados, y la prueba en emulador verifica que abrir con una clave incorrecta deja el archivo intacto.
+
+### Sin copias de seguridad
+
+El manifiesto principal desactiva la copia de seguridad y la transferencia entre dispositivos (`allowBackup="false"` y `fullBackupContent="false"` para Android 10 y 11; `dataExtractionRules` en `res/xml/data_extraction_rules.xml` excluye todo para Android 12 o posterior). Las claves del Keystore no viajan con una copia, así que restaurar las bases en otro teléfono solo produciría archivos ilegibles, y la cola de una cuenta no debe salir del teléfono.
+
+**Consecuencia que debe advertirse a quien use la app:** desinstalar OviApp, borrar sus datos, restablecer o perder el teléfono **pierde lo que aún no se sincronizó**. No hay copia de respaldo local de los pendientes (reglas de negocio 4.3).
+
+### Límites honestos
+
+- No protege contra un teléfono con root, con el cargador de arranque desbloqueado o con malware con privilegios: quien controle el sistema puede leer la memoria de la app o pedir la clave al Keystore como si fuera ella.
+- Mientras una cuenta tiene sesión, su base está abierta y la clave está en la memoria del proceso.
+- Al cerrar sesión **la clave permanece en el almacén seguro** para que la misma cuenta recupere sus pendientes al volver; otra cuenta no puede usarla porque su archivo, su clave y la verificación de cuenta son distintos. Hoy no hay bloqueo local (PIN o biometría) que impida a alguien con el teléfono desbloqueado iniciar sesión como esa cuenta: eso depende del inicio de sesión y del bloqueo local, que siguen pendientes.
+- Las pruebas del equipo usan SQLite sin cifrado; el cifrado real solo se comprueba con la prueba en dispositivo.
+- La retirada de copias por revocación de permisos, la purga tras acuse de entrega restringida y la autorización offline son de issues posteriores.
 
 Una interfaz con datos simulados no sustituye la integración aceptada con OviAPI.
 
@@ -95,9 +164,20 @@ OviAPI rechaza los hosts que no están en su lista: para usarlo desde el emulado
 El análisis y las pruebas pueden ejecutarse sin teléfono ni SDK Android:
 
 ```powershell
-dart format --output=none --set-exit-if-changed lib test
+dart format --output=none --set-exit-if-changed lib test integration_test
 flutter analyze
 flutter test
+```
+
+Las pruebas del almacenamiento local (`test/storage/`) corren en el equipo con `sqflite_common_ffi` (SQLite sin cifrado) y dobles del almacén de claves; no necesitan teléfono. Cubren migraciones (incluida una v2 que falla a la mitad sin perder pendientes), separación por rancho y por cuenta (A-22), cola y acuses, descargas y el controlador.
+
+### Prueba del almacenamiento en dispositivo
+
+`integration_test/local_store_device_test.dart` usa las implementaciones **reales** (SQLCipher y el almacén seguro de Android) y comprueba: que la base de una cuenta se crea, guarda y relee tras cerrar; que el archivo en disco no empieza con `SQLite format 3` ni contiene el texto guardado; que una clave incorrecta no lo abre ni lo borra; que la clave está en el almacén seguro y no en la base; y que otra cuenta obtiene archivo y clave distintos sin ver nada de la primera. Al terminar borra sus archivos y claves ficticios. Con un emulador o teléfono conectado:
+
+```powershell
+$env:JAVA_TOOL_OPTIONS = '-Djdk.net.unixdomain.tmpdir=C:\src\tmp'
+flutter test integration_test -d emulator-5554
 ```
 
 Con Android configurado, un APK de desarrollo se genera con:
@@ -166,30 +246,39 @@ lib/config/api_config.dart      Dirección de OviAPI (--dart-define) y validaci�
 lib/api/                        Cliente HTTP, lector del contrato, resultados,
                                 mensajes al usuario y estado de conexión
 lib/session/                    Cuenta, ranchos, vínculos y SessionController
+lib/storage/                    Almacenamiento local: apertura cifrada por
+                                cuenta, esquema y migraciones, cola y acuses,
+                                borradores, descargas y LocalStoreController
 lib/navigation/                 AppShell, barra de contexto y lista de destinos
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
+lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
 test/support/fixtures.dart      Datos sintéticos y utilidades de prueba
+test/support/storage_fakes.dart Dobles del almacenamiento (SQLite sin cifrar)
 test/config/                    Pruebas de configuración
 test/api/                       Pruebas del cliente y del lector del contrato
 test/session/                   Pruebas del contexto de cuenta y rancho
-test/widgets/                   Pruebas de navegación, conexión, 360 px y
-                                accesibilidad
+test/storage/                   Pruebas de migraciones, repositorios,
+                                separación por cuenta y controlador
+test/widgets/                   Pruebas de navegación, conexión, 360 px,
+                                accesibilidad y aviso de almacenamiento
 test/integration/               Comprobación opcional contra un OviAPI real
 test/app_test.dart              Prueba de arranque
 test/auth_test.dart             Pruebas de acceso y verificación simulados
-android/                        Proyecto nativo, Android 10+, wrappers de Gradle
+integration_test/               Prueba del almacenamiento cifrado en dispositivo
+android/                        Proyecto nativo, Android 10+, wrappers de Gradle,
+                                sin copias de seguridad
 ios/                            Proyecto nativo de iOS
 pubspec.yaml                    Dependencias y versión de la aplicación
 pubspec.lock                    Dependencias resueltas; conservar en Git
 ```
 
-Dependencias de la aplicación: `material_ui` y `http` (paquete oficial de dart.dev). No se usa un gestor de estado externo: el estado vive en `ChangeNotifier` y se comparte con `InheritedNotifier`.
+Dependencias de la aplicación: `material_ui`, `http`, `path` y `crypto` (paquetes oficiales de dart.dev), `sqflite_sqlcipher` (SQLite cifrado con SQLCipher) y `flutter_secure_storage` (almacén seguro del sistema). Solo para pruebas: `sqflite_common_ffi` e `integration_test`. No se usa un gestor de estado externo: el estado vive en `ChangeNotifier` y se comparte con `InheritedNotifier`.
 
 Se mantiene material_ui, usado por la plantilla oficial de esta versión de Flutter. No mezcles tipos de material_ui con los del antiguo flutter/material.dart. Referencia: [migración de los componentes Material](https://docs.flutter.dev/release/breaking-changes/material-ui-and-cupertino-ui).
 
 ## Integración y colaboración
 
-El móvil consume [OviAPI](https://github.com/OviApp-UAG/OviAPI) por HTTPS bajo `/api/v1/`, con los contratos de [OviDocs](https://github.com/OviApp-UAG/OviDocs/blob/main/arquitectura/CONTRATOS_API.md). SQLite se incorporará como almacenamiento local según las reglas de cola, permisos y acuses del [SRS de OviDocs](https://github.com/OviApp-UAG/OviDocs/blob/main/requerimientos/REQUERIMIENTOS.md). Por ahora la aplicación no guarda datos y solo consulta la disponibilidad del servidor.
+El móvil consume [OviAPI](https://github.com/OviApp-UAG/OviAPI) por HTTPS bajo `/api/v1/`, con los contratos de [OviDocs](https://github.com/OviApp-UAG/OviDocs/blob/main/arquitectura/CONTRATOS_API.md). El almacenamiento local sigue las reglas de cola, permisos y acuses del [SRS de OviDocs](https://github.com/OviApp-UAG/OviDocs/blob/main/requerimientos/REQUERIMIENTOS.md). Por ahora ninguna pantalla guarda datos en él y la aplicación solo consulta la disponibilidad del servidor.
 
 Las claves, rutas locales, cachés y firmas quedan excluidas de Git. Conserva pubspec.lock, .metadata y los wrappers de Gradle. Trabaja en una rama por cambio y abre un PR hacia testing conforme al flujo del equipo.
