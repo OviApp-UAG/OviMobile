@@ -9,11 +9,13 @@ class AuthPage extends StatefulWidget {
     required this.register,
     required this.access,
     required this.verification,
+    this.onRecoverAccount,
   });
 
   final bool register;
   final AccessService access;
   final ContactVerificationService verification;
+  final VoidCallback? onRecoverAccount;
 
   @override
   State<AuthPage> createState() => _AuthPageState();
@@ -212,6 +214,11 @@ class _AuthPageState extends State<AuthPage> {
                   onPressed: _loading ? null : _submit,
                   child: Text(widget.register ? 'Continuar' : 'Iniciar sesión'),
                 ),
+                if (!widget.register && widget.onRecoverAccount != null)
+                  TextButton(
+                    onPressed: _loading ? null : widget.onRecoverAccount,
+                    child: const Text('Recuperar cuenta'),
+                  ),
               ],
             ),
           ),
