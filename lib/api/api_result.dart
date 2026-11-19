@@ -102,6 +102,10 @@ enum ApiContractProblem {
 
   /// Es JSON, pero no sigue el envoltorio de ADR-001/ADR-002.
   unrecognizedJson,
+
+  /// El envoltorio es válido, pero el encabezado `X-Request-ID` falta o no
+  /// coincide exactamente con `meta.request_id` (ADR-001).
+  requestIdMismatch,
 }
 
 /// Respuesta que no puede interpretarse como contrato de OviAPI.
@@ -110,6 +114,7 @@ final class ApiOutOfContract extends ApiFailure {
     required this.statusCode,
     required this.problem,
     required this.requestId,
+    this.bodyRequestId,
   });
 
   final int statusCode;
@@ -118,4 +123,9 @@ final class ApiOutOfContract extends ApiFailure {
   /// Tomado del encabezado `X-Request-ID` cuando existe.
   @override
   final String? requestId;
+
+  /// `meta.request_id` del cuerpo, solo cuando el problema es
+  /// [ApiContractProblem.requestIdMismatch]. Junto con [requestId] permite
+  /// diagnosticar la discrepancia; ninguno de los dos acredita un guardado.
+  final String? bodyRequestId;
 }
