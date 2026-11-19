@@ -40,7 +40,8 @@ void main() {
       await tester.tap(find.text(button));
       await tester.pumpAndSettle();
       expect(find.text(title), findsOneWidget);
-      await tester.pageBack();
+      // El botón de regreso está localizado («Atrás»); se busca por tipo.
+      await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
     }
     expect(
