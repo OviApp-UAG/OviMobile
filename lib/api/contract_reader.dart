@@ -8,8 +8,10 @@ const String requestIdHeader = 'x-request-id';
 
 /// Lector común del contrato de respuestas de OviAPI (ADR-001 y ADR-002).
 ///
-/// Tolera campos nuevos, pero exige los obligatorios. Todo lo que no cumpla
-/// el envoltorio se informa como [ApiOutOfContract], sin suponer éxito.
+/// Tolera campos nuevos, pero exige los obligatorios, incluida la
+/// coincidencia exacta entre `meta.request_id` y el encabezado
+/// `X-Request-ID`. Todo lo que no cumpla el envoltorio se informa como
+/// [ApiOutOfContract], sin suponer éxito.
 ApiResult readContractResponse({
   required int statusCode,
   required List<int> bodyBytes,
@@ -55,10 +57,17 @@ ApiResult readContractResponse({
   if (metaRequestId == null) {
     return outOfContract(ApiContractProblem.unrecognizedJson);
   }
-  // ADR-001 exige que `meta.request_id` y `X-Request-ID` coincidan, pero eso
-  // lo comprueba el servidor: un intermediario que reescriba el encabezado no
-  // debe invalidar una respuesta que sí cumple el envoltorio. Se conserva el
-  // identificador del cuerpo.
+  // ADR-001: en toda respuesta JSON normalizada, `meta.request_id` y el
+  // encabezado `X-Request-ID` coinciden exactamente. Si el encabezado falta
+  // o difiere, la respuesta queda fuera de contrato aunque el envoltorio sea
+  // válido; se conservan ambos identificadores para diagnóstico.
+  final requestIdsMatch = headerRequestId == metaRequestId;
+  ApiOutOfContract requestIdMismatch() => ApiOutOfContract(
+    statusCode: statusCode,
+    problem: ApiContractProblem.requestIdMismatch,
+    requestId: headerRequestId,
+    bodyRequestId: metaRequestId,
+  );
 
   final isHttpSuccess = statusCode >= 200 && statusCode < 300;
   final success = decoded['success'];
@@ -68,6 +77,9 @@ ApiResult readContractResponse({
         !decoded.containsKey('data') ||
         decoded.containsKey('error')) {
       return outOfContract(ApiContractProblem.unrecognizedJson);
+    }
+    if (!requestIdsMatch) {
+      return requestIdMismatch();
     }
     return ApiSuccess(
       statusCode: statusCode,
@@ -91,6 +103,9 @@ ApiResult readContractResponse({
     final details = _readDetails(error['details']);
     if (code == null || message == null || details == null) {
       return outOfContract(ApiContractProblem.unrecognizedJson);
+    }
+    if (!requestIdsMatch) {
+      return requestIdMismatch();
     }
     return ApiNormalizedError(
       statusCode: statusCode,

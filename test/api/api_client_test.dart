@@ -290,9 +290,127 @@ void main() {
       final result = await client.get('health/') as ApiOutOfContract;
       expect(result.problem, ApiContractProblem.missingBody);
     });
+  });
 
-    test('X-Request-ID distinto no invalida una respuesta que cumple el '
-        'envoltorio; se conserva meta.request_id', () async {
+  group('Identificador de solicitud (ADR-001)', () {
+    test('éxito con X-Request-ID igual a meta.request_id se acepta', () async {
+      final client = clientFor(
+        (_) => jsonResponse(
+          successBody(null, id: 'req-a'),
+          200,
+          requestId: 'req-a',
+        ),
+      );
+      final result = await client.get('health/') as ApiSuccess;
+      expect(result.requestId, 'req-a');
+    });
+
+    test('error con X-Request-ID igual a meta.request_id se acepta', () async {
+      final client = clientFor(
+        (_) => jsonResponse(errorBody(id: 'req-a'), 400, requestId: 'req-a'),
+      );
+      final result = await client.get('health/') as ApiNormalizedError;
+      expect(result.requestId, 'req-a');
+    });
+
+    test('éxito con X-Request-ID distinto queda fuera de contrato', () async {
+      final client = clientFor(
+        (_) => jsonResponse(
+          successBody({'status': 'ok'}, id: 'req-a'),
+          200,
+          requestId: 'req-b',
+        ),
+      );
+      final result = await client.get('health/') as ApiOutOfContract;
+      expect(result.problem, ApiContractProblem.requestIdMismatch);
+      expect(result.statusCode, 200);
+      // Conserva ambos identificadores para diagnóstico.
+      expect(result.requestId, 'req-b');
+      expect(result.bodyRequestId, 'req-a');
+    });
+
+    test('éxito sin X-Request-ID queda fuera de contrato', () async {
+      final client = clientFor(
+        (_) => jsonResponse(
+          successBody({'status': 'ok'}, id: 'req-a'),
+          200,
+          requestId: null,
+        ),
+      );
+      final result = await client.get('health/') as ApiOutOfContract;
+      expect(result.problem, ApiContractProblem.requestIdMismatch);
+      expect(result.requestId, isNull);
+      expect(result.bodyRequestId, 'req-a');
+    });
+
+    test('error con X-Request-ID distinto queda fuera de contrato', () async {
+      final client = clientFor(
+        (_) => jsonResponse(errorBody(id: 'req-a'), 409, requestId: 'req-b'),
+      );
+      final result = await client.get('health/') as ApiOutOfContract;
+      expect(result.problem, ApiContractProblem.requestIdMismatch);
+      expect(result.statusCode, 409);
+      expect(result.requestId, 'req-b');
+      expect(result.bodyRequestId, 'req-a');
+    });
+
+    test('error sin X-Request-ID queda fuera de contrato', () async {
+      final client = clientFor(
+        (_) => jsonResponse(errorBody(id: 'req-a'), 503, requestId: null),
+      );
+      final result = await client.get('health/') as ApiOutOfContract;
+      expect(result.problem, ApiContractProblem.requestIdMismatch);
+      expect(result.requestId, isNull);
+      expect(result.bodyRequestId, 'req-a');
+    });
+
+    test(
+      'la comparación es exacta: no ignora mayúsculas ni espacios',
+      () async {
+        var client = clientFor(
+          (_) => jsonResponse(
+            successBody(null, id: 'req-a'),
+            200,
+            requestId: 'REQ-A',
+          ),
+        );
+        expect(
+          (await client.get('health/') as ApiOutOfContract).problem,
+          ApiContractProblem.requestIdMismatch,
+        );
+        client = clientFor(
+          (_) => jsonResponse(
+            successBody(null, id: 'req-a '),
+            200,
+            requestId: 'req-a',
+          ),
+        );
+        expect(
+          (await client.get('health/') as ApiOutOfContract).problem,
+          ApiContractProblem.requestIdMismatch,
+        );
+      },
+    );
+
+    test('un envoltorio inválido se informa como tal aunque los '
+        'identificadores difieran', () async {
+      final client = clientFor(
+        (_) => jsonResponse(
+          {
+            'success': true,
+            'meta': {'request_id': 'req-a'},
+          },
+          200,
+          requestId: 'req-b',
+        ),
+      );
+      final result = await client.get('health/') as ApiOutOfContract;
+      expect(result.problem, ApiContractProblem.unrecognizedJson);
+      expect(result.bodyRequestId, isNull);
+    });
+
+    test('una discrepancia recibe el mensaje de respuesta no reconocida, '
+        'sin identificadores', () async {
       final client = clientFor(
         (_) => jsonResponse(
           successBody(null, id: 'req-a'),
@@ -300,8 +418,14 @@ void main() {
           requestId: 'req-b',
         ),
       );
-      final result = await client.get('health/') as ApiSuccess;
-      expect(result.requestId, 'req-a');
+      final failure = await client.get('health/') as ApiOutOfContract;
+      final message = describeApiFailure(failure);
+      expect(
+        message.title,
+        'El servidor respondió de una forma que esta versión no reconoce.',
+      );
+      expect(message.title, isNot(contains('req-')));
+      expect(message.action, isNot(contains('req-')));
     });
   });
 
