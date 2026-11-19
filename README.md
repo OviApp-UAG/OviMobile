@@ -14,16 +14,26 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Tema Material 3 con el color semilla `0xFF28613D`, botones de al menos 48 px lógicos y avisos con texto e icono, no solo color.
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
 
-No hay datos ni cuentas de demostración en `lib/`: la aplicación siempre arranca sin sesión. Los datos sintéticos, con nombres claramente ficticios, solo existen en `test/`.
+No hay datos ni cuentas de demostración en la entrada normal `lib/main.dart`: la aplicación siempre arranca sin sesión y no incluye el flujo de autenticación simulado. Los datos sintéticos, con nombres claramente ficticios, solo existen en `test/` y en la demostración de desarrollo de MOB-004 (`lib/main_dev.dart`).
 
 ## Qué sigue sin implementarse
 
-- Inicio de sesión, renovación y cierre de sesión. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`), pero hoy no recibe ningún token.
+- Inicio de sesión real, renovación y cierre de sesión. Los formularios de MOB-004 son una demostración: no crean cuentas ni sesiones. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`), pero hoy no recibe ningún token.
 - Consulta de `auth/me/` y `ranches/` para llenar el contexto de cuenta y rancho con datos reales.
 - Almacenamiento local en SQLite, cola offline y sincronización.
 - Captura de animales, partos, pesos y demás eventos.
 
 Una interfaz con datos simulados no sustituye la integración aceptada con OviAPI.
+
+## Demostración de MOB-004
+
+Para abrir los formularios simulados, usa el punto de entrada de desarrollo con datos ficticios:
+
+```powershell
+flutter run --target lib/main_dev.dart -d <id-del-dispositivo>
+```
+
+Los botones de la demostración aparecen en Inicio, debajo de la bienvenida. El acceso admite correo o teléfono internacional con `+` y código de país. El registro lleva a la verificación simulada de correo y teléfono con el código `123456`. La demostración no crea cuentas ni sesiones y no envía mensajes. El alta real queda pendiente de API-005 y del aviso de privacidad versionado. Usa `lib/main.dart` para cualquier compilación distribuible; `lib/main_dev.dart` se reserva para desarrollo y pruebas.
 
 ## Preparar el equipo
 
@@ -148,7 +158,10 @@ La barra de navegación y la barra de título de Material limitan por diseño el
 
 ```text
 lib/main.dart                   Arranque: lee la configuración y crea OviApp
+lib/main_dev.dart               Entrada a la demostración de MOB-004
 lib/app.dart                    OviApp, tema y composición de dependencias
+lib/auth/                       Formularios, interfaces de servicio y simulador
+                                de desarrollo (MOB-004)
 lib/config/api_config.dart      Dirección de OviAPI (--dart-define) y validación
 lib/api/                        Cliente HTTP, lector del contrato, resultados,
                                 mensajes al usuario y estado de conexión
@@ -164,6 +177,7 @@ test/widgets/                   Pruebas de navegación, conexión, 360 px y
                                 accesibilidad
 test/integration/               Comprobación opcional contra un OviAPI real
 test/app_test.dart              Prueba de arranque
+test/auth_test.dart             Pruebas de acceso y verificación simulados
 android/                        Proyecto nativo, Android 10+, wrappers de Gradle
 ios/                            Proyecto nativo de iOS
 pubspec.yaml                    Dependencias y versión de la aplicación

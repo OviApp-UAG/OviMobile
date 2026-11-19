@@ -9,7 +9,12 @@ const String welcomeText = 'El trabajo de tu rancho, en un solo lugar.';
 
 /// Destino «Inicio»: bienvenida y estado de conexión con el servidor.
 class HomePage extends StatelessWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.actions});
+
+  /// Acciones opcionales bajo la bienvenida. La entrada normal no pasa
+  /// ninguna; la demostración de desarrollo (`lib/main_dev.dart`) las usa
+  /// para abrir sus formularios simulados.
+  final Widget? actions;
 
   @override
   Widget build(BuildContext context) {
@@ -23,6 +28,10 @@ class HomePage extends StatelessWidget {
             style: Theme.of(context).textTheme.headlineSmall,
           ),
         ),
+        if (actions case final welcomeActions?) ...[
+          const SizedBox(height: 24),
+          welcomeActions,
+        ],
         const SizedBox(height: 24),
         const SectionHeading('Conexión con el servidor'),
         const SizedBox(height: 8),

@@ -7,6 +7,7 @@ import 'api/api_client.dart';
 import 'api/connection_status.dart';
 import 'config/api_config.dart';
 import 'navigation/app_shell.dart';
+import 'navigation/destinations.dart';
 import 'session/session_controller.dart';
 
 /// Color semilla del tema de OviApp.
@@ -44,6 +45,7 @@ class OviApp extends StatefulWidget {
     this.apiConfig,
     this.httpClient,
     this.sessionController,
+    this.welcomeActions,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -54,6 +56,11 @@ class OviApp extends StatefulWidget {
 
   /// Contexto de sesión; si se proporciona, quien lo crea lo libera.
   final SessionController? sessionController;
+
+  /// Acciones opcionales bajo la bienvenida de Inicio. Solo las usa la
+  /// entrada de desarrollo `lib/main_dev.dart`; la entrada normal no pasa
+  /// ninguna.
+  final Widget? welcomeActions;
 
   @override
   State<OviApp> createState() => _OviAppState();
@@ -108,7 +115,11 @@ class _OviAppState extends State<OviApp> {
           supportedLocales: const [oviLocale],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           theme: buildOviTheme(),
-          home: const AppShell(),
+          home: AppShell(
+            destinations: widget.welcomeActions == null
+                ? null
+                : buildAppDestinations(welcomeActions: widget.welcomeActions),
+          ),
         ),
       ),
     );
