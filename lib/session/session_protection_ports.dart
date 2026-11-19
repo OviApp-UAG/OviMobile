@@ -1,0 +1,94 @@
+typedef OfflineIdentity = ({String accountId, String deviceId});
+
+enum OfflineCapability { consult, capture }
+
+typedef OfflinePermission = ({
+  String ranchId,
+  String section,
+  OfflineCapability capability,
+});
+
+/// [continuityId] identifies a single trusted counter timeline. An adapter
+/// must report no reading when it cannot establish that timeline.
+final class MonotonicReading {
+  const MonotonicReading(this.elapsed, this.continuityId);
+
+  final Duration elapsed;
+  final String continuityId;
+
+  Duration? since(MonotonicReading earlier) {
+    if (continuityId.isEmpty ||
+        continuityId != earlier.continuityId ||
+        earlier.elapsed.isNegative ||
+        elapsed < earlier.elapsed) {
+      return null;
+    }
+    return elapsed - earlier.elapsed;
+  }
+}
+
+abstract interface class MonotonicClock {
+  MonotonicReading? read();
+}
+
+enum LocalUnlockResult { unlocked, failed, cancelled, unavailable }
+
+abstract interface class LocalUnlockProvider {
+  bool get isAvailable;
+  Future<LocalUnlockResult> unlock();
+}
+
+/// The integration supplies an authorization already verified as coming
+/// from the server. The app may only use its original validity window.
+final class OfflineAuthorization {
+  OfflineAuthorization({
+    required this.id,
+    required this.identity,
+    required this.serverReferenceAt,
+    required this.expiresAt,
+    required Set<OfflinePermission> permissions,
+    this.revoked = false,
+  }) : permissions = Set.unmodifiable(permissions);
+
+  final String id;
+  final OfflineIdentity identity;
+  final DateTime serverReferenceAt;
+  final DateTime expiresAt;
+  final Set<OfflinePermission> permissions;
+  final bool revoked;
+}
+
+final class OfflineAuthorizationMetadata {
+  const OfflineAuthorizationMetadata({
+    required this.authorization,
+    required this.referenceReading,
+  });
+
+  final OfflineAuthorization authorization;
+
+  /// Verified counter reading tied to the server time reference.
+  final MonotonicReading referenceReading;
+}
+
+abstract interface class OfflineAuthorizationProvider {
+  Future<OfflineAuthorizationMetadata?> requestAuthorization(
+    OfflineIdentity identity,
+  );
+}
+
+abstract interface class ProtectedSessionMetadataStore {
+  Future<OfflineAuthorizationMetadata?> readAuthorization(
+    OfflineIdentity identity,
+  );
+  Future<void> saveAuthorization(OfflineAuthorizationMetadata metadata);
+}
+
+enum RecentAuthenticationResult { recent, required, unavailable }
+
+/// A separate server-backed check. A local unlock cannot grant this result.
+abstract interface class RecentAuthenticationProvider {
+  Future<RecentAuthenticationResult> check({
+    required String accountId,
+    required String action,
+  });
+}
