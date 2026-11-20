@@ -6,11 +6,34 @@
 import 'dart:io';
 
 import 'package:ovimobile/storage/local_store.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/migrations.dart';
 import 'package:ovimobile/storage/operation_queue.dart';
 import 'package:ovimobile/storage/schema.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void bindDraftAccess(
+  LocalStore store,
+  String ranchId, {
+  bool Function()? current,
+  bool Function(OfflinePermission)? allows,
+}) {
+  store.bindAccess(
+    (
+      identity: (accountId: store.accountId, deviceId: 'test-device'),
+      permission: (
+        ranchId: ranchId,
+        section: 'reproduction',
+        capability: OfflineCapability.consult,
+      ),
+      generation: 1,
+      lockGeneration: 1,
+    ),
+    current ?? () => true,
+    allows ?? (_) => true,
+  );
+}
 
 /// Almacén de claves en memoria. Puede simular fallos del sistema.
 final class InMemoryKeyStore implements LocalKeyStore {

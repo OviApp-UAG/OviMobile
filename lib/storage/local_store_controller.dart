@@ -143,7 +143,11 @@ class LocalStoreController extends ChangeNotifier {
         await _closeOpen();
         return;
       }
-      store.bindAccess(target, () => _isCurrent(generation, target));
+      store.bindAccess(
+        target,
+        () => _isCurrent(generation, target),
+        (permission) => _access.allowsStorage(target, permission),
+      );
       next = LocalStoreReady(store);
     } on CloseUncertain catch (failure) {
       _rememberCloseFailure(failure);

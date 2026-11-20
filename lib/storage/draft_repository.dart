@@ -2,7 +2,10 @@ import 'dart:convert';
 
 import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
+import '../session/session_protection_ports.dart';
+import 'draft_sections.dart';
 import 'local_store_failure.dart';
+import 'storage_admission.dart';
 import 'storage_clock.dart';
 
 /// Captura que la persona aún no confirma. No forma parte de la cola.
@@ -38,79 +41,128 @@ final class Draft {
 /// Eliminar un borrador es una acción explícita de la persona; es distinto
 /// de la cola, cuyas operaciones pendientes no se pueden borrar.
 final class DraftRepository {
-  DraftRepository(this._db, {StorageClock? clock}) : _clock = clock ?? utcNow;
+  DraftRepository(this._db, {required this._admit, StorageClock? clock})
+    : _clock = clock ?? utcNow;
 
   final Database _db;
   final StorageClock _clock;
+  final StorageAdmission _admit;
 
   /// Crea o actualiza [draft] en su rancho.
-  ///
-  /// Lanza [LocalIdentityConflict] si el identificador ya pertenece a otro
-  /// rancho; esa fila no se modifica.
-  Future<void> save(Draft draft) async {
-    final now = formatInstant(_clock());
-    await _db.transaction((txn) async {
-      final rows = await txn.query(
-        'drafts',
-        columns: ['ranch_id'],
-        where: 'draft_id = ?',
-        whereArgs: [draft.draftId],
-      );
-      if (rows.isEmpty) {
-        await txn.insert('drafts', {
-          'draft_id': draft.draftId,
-          'ranch_id': draft.ranchId,
-          'kind': draft.kind,
-          'payload': jsonEncode(draft.payload),
-          'created_at': now,
-          'updated_at': now,
-        }, conflictAlgorithm: ConflictAlgorithm.abort);
-        return;
-      }
-      if (rows.single['ranch_id'] != draft.ranchId) {
-        throw const LocalIdentityConflict('borrador');
-      }
-      await txn.update(
-        'drafts',
-        {
-          'kind': draft.kind,
-          'payload': jsonEncode(draft.payload),
-          'updated_at': now,
-        },
-        where: 'ranch_id = ? AND draft_id = ?',
-        whereArgs: [draft.ranchId, draft.draftId],
-      );
-    });
+  Future<void> save(Draft draft) {
+    final write = StorageWrite();
+    return _admit(draft.ranchId, OfflineCapability.capture, (allows) async {
+      _requireKind(draft.kind, allows);
+      final now = formatInstant(_clock());
+      await write.transaction(_db, (txn) async {
+        final rows = await txn.query(
+          'drafts',
+          columns: ['ranch_id', 'kind'],
+          where: 'draft_id = ?',
+          whereArgs: [draft.draftId],
+        );
+        if (rows.isEmpty) {
+          _requireKind(draft.kind, allows);
+          await txn.insert('drafts', {
+            'draft_id': draft.draftId,
+            'ranch_id': draft.ranchId,
+            'kind': draft.kind,
+            'payload': jsonEncode(draft.payload),
+            'created_at': now,
+            'updated_at': now,
+          }, conflictAlgorithm: ConflictAlgorithm.abort);
+        } else {
+          final row = rows.single;
+          if (row['ranch_id'] != draft.ranchId) throw const LocalAccessDenied();
+          _requireKind(row['kind'], allows);
+          _requireKind(draft.kind, allows);
+          await txn.update(
+            'drafts',
+            {
+              'kind': draft.kind,
+              'payload': jsonEncode(draft.payload),
+              'updated_at': now,
+            },
+            where: 'ranch_id = ? AND draft_id = ?',
+            whereArgs: [draft.ranchId, draft.draftId],
+          );
+          _requireKind(row['kind'], allows);
+        }
+        _requireKind(draft.kind, allows);
+        return true;
+      });
+    }, write: write);
   }
 
   /// Borrador [draftId] del rancho, o `null`.
-  Future<Draft?> find(String ranchId, String draftId) async {
+  Future<Draft?> find(
+    String ranchId,
+    String draftId,
+  ) => _admit(ranchId, OfflineCapability.consult, (allows) async {
+    final kinds = _allowedKinds(allows);
     final rows = await _db.query(
       'drafts',
-      where: 'ranch_id = ? AND draft_id = ?',
-      whereArgs: [ranchId, draftId],
+      where:
+          'ranch_id = ? AND draft_id = ? AND kind IN (${_placeholders(kinds)})',
+      whereArgs: [ranchId, draftId, ...kinds],
     );
     return rows.isEmpty ? null : Draft._fromRow(rows.single);
-  }
+  });
 
   /// Borradores del rancho, del más reciente al más antiguo.
-  Future<List<Draft>> list(String ranchId) async {
-    final rows = await _db.query(
-      'drafts',
-      where: 'ranch_id = ?',
-      whereArgs: [ranchId],
-      orderBy: 'updated_at DESC, rowid DESC',
-    );
-    return [for (final row in rows) Draft._fromRow(row)];
-  }
+  Future<List<Draft>> list(String ranchId) =>
+      _admit(ranchId, OfflineCapability.consult, (allows) async {
+        final kinds = _allowedKinds(allows);
+        final rows = await _db.query(
+          'drafts',
+          where: 'ranch_id = ? AND kind IN (${_placeholders(kinds)})',
+          whereArgs: [ranchId, ...kinds],
+          orderBy: 'updated_at DESC, rowid DESC',
+        );
+        return [for (final row in rows) Draft._fromRow(row)];
+      });
 
   /// Elimina el borrador si existe en el rancho. Devuelve si se eliminó.
-  Future<bool> delete(String ranchId, String draftId) async {
-    final removed = await _db.delete(
-      'drafts',
-      where: 'ranch_id = ? AND draft_id = ?',
-      whereArgs: [ranchId, draftId],
-    );
-    return removed == 1;
+  Future<bool> delete(String ranchId, String draftId) {
+    final write = StorageWrite();
+    return _admit(ranchId, OfflineCapability.capture, (allows) {
+      final kinds = _allowedKinds(allows);
+      return write.transaction(_db, (txn) async {
+        final rows = await txn.query(
+          'drafts',
+          columns: ['kind'],
+          where:
+              'ranch_id = ? AND draft_id = ? AND kind IN (${_placeholders(kinds)})',
+          whereArgs: [ranchId, draftId, ...kinds],
+        );
+        if (rows.isEmpty) return false;
+        final kind = rows.single['kind'];
+        _requireKind(kind, allows);
+        final removed = await txn.delete(
+          'drafts',
+          where: 'ranch_id = ? AND draft_id = ?',
+          whereArgs: [ranchId, draftId],
+        );
+        _requireKind(kind, allows);
+        return removed == 1;
+      });
+    }, write: write);
   }
+
+  static void _requireKind(Object? kind, bool Function(String) allows) {
+    final section = draftSections[kind];
+    if (section == null || !allows(section)) throw const LocalAccessDenied();
+  }
+
+  static List<String> _allowedKinds(bool Function(String) allows) {
+    final kinds = [
+      for (final entry in draftSections.entries)
+        if (allows(entry.value)) entry.key,
+    ];
+    if (kinds.isEmpty) throw const LocalAccessDenied();
+    return kinds;
+  }
+
+  static String _placeholders(List<String> kinds) =>
+      List.filled(kinds.length, '?').join(', ');
 }

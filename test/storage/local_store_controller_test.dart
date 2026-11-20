@@ -10,6 +10,8 @@ import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_controller.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
+import 'package:ovimobile/storage/draft_repository.dart';
+import 'package:ovimobile/storage/storage_admission.dart';
 import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
 import '../support/fixtures.dart';
@@ -94,6 +96,10 @@ void main() {
     expect(controller.store, isNull);
     await controller.idle;
     expect(store.isClosed, isTrue);
+    await expectLater(
+      store.drafts.list(ranchOne.id),
+      throwsA(isA<LocalAccessDenied>()),
+    );
     expect(
       controller.requireStore().accessContext!.permission.ranchId,
       ranchTwo.id,
@@ -335,6 +341,10 @@ void main() {
       expect(controller.store, isNull);
       expect(store.isClosed, isFalse);
       await expectLater(
+        store.drafts.list(ranchOne.id),
+        throwsA(isA<LocalAccessDenied>()),
+      );
+      await expectLater(
         store.runWithAccess(() async => 1),
         throwsA(isA<LocalAccessDenied>()),
       );
@@ -347,6 +357,46 @@ void main() {
 }
 
 void _closeTests(FakePhone Function() getPhone) {
+  for (final commits in [false, true]) {
+    test(
+      'lost commit acknowledgement remains unknown (SQLite commits=$commits)',
+      () async {
+        final phone = getPhone();
+        final probe = _CloseProbe(phone.opener);
+        final store = await LocalStoreFactory(
+          opener: probe,
+          keys: phone.keys,
+        ).open(accountA.id);
+        var current = true;
+        bindDraftAccess(store, ranchOne.id, current: () => current);
+        probe.commitBeforeError = commits;
+        probe.onCommitError = () => current = false;
+        final before = probe.transactions;
+        try {
+          await expectLater(
+            store.drafts.save(
+              Draft(
+                draftId: 'uncertain',
+                ranchId: ranchOne.id,
+                kind: 'BIRTH_CREATE',
+                payload: const {},
+              ),
+            ),
+            throwsA(isA<LocalWriteConfirmationUnknown>()),
+          );
+          expect(probe.transactions - before, 1);
+        } finally {
+          await store.close();
+        }
+        final raw = await phone.rawOpen(phone.pathOf(accountA.id));
+        try {
+          expect(await raw.query('drafts'), hasLength(commits ? 1 : 0));
+        } finally {
+          await raw.close();
+        }
+      },
+    );
+  }
   for (final closesBeforeThrow in [false, true]) {
     test(
       'un cierre incierto exige reinicio aunque isOpen=${!closesBeforeThrow}',
@@ -452,6 +502,9 @@ final class _CloseProbe implements LocalDatabaseOpener {
   final Future<void>? closeGate;
   int openCalls = 0;
   int closeCalls = 0;
+  int transactions = 0;
+  bool? commitBeforeError;
+  void Function()? onCommitError;
   _CloseProbeDatabase? handle;
 
   @override
@@ -499,7 +552,23 @@ final class _CloseProbeDatabase implements Database {
   Future<T> transaction<T>(
     Future<T> Function(Transaction txn) action, {
     bool? exclusive,
-  }) => database.transaction(action, exclusive: exclusive);
+  }) async {
+    probe.transactions++;
+    final mode = probe.commitBeforeError;
+    final result = await database.transaction((txn) async {
+      final result = await action(txn);
+      if (mode == false) {
+        probe.onCommitError?.call();
+        throw StateError('Commit failed');
+      }
+      return result;
+    }, exclusive: exclusive);
+    if (mode == true) {
+      probe.onCommitError?.call();
+      throw StateError('Commit acknowledgement lost');
+    }
+    return result;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -527,6 +596,14 @@ final class _TestAccess extends ChangeNotifier
 
   @override
   Listenable get localStoreAccessChanges => this;
+
+  @override
+  bool allowsStorage(
+    LocalStoreAccessContext context,
+    OfflinePermission permission,
+  ) =>
+      localStoreAccess?.context == context &&
+      permission.ranchId == context.permission.ranchId;
 
   @override
   LocalStoreAccessDecision? get localStoreAccess {

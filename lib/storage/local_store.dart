@@ -13,6 +13,7 @@ import 'local_store_failure.dart';
 import 'migrations.dart';
 import 'operation_queue.dart';
 import 'schema.dart';
+import 'storage_admission.dart';
 import 'storage_clock.dart';
 
 /// Almacén de claves de las bases locales.
@@ -67,8 +68,9 @@ final class LocalStore {
     StorageClock clock,
     this._onCloseFailure,
   ) : queue = OperationQueue(_db, clock: clock),
-      drafts = DraftRepository(_db, clock: clock),
-      downloads = DownloadRepository(_db, clock: clock);
+      downloads = DownloadRepository(_db, clock: clock) {
+    drafts = DraftRepository(_db, admit: _admit, clock: clock);
+  }
 
   /// Cuenta dueña de este almacenamiento.
   final String accountId;
@@ -76,12 +78,13 @@ final class LocalStore {
   final void Function(CloseUncertain) _onCloseFailure;
 
   final OperationQueue queue;
-  final DraftRepository drafts;
+  late final DraftRepository drafts;
   final DownloadRepository downloads;
 
   bool _closed = false;
   LocalStoreAccessContext? _accessContext;
   bool Function()? _isCurrent;
+  bool Function(OfflinePermission)? _allows;
   var _admitted = 0;
   Completer<void>? _drained;
   Future<void>? _closing;
@@ -90,13 +93,53 @@ final class LocalStore {
   LocalStoreAccessContext? get accessContext => _accessContext;
 
   /// An opening can only be bound once, even if the same account returns.
-  void bindAccess(LocalStoreAccessContext context, bool Function() isCurrent) {
+  void bindAccess(
+    LocalStoreAccessContext context,
+    bool Function() isCurrent,
+    bool Function(OfflinePermission) allows,
+  ) {
     if (context.identity.accountId != accountId) throw const AccountMismatch();
     if (_accessContext != null || _closing != null || _closed) {
       throw const LocalAccessDenied();
     }
     _accessContext = context;
     _isCurrent = isCurrent;
+    _allows = allows;
+  }
+
+  Future<T> _admit<T>(
+    String ranchId,
+    OfflineCapability capability,
+    Future<T> Function(bool Function(String section) allows) work, {
+    StorageWrite? write,
+  }) {
+    final used = <String>{};
+    bool permits(String section) {
+      _requireCurrentAccess();
+      return _allows?.call((
+            ranchId: ranchId,
+            section: section,
+            capability: capability,
+          )) ==
+          true;
+    }
+
+    return _runWithAccess(
+      () {
+        if (ranchId != _accessContext?.permission.ranchId) {
+          throw const LocalAccessDenied();
+        }
+        return work((section) {
+          if (!permits(section)) return false;
+          used.add(section);
+          return true;
+        });
+      },
+      revalidate: () {
+        if (!used.every(permits)) throw const LocalAccessDenied();
+      },
+      write: write,
+    );
   }
 
   void _requireCurrentAccess() {
@@ -111,14 +154,41 @@ final class LocalStore {
   /// Await all asynchronous work started by the callback. Do not await close()
   /// or the controller's idle future from inside it: both can wait for this
   /// callback to finish. Invalidation does not undo a committed transaction.
-  Future<T> runWithAccess<T>(Future<T> Function() work) async {
+  Future<T> runWithAccess<T>(Future<T> Function() work) => _runWithAccess(work);
+
+  Future<T> _runWithAccess<T>(
+    Future<T> Function() work, {
+    void Function()? revalidate,
+    StorageWrite? write,
+  }) async {
     _requireCurrentAccess();
     _admitted++;
+    void verifyDelivery() {
+      try {
+        _requireCurrentAccess();
+        revalidate?.call();
+      } on LocalAccessDenied {
+        if (write?.committed == true) {
+          throw const LocalWriteCommittedButAccessRevoked();
+        }
+        rethrow;
+      }
+    }
+
     try {
-      return await work();
+      final T result;
+      try {
+        result = await work();
+      } on LocalWriteDeliveryFailure {
+        rethrow;
+      } catch (_) {
+        verifyDelivery();
+        rethrow;
+      }
+      verifyDelivery();
+      return result;
     } finally {
       if (--_admitted == 0) _drained?.complete();
-      _requireCurrentAccess();
     }
   }
 

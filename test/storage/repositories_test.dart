@@ -55,6 +55,7 @@ void main() {
   setUp(() async {
     phone = await FakePhone.create();
     store = await phone.factory().open(account);
+    bindDraftAccess(store, ranch1);
   });
 
   tearDown(() async {
@@ -266,7 +267,7 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
     Draft draft(String id, String ranchId, {String nota = 'uno'}) => Draft(
       draftId: id,
       ranchId: ranchId,
-      kind: 'PARTO_PRUEBA',
+      kind: 'BIRTH_CREATE',
       payload: {'nota': nota},
     );
 
@@ -287,18 +288,21 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
     });
 
     test('no ve ni modifica borradores de otro rancho', () async {
-      await store.drafts.save(draft('b-ajeno', ranch2));
+      final other = await phone.factory().open(account);
+      bindDraftAccess(other, ranch2);
+      await other.drafts.save(draft('b-ajeno', ranch2));
 
       expect(await store.drafts.find(ranch1, 'b-ajeno'), isNull);
       expect(await store.drafts.list(ranch1), isEmpty);
       expect(await store.drafts.delete(ranch1, 'b-ajeno'), isFalse);
       await expectLater(
         store.drafts.save(draft('b-ajeno', ranch1, nota: 'intrusa')),
-        throwsA(isA<LocalIdentityConflict>()),
+        throwsA(isA<LocalAccessDenied>()),
       );
-      expect((await store.drafts.find(ranch2, 'b-ajeno'))!.payload, {
+      expect((await other.drafts.find(ranch2, 'b-ajeno'))!.payload, {
         'nota': 'uno',
       });
+      await other.close();
     });
 
     test('eliminar borradores no toca la cola', () async {
@@ -426,7 +430,7 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
         const Draft(
           draftId: 'b-1',
           ranchId: ranch1,
-          kind: 'PARTO_PRUEBA',
+          kind: 'BIRTH_CREATE',
           payload: {'nota': 'uno'},
         ),
       );

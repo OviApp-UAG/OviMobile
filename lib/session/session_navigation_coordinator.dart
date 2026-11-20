@@ -145,6 +145,18 @@ final class SessionNavigationCoordinator extends ChangeNotifier
       )?.status ==
       OfflineAccessStatus.valid;
 
+  @override
+  bool allowsStorage(
+    LocalStoreAccessContext context,
+    OfflinePermission permission,
+  ) =>
+      context.identity == identity &&
+      canAccess(
+        permission,
+        generation: context.generation,
+        lockGeneration: context.lockGeneration,
+      );
+
   OfflineAccessDecision? _accessFor(
     OfflinePermission permission, {
     required int generation,

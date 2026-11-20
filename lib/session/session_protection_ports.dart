@@ -26,6 +26,10 @@ typedef LocalStoreAccessDecision = ({
 abstract interface class LocalStoreAccessSource {
   Listenable get localStoreAccessChanges;
   LocalStoreAccessDecision? get localStoreAccess;
+  bool allowsStorage(
+    LocalStoreAccessContext context,
+    OfflinePermission permission,
+  );
 }
 
 /// [continuityId] identifies a single trusted counter timeline. An adapter

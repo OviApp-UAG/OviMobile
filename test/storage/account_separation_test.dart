@@ -37,13 +37,14 @@ void main() {
       final factory = phone.factory();
 
       final storeA = await factory.open(accountA);
+      bindDraftAccess(storeA, ranch);
       await storeA.queue.enqueue(fakeOperation('op-a-1'));
       await storeA.queue.enqueue(fakeOperation('op-a-2'));
       await storeA.drafts.save(
         const Draft(
           draftId: 'borrador-a',
           ranchId: ranch,
-          kind: 'PARTO_PRUEBA',
+          kind: 'BIRTH_CREATE',
           payload: {'nota': 'de A'},
         ),
       );
@@ -51,6 +52,7 @@ void main() {
 
       // B inicia sesión en el mismo teléfono, incluso en el mismo rancho.
       final storeB = await factory.open(accountB);
+      bindDraftAccess(storeB, ranch);
       expect(await storeB.queue.pending(ranch), isEmpty);
       expect(await storeB.queue.pendingCountsByRanch(), isEmpty);
       expect(await storeB.queue.find(ranch, 'op-a-1'), isNull);
@@ -73,6 +75,7 @@ void main() {
 
       // A vuelve: sus pendientes siguen intactos y no ve lo de B.
       final again = await factory.open(accountA);
+      bindDraftAccess(again, ranch);
       addTearDown(again.close);
       expect((await again.queue.pending(ranch)).map((o) => o.operationId), [
         'op-a-1',
