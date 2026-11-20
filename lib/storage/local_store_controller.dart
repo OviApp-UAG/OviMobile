@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../session/session_controller.dart';
+import '../session/session_protection_ports.dart';
 import 'local_store.dart';
 import 'local_store_failure.dart';
 
@@ -11,7 +11,7 @@ sealed class LocalStoreState {
   const LocalStoreState();
 }
 
-/// No hay sesión: ningún almacenamiento abierto.
+/// No hay acceso vigente: ningún almacenamiento expuesto.
 final class LocalStoreClosed extends LocalStoreState {
   const LocalStoreClosed();
 }
@@ -41,125 +41,160 @@ final class LocalStoreFailed extends LocalStoreState {
   final LocalStoreFailure failure;
 }
 
-/// Mantiene abierto el almacenamiento de la cuenta en sesión y solo ese.
-///
-/// - Con sesión de la cuenta A abre el almacenamiento de A.
-/// - Al cerrar sesión o cambiar a B deja de exponer el de A **en ese mismo
-///   momento**, lo cierra y después abre el de B. Los datos de A quedan
-///   cifrados en el archivo y reaparecen cuando A vuelve.
-/// - Cambiar de rancho dentro de la misma cuenta no reabre nada.
-/// - Si la cuenta cambia mientras una apertura está en curso, el resultado
-///   de esa apertura se cierra y nunca se expone.
+/// Expone una sola apertura vinculada al contexto de acceso vigente.
 class LocalStoreController extends ChangeNotifier {
-  LocalStoreController({required this._session, required this._openStore}) {
-    _session.addListener(_onSessionChanged);
-    _onSessionChanged();
+  LocalStoreController({required this._access, required this._openStore}) {
+    _access.localStoreAccessChanges.addListener(_syncAccess);
+    _syncAccess();
   }
 
-  final SessionController _session;
+  final LocalStoreAccessSource _access;
   final LocalStoreOpenFn _openStore;
 
   LocalStoreState _state = const LocalStoreClosed();
-
-  /// Cuenta cuyo almacenamiento se quiere abierto (`null` sin sesión).
-  String? _targetAccount;
-
-  /// Aumenta con cada cambio de cuenta; invalida aperturas anteriores.
+  LocalStoreAccessContext? _target;
   int _generation = 0;
+  Timer? _expiry;
+  bool _notificationPending = false;
 
   /// Almacenamiento abierto que aún no se ha cerrado (el expuesto o el que
   /// está por exponerse).
   LocalStore? _open;
+  CloseUncertain? _closeFailure;
 
   /// Cadena que serializa cierres y aperturas.
   Future<void> _work = Future<void>.value();
 
   bool _disposed = false;
 
-  LocalStoreState get state => _state;
+  LocalStoreState get state {
+    final target = _target;
+    if (target == null || !_isCurrent(_generation, target)) {
+      return const LocalStoreClosed();
+    }
+    final failure = _closeFailure;
+    return failure == null
+        ? _state
+        : LocalStoreFailed(target.identity.accountId, failure);
+  }
+
+  /// Sticky for this controller. Recovery requires terminating the native
+  /// process; the plugin cannot verify a failed close in place.
+  CloseUncertain? get closeFailure => _closeFailure;
 
   /// Almacenamiento listo de la cuenta en sesión, o `null`.
-  LocalStore? get store => switch (_state) {
+  LocalStore? get store => switch (state) {
     LocalStoreReady(:final store) => store,
     _ => null,
   };
 
+  LocalStore requireStore() {
+    final current = state;
+    if (current is LocalStoreReady) return current.store;
+    if (current is LocalStoreFailed) throw current.failure;
+    if (current is LocalStoreOpening) {
+      throw StateError('El almacenamiento local aún se está abriendo.');
+    }
+    throw const LocalAccessDenied();
+  }
+
   /// Se completa cuando terminan los cierres y aperturas en curso.
   Future<void> get idle => _work;
 
-  void _onSessionChanged() {
-    final account = switch (_session.state) {
-      ActiveSession(:final account) => account.id,
-      NoSession() => null,
-    };
-    if (account == _targetAccount) {
-      // Mismo usuario (por ejemplo, otro rancho): nada que hacer.
-      return;
-    }
-    _targetAccount = account;
-    final generation = ++_generation;
+  bool _isCurrent(int generation, LocalStoreAccessContext target) =>
+      !_disposed &&
+      generation == _generation &&
+      _access.localStoreAccess?.context == target;
 
-    // Deja de exponer el almacenamiento anterior de inmediato.
+  void _syncAccess() {
+    if (_disposed) return;
+    final decision = _access.localStoreAccess;
+    _expiry?.cancel();
+    if (decision != null) _expiry = Timer(decision.remaining, _syncAccess);
+    final target = decision?.context;
+    if (target == _target) return;
+    _target = target;
+    final generation = ++_generation;
     _setState(
-      account == null ? const LocalStoreClosed() : LocalStoreOpening(account),
+      target == null
+          ? const LocalStoreClosed()
+          : LocalStoreOpening(target.identity.accountId),
     );
-    _work = _work.then((_) => _transition(generation, account));
+    _work = _work.then((_) => _transition(generation, target));
   }
 
-  Future<void> _transition(int generation, String? account) async {
+  Future<void> _transition(
+    int generation,
+    LocalStoreAccessContext? target,
+  ) async {
     await _closeOpen();
-    if (account == null || generation != _generation || _disposed) {
+    if (_closeFailure != null ||
+        target == null ||
+        !_isCurrent(generation, target)) {
       return;
     }
+    final account = target.identity.accountId;
 
     LocalStoreState next;
     try {
       final store = await _openStore(account);
-      if (generation != _generation || _disposed) {
-        // La cuenta cambió mientras se abría: no se expone.
-        await _safeClose(store);
+      _open = store;
+      if (!_isCurrent(generation, target)) {
+        await _closeOpen();
         return;
       }
-      _open = store;
+      store.bindAccess(target, () => _isCurrent(generation, target));
       next = LocalStoreReady(store);
+    } on CloseUncertain catch (failure) {
+      _rememberCloseFailure(failure);
+      return;
+    } on LocalAccessDenied {
+      await _closeOpen();
+      next = const LocalStoreClosed();
     } on LocalStoreFailure catch (failure) {
+      await _closeOpen();
       next = LocalStoreFailed(account, failure);
     } catch (error) {
+      await _closeOpen();
       next = LocalStoreFailed(account, OpenFailed(cause: error));
     }
-    if (generation == _generation && !_disposed) {
+    if (_isCurrent(generation, target)) {
       _setState(next);
     }
   }
 
   Future<void> _closeOpen() async {
     final store = _open;
-    _open = null;
-    if (store != null) {
-      await _safeClose(store);
+    if (store == null || _closeFailure != null) return;
+    try {
+      await store.close();
+      _open = null;
+    } on CloseUncertain catch (failure) {
+      _rememberCloseFailure(failure);
     }
   }
 
-  static Future<void> _safeClose(LocalStore store) async {
-    try {
-      await store.close();
-    } catch (_) {
-      // Cerrar es la última acción con esa cuenta; un error aquí no debe
-      // impedir abrir la siguiente.
-    }
+  void _rememberCloseFailure(CloseUncertain failure) {
+    _closeFailure ??= failure;
+    _setState(const LocalStoreClosed());
   }
 
   void _setState(LocalStoreState next) {
     _state = next;
-    if (!_disposed) {
-      notifyListeners();
-    }
+    if (_disposed || _notificationPending) return;
+    _notificationPending = true;
+    // The navigation gate can invalidate access while its widgets build.
+    scheduleMicrotask(() {
+      _notificationPending = false;
+      if (!_disposed) notifyListeners();
+    });
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _session.removeListener(_onSessionChanged);
+    _access.localStoreAccessChanges.removeListener(_syncAccess);
+    _expiry?.cancel();
     _generation++;
     _work = _work.then((_) => _closeOpen());
     super.dispose();

@@ -20,6 +20,7 @@ final List<LocalStoreFailure> allFailures = [
   const AccountMismatch(),
   const KeyUnavailable(),
   const OpenFailed(),
+  CloseUncertain(StateError('detalle privado de prueba')),
 ];
 
 /// Scrollable del aviso (el primero del cuerpo cuando hay fallo).
@@ -42,6 +43,7 @@ void main() {
         anyOf(contains('Actualiza OviApp'), contains('soporte de OviApp')),
       );
       for (final technical in [
+        'detalle privado',
         'SQL',
         'SQLite',
         'base de datos',

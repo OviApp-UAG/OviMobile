@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -5,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
+import '../session/session_protection_ports.dart';
 import 'download_repository.dart';
 import 'draft_repository.dart';
 import 'local_store_failure.dart';
@@ -59,30 +61,84 @@ final class AccountStorageNames {
 
 /// Almacenamiento local abierto de **una** cuenta.
 final class LocalStore {
-  LocalStore._(this.accountId, this._db, StorageClock clock)
-    : queue = OperationQueue(_db, clock: clock),
+  LocalStore._(
+    this.accountId,
+    this._db,
+    StorageClock clock,
+    this._onCloseFailure,
+  ) : queue = OperationQueue(_db, clock: clock),
       drafts = DraftRepository(_db, clock: clock),
       downloads = DownloadRepository(_db, clock: clock);
 
   /// Cuenta dueña de este almacenamiento.
   final String accountId;
   final Database _db;
+  final void Function(CloseUncertain) _onCloseFailure;
 
   final OperationQueue queue;
   final DraftRepository drafts;
   final DownloadRepository downloads;
 
   bool _closed = false;
+  LocalStoreAccessContext? _accessContext;
+  bool Function()? _isCurrent;
+  var _admitted = 0;
+  Completer<void>? _drained;
+  Future<void>? _closing;
 
   bool get isClosed => _closed;
+  LocalStoreAccessContext? get accessContext => _accessContext;
+
+  /// An opening can only be bound once, even if the same account returns.
+  void bindAccess(LocalStoreAccessContext context, bool Function() isCurrent) {
+    if (context.identity.accountId != accountId) throw const AccountMismatch();
+    if (_accessContext != null || _closing != null || _closed) {
+      throw const LocalAccessDenied();
+    }
+    _accessContext = context;
+    _isCurrent = isCurrent;
+  }
+
+  void _requireCurrentAccess() {
+    if (_closing != null || _closed || _isCurrent?.call() != true) {
+      throw const LocalAccessDenied();
+    }
+  }
+
+  /// Keeps the connection open for the returned future and withholds results
+  /// after invalidation. Direct repository calls are not admitted by this API.
+  ///
+  /// Await all asynchronous work started by the callback. Do not await close()
+  /// or the controller's idle future from inside it: both can wait for this
+  /// callback to finish. Invalidation does not undo a committed transaction.
+  Future<T> runWithAccess<T>(Future<T> Function() work) async {
+    _requireCurrentAccess();
+    _admitted++;
+    try {
+      return await work();
+    } finally {
+      if (--_admitted == 0) _drained?.complete();
+      _requireCurrentAccess();
+    }
+  }
 
   /// Cierra la base. Los datos permanecen cifrados en el archivo.
-  Future<void> close() async {
-    if (_closed) {
-      return;
+  Future<void> close() => _closing ??= _drainAndClose();
+
+  Future<void> _drainAndClose() async {
+    if (_admitted != 0) {
+      _drained = Completer<void>();
+      await _drained!.future;
+    }
+    try {
+      await _db.close();
+    } catch (error) {
+      // A driver exception does not establish whether the handle is closed.
+      final failure = CloseUncertain(error);
+      _onCloseFailure(failure);
+      throw failure;
     }
     _closed = true;
-    await _db.close();
   }
 }
 
@@ -121,6 +177,7 @@ final class LocalStoreFactory {
   /// Aperturas en orden: dos aperturas simultáneas de una cuenta nueva nunca
   /// generan dos claves distintas.
   Future<void> _serial = Future<void>.value();
+  CloseUncertain? _closeFailure;
 
   /// Abre el almacenamiento de [accountId].
   ///
@@ -133,6 +190,7 @@ final class LocalStoreFactory {
   }
 
   Future<LocalStore> _open(String accountId) async {
+    if (_closeFailure case final failure?) throw failure;
     final names = AccountStorageNames.forAccount(accountId);
     final path = await pathFor(accountId);
     final exists = await _opener.exists(path);
@@ -148,11 +206,19 @@ final class LocalStoreFactory {
     try {
       await _prepare(db, accountId);
     } catch (_) {
-      await _closeQuietly(db);
+      try {
+        await db.close();
+      } catch (error) {
+        final failure = CloseUncertain(error);
+        _recordCloseFailure(failure);
+        throw failure;
+      }
       rethrow;
     }
-    return LocalStore._(accountId, db, _clock);
+    return LocalStore._(accountId, db, _clock, _recordCloseFailure);
   }
+
+  void _recordCloseFailure(CloseUncertain failure) => _closeFailure ??= failure;
 
   Future<String> _obtainKey(String entry, {required bool fileExists}) async {
     String? key;
@@ -229,13 +295,5 @@ final class LocalStoreFactory {
         });
       },
     );
-  }
-
-  static Future<void> _closeQuietly(Database db) async {
-    try {
-      await db.close();
-    } catch (_) {
-      // El fallo original es el que importa.
-    }
   }
 }

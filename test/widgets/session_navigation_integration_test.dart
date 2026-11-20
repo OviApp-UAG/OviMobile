@@ -9,6 +9,8 @@ import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 import 'package:ovimobile/session/session_navigation_coordinator.dart';
 import 'package:ovimobile/session/session_protection_ports.dart';
+import 'package:ovimobile/storage/local_store.dart';
+import 'package:ovimobile/storage/local_store_controller.dart';
 
 import '../support/fixtures.dart';
 
@@ -51,10 +53,11 @@ void main() {
     Future<OfflineAuthorizationMetadata?> Function(OfflineIdentity)? read,
     Widget? actions,
     bool configureProtection = true,
+    LocalStoreOpenFn? openLocalStore,
   }) => OviApp(
     apiConfig: const ApiNotConfigured(),
     sessionController: session,
-    openLocalStore: neverOpensLocalStore,
+    openLocalStore: openLocalStore ?? neverOpensLocalStore,
     welcomeActions: actions,
     sessionNavigation: configureProtection
         ? SessionNavigationDependencies(
@@ -71,16 +74,59 @@ void main() {
   testWidgets(
     'public welcome remains available and a session alone stays blocked',
     (tester) async {
-      await tester.pumpWidget(app(configureProtection: false));
+      var opens = 0;
+      await tester.pumpWidget(
+        app(
+          configureProtection: false,
+          openLocalStore: (id) {
+            opens++;
+            return neverOpensLocalStore(id);
+          },
+        ),
+      );
       expect(find.text(welcomeText), findsOneWidget);
       establish();
       await tester.pumpAndSettle();
       expect(find.text('Acceso offline no disponible'), findsOneWidget);
       expect(find.textContaining(fakeAccount.name), findsNothing);
       expect(find.text(welcomeText), findsNothing);
+      expect(opens, 0);
       session.clear();
       await tester.pumpAndSettle();
       expect(find.text(welcomeText), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'the real coordinator withdraws storage access at offline expiry',
+    (tester) async {
+      establish();
+      clock.elapsed = const Duration(days: 7) - const Duration(milliseconds: 1);
+      var opens = 0;
+      await tester.pumpWidget(
+        app(
+          openLocalStore: (id) {
+            opens++;
+            return neverOpensLocalStore(id);
+          },
+        ),
+      );
+      await tester.pump();
+      expect(opens, 0);
+      await tester.tap(find.text('Desbloquear'));
+      await tester.pump();
+      final storage = LocalStoreScope.of(
+        tester.element(find.text(welcomeText)),
+      );
+      expect(opens, 1);
+      expect(storage.state, isA<LocalStoreOpening>());
+
+      clock.elapsed = const Duration(days: 7);
+      expect(storage.state, isA<LocalStoreClosed>());
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(find.text('Autorización offline vencida'), findsOneWidget);
+      expect(storage.state, isA<LocalStoreClosed>());
+      expect(opens, 1);
     },
   );
 

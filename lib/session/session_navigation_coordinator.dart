@@ -26,7 +26,9 @@ final class SessionNavigationDependencies {
   final LocalUnlockProvider? unlockProvider;
 }
 
-final class SessionNavigationCoordinator extends ChangeNotifier {
+final class SessionNavigationCoordinator extends ChangeNotifier
+    with WidgetsBindingObserver
+    implements LocalStoreAccessSource {
   SessionNavigationCoordinator(this._session, this._dependencies)
     : policy = OfflineAccessPolicy(
         _dependencies?.clock ?? const _UnavailableClock(),
@@ -36,6 +38,7 @@ final class SessionNavigationCoordinator extends ChangeNotifier {
         unlockProvider: _dependencies?.unlockProvider,
       ) {
     _session.addListener(_sessionChanged);
+    WidgetsBinding.instance.addObserver(this);
     _sessionChanged();
   }
 
@@ -43,6 +46,7 @@ final class SessionNavigationCoordinator extends ChangeNotifier {
   final SessionNavigationDependencies? _dependencies;
   final OfflineAccessPolicy policy;
   final SessionProtectionController protection;
+  final _lifecycleChanges = ChangeNotifier();
   OfflineAuthorizationMetadata? _metadata;
   int _generation = 0;
   bool _disposed = false;
@@ -50,6 +54,51 @@ final class SessionNavigationCoordinator extends ChangeNotifier {
   int get generation => _generation;
   bool get hasSession => _session.state is ActiveSession;
   OfflineAuthorizationMetadata? get metadata => _metadata;
+
+  @override
+  late final Listenable localStoreAccessChanges = Listenable.merge([
+    this,
+    protection,
+    _lifecycleChanges,
+  ]);
+
+  @override
+  LocalStoreAccessDecision? get localStoreAccess {
+    final currentIdentity = identity;
+    final permission = shellPermission;
+    if (currentIdentity == null || permission == null) return null;
+    final lockGeneration = protection.lockGeneration;
+    final remaining = _accessFor(
+      permission,
+      generation: _generation,
+      lockGeneration: lockGeneration,
+    )?.remaining;
+    if (remaining == null) return null;
+    return (
+      context: (
+        identity: currentIdentity,
+        permission: permission,
+        generation: _generation,
+        lockGeneration: lockGeneration,
+      ),
+      remaining: remaining,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        protection.resume();
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        protection.suspend();
+      case AppLifecycleState.inactive:
+        break;
+    }
+    _lifecycleChanges.notifyListeners();
+  }
 
   OfflineIdentity? get identity {
     final session = _session.state;
@@ -88,33 +137,44 @@ final class SessionNavigationCoordinator extends ChangeNotifier {
     OfflinePermission permission, {
     required int generation,
     required int lockGeneration,
+  }) =>
+      _accessFor(
+        permission,
+        generation: generation,
+        lockGeneration: lockGeneration,
+      )?.status ==
+      OfflineAccessStatus.valid;
+
+  OfflineAccessDecision? _accessFor(
+    OfflinePermission permission, {
+    required int generation,
+    required int lockGeneration,
   }) {
     if (_disposed ||
         generation != _generation ||
         lockGeneration != protection.lockGeneration ||
         protection.isLocked) {
-      return false;
+      return null;
     }
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
-      return false;
+      return null;
     }
     final session = _session.state;
     final currentIdentity = identity;
     final membership = session is ActiveSession
         ? session.activeMembership
         : null;
-    return currentIdentity != null &&
-        membership != null &&
-        _allows(membership, permission) &&
-        policy
-                .evaluate(
-                  metadata: _metadata,
-                  identity: currentIdentity,
-                  permission: permission,
-                )
-                .status ==
-            OfflineAccessStatus.valid;
+    if (currentIdentity == null ||
+        membership == null ||
+        !_allows(membership, permission)) {
+      return null;
+    }
+    return policy.evaluate(
+      metadata: _metadata,
+      identity: currentIdentity,
+      permission: permission,
+    );
   }
 
   void _sessionChanged() {
@@ -148,7 +208,9 @@ final class SessionNavigationCoordinator extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_sessionChanged);
+    _lifecycleChanges.dispose();
     protection.dispose();
     super.dispose();
   }

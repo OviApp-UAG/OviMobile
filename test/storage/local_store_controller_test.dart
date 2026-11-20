@@ -2,12 +2,15 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_controller.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
+import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
 import '../support/fixtures.dart';
 import '../support/storage_fakes.dart';
@@ -47,20 +50,25 @@ void main() {
   late SessionController session;
   late OpenSpy spy;
   late LocalStoreController controller;
+  late _TestAccess access;
 
   setUp(() async {
     phone = await FakePhone.create();
     session = SessionController();
     spy = OpenSpy(phone.factory());
-    controller = LocalStoreController(session: session, openStore: spy.open);
+    access = _TestAccess(session);
+    controller = LocalStoreController(access: access, openStore: spy.open);
   });
 
   tearDown(() async {
     controller.dispose();
     await controller.idle;
+    access.dispose();
     session.dispose();
     await phone.dispose();
   });
+
+  _closeTests(() => phone);
 
   test('sin sesión está cerrado y no abre nada', () async {
     await controller.idle;
@@ -77,16 +85,26 @@ void main() {
     expect(controller.store!.accountId, accountA.id);
   });
 
-  test('cambiar de rancho en la misma cuenta no reabre', () async {
+  test('cambiar de rancho invalida la apertura anterior', () async {
     establish(session, accountA);
     await controller.idle;
-    final store = controller.store;
+    final store = controller.store!;
 
     session.selectRanch(ranchTwo.id);
-    establish(session, accountA); // mismos datos de cuenta otra vez
+    expect(controller.store, isNull);
     await controller.idle;
-    expect(controller.store, same(store));
-    expect(spy.opened, [accountA.id]);
+    expect(store.isClosed, isTrue);
+    expect(
+      controller.requireStore().accessContext!.permission.ranchId,
+      ranchTwo.id,
+    );
+    expect(spy.opened, [accountA.id, accountA.id]);
+    await expectLater(
+      store.runWithAccess(() async => 1),
+      throwsA(isA<LocalAccessDenied>()),
+    );
+    access.setAllowed(false);
+    expect(controller.store, isNull);
   });
 
   test('cerrar sesión deja de exponer y cierra el almacenamiento', () async {
@@ -168,7 +186,7 @@ void main() {
 
   test('un fallo tipado queda en el estado sin borrar nada', () async {
     final failing = LocalStoreController(
-      session: session,
+      access: access,
       openStore: (_) async =>
           throw const SchemaNewerThanApp(found: 9, supported: 1),
     );
@@ -186,7 +204,7 @@ void main() {
 
   test('un error no tipado se informa como fallo de apertura', () async {
     final failing = LocalStoreController(
-      session: session,
+      access: access,
       openStore: (_) async => throw StateError('error ficticio'),
     );
     addTearDown(failing.dispose);
@@ -199,7 +217,7 @@ void main() {
   test('tras un fallo, cambiar a otra cuenta abre la nueva', () async {
     var fail = true;
     final flaky = LocalStoreController(
-      session: session,
+      access: access,
       openStore: (id) async {
         if (fail) {
           throw const KeyUnavailable();
@@ -226,12 +244,314 @@ void main() {
     // Sesión propia: un solo controlador abre la cuenta.
     final ownSession = SessionController();
     addTearDown(ownSession.dispose);
-    final own = LocalStoreController(session: ownSession, openStore: spy.open);
+    final ownAccess = _TestAccess(ownSession);
+    addTearDown(ownAccess.dispose);
+    final own = LocalStoreController(access: ownAccess, openStore: spy.open);
     establish(ownSession, accountA);
     await own.idle;
     final store = own.store!;
     own.dispose();
+    expect(own.store, isNull);
+    await expectLater(
+      store.runWithAccess(() async => 1),
+      throwsA(isA<LocalAccessDenied>()),
+    );
     await own.idle;
     expect(store.isClosed, isTrue);
   });
+
+  test('una sesión sin autorización no abre ni expone el almacén', () async {
+    access.setAllowed(false);
+    establish(session, accountA);
+    await controller.idle;
+    expect(spy.opened, isEmpty);
+    expect(controller.store, isNull);
+    expect(controller.requireStore, throwsA(isA<LocalAccessDenied>()));
+  });
+
+  test('bloquear y reabrir conserva la base, la clave y la cola', () async {
+    establish(session, accountA);
+    await controller.idle;
+    final old = controller.requireStore();
+    final keyName = AccountStorageNames.forAccount(accountA.id).keyEntry;
+    final key = await phone.keys.read(keyName);
+    final path = await spy.factory.pathFor(accountA.id);
+    expect(key, isNotNull);
+    await old.runWithAccess(
+      () => old.queue.enqueue(fakeOperation('op-bloqueo')),
+    );
+    access.setAllowed(false);
+    expect(controller.store, isNull);
+    await controller.idle;
+    expect(old.isClosed, isTrue);
+    expect(await phone.keys.read(keyName), key);
+    expect(await phone.opener.exists(path), isTrue);
+    access.setAllowed(true);
+    await controller.idle;
+    final current = controller.requireStore();
+    expect(current, isNot(same(old)));
+    expect(
+      await current.runWithAccess(
+        () => current.queue.pendingCount(ranchOne.id),
+      ),
+      1,
+    );
+    await expectLater(
+      old.runWithAccess(() async => 1),
+      throwsA(isA<LocalAccessDenied>()),
+    );
+  });
+
+  test(
+    'una apertura que termina tras el bloqueo se cierra sin publicarse',
+    () async {
+      final gate = spy.gates[accountA.id] = Completer<void>();
+      final states = <LocalStoreState>[];
+      controller.addListener(() => states.add(controller.state));
+      establish(session, accountA);
+      await pumpEventQueue();
+      access.setAllowed(false);
+      gate.complete();
+      await controller.idle;
+      expect(spy.stores.single.isClosed, isTrue);
+      expect(states.whereType<LocalStoreReady>(), isEmpty);
+    },
+  );
+
+  test(
+    'el cierre espera trabajo admitido y retiene su resultado tras el bloqueo',
+    () async {
+      establish(session, accountA);
+      await controller.idle;
+      final store = controller.requireStore();
+      final work = Completer<void>();
+      final result = store.runWithAccess(() async {
+        await work.future;
+        return store.queue.pendingCount(ranchOne.id);
+      });
+      final denied = expectLater(result, throwsA(isA<LocalAccessDenied>()));
+      access.setAllowed(false);
+      await pumpEventQueue();
+      expect(controller.store, isNull);
+      expect(store.isClosed, isFalse);
+      await expectLater(
+        store.runWithAccess(() async => 1),
+        throwsA(isA<LocalAccessDenied>()),
+      );
+      work.complete();
+      await denied;
+      await controller.idle;
+      expect(store.isClosed, isTrue);
+    },
+  );
+}
+
+void _closeTests(FakePhone Function() getPhone) {
+  for (final closesBeforeThrow in [false, true]) {
+    test(
+      'un cierre incierto exige reinicio aunque isOpen=${!closesBeforeThrow}',
+      () async {
+        final phone = getPhone();
+        final session = SessionController();
+        final access = _TestAccess(session);
+        final probe = _CloseProbe(
+          phone.opener,
+          closesBeforeThrow: closesBeforeThrow,
+        );
+        final factory = LocalStoreFactory(opener: probe, keys: phone.keys);
+        final guarded = LocalStoreController(
+          access: access,
+          openStore: factory.open,
+        );
+        addTearDown(() async {
+          guarded.dispose();
+          await guarded.idle;
+          access.dispose();
+          session.dispose();
+          final db = probe.handle?.database;
+          if (db != null && db.isOpen) await db.close();
+        });
+        establish(session, accountA);
+        await guarded.idle;
+        final store = guarded.requireStore();
+        await store.runWithAccess(
+          () => store.queue.enqueue(fakeOperation('op-cierre')),
+        );
+        final keyEntry = AccountStorageNames.forAccount(accountA.id).keyEntry;
+        final key = await phone.keys.read(keyEntry);
+        final states = <LocalStoreState>[];
+        guarded.addListener(() => states.add(guarded.state));
+
+        establish(session, accountB);
+        await guarded.idle;
+        final failure = guarded.closeFailure!;
+        expect(failure.causeType, StateError);
+        expect(failure.toString(), isNot(contains('detalle privado')));
+        expect(guarded.store, isNull);
+        expect(guarded.requireStore, throwsA(same(failure)));
+        expect(store.isClosed, isFalse);
+        expect(probe.handle!.isOpen, !closesBeforeThrow);
+        expect(states.whereType<LocalStoreReady>(), isEmpty);
+        await expectLater(
+          store.runWithAccess(() async => 1),
+          throwsA(isA<LocalAccessDenied>()),
+        );
+
+        session.clear();
+        expect(guarded.closeFailure, same(failure));
+        establish(session, accountA);
+        await guarded.idle;
+        expect(guarded.store, isNull);
+        await expectLater(factory.open(accountA.id), throwsA(same(failure)));
+        expect(probe.closeCalls, 1);
+        expect(probe.openCalls, 1);
+        expect(await phone.keys.read(keyEntry), key);
+        expect(await phone.opener.exists(phone.pathOf(accountA.id)), isTrue);
+
+        // Recreate the factory only after terminating the old native handle.
+        if (probe.handle!.database.isOpen) await probe.handle!.database.close();
+        final restarted = await phone.factory().open(accountA.id);
+        try {
+          expect(await restarted.queue.pendingCount(ranchOne.id), 1);
+          expect(await phone.keys.read(keyEntry), key);
+        } finally {
+          await restarted.close();
+        }
+      },
+    );
+  }
+
+  test(
+    'el cierre concurrente comparte el Future y llama una vez al motor',
+    () async {
+      final phone = getPhone();
+      final pending = Completer<void>();
+      final probe = _CloseProbe(phone.opener, closeGate: pending.future);
+      final store = await LocalStoreFactory(
+        opener: probe,
+        keys: phone.keys,
+      ).open(accountA.id);
+      final first = store.close();
+      final second = store.close();
+      expect(second, same(first));
+      expect(probe.closeCalls, 1);
+      expect(store.isClosed, isFalse);
+      pending.complete();
+      await Future.wait([first, second]);
+      expect(store.isClosed, isTrue);
+      expect(probe.closeCalls, 1);
+    },
+  );
+}
+
+final class _CloseProbe implements LocalDatabaseOpener {
+  _CloseProbe(this.delegate, {this.closesBeforeThrow, this.closeGate});
+
+  final LocalDatabaseOpener delegate;
+  final bool? closesBeforeThrow;
+  final Future<void>? closeGate;
+  int openCalls = 0;
+  int closeCalls = 0;
+  _CloseProbeDatabase? handle;
+
+  @override
+  Future<String> databaseDirectory() => delegate.databaseDirectory();
+
+  @override
+  Future<bool> exists(String path) => delegate.exists(path);
+
+  @override
+  Future<Database> open(String path, String key) async {
+    openCalls++;
+    return handle = _CloseProbeDatabase(await delegate.open(path, key), this);
+  }
+}
+
+final class _CloseProbeDatabase implements Database {
+  _CloseProbeDatabase(this.database, this.probe);
+
+  @override
+  final Database database;
+  final _CloseProbe probe;
+
+  @override
+  bool get isOpen => database.isOpen;
+
+  @override
+  Future<void> close() async {
+    probe.closeCalls++;
+    await probe.closeGate;
+    if (probe.closesBeforeThrow != false) await database.close();
+    if (probe.closesBeforeThrow != null) throw StateError('detalle privado');
+  }
+
+  @override
+  Future<void> execute(String sql, [List<Object?>? arguments]) =>
+      database.execute(sql, arguments);
+
+  @override
+  Future<List<Map<String, Object?>>> rawQuery(
+    String sql, [
+    List<Object?>? arguments,
+  ]) => database.rawQuery(sql, arguments);
+
+  @override
+  Future<T> transaction<T>(
+    Future<T> Function(Transaction txn) action, {
+    bool? exclusive,
+  }) => database.transaction(action, exclusive: exclusive);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _TestAccess extends ChangeNotifier
+    implements LocalStoreAccessSource {
+  _TestAccess(this.session) {
+    session.addListener(_changed);
+  }
+
+  final SessionController session;
+  bool _allowed = true;
+  int _generation = 0;
+
+  void setAllowed(bool allowed) {
+    _allowed = allowed;
+    _changed();
+  }
+
+  void _changed() {
+    _generation++;
+    notifyListeners();
+  }
+
+  @override
+  Listenable get localStoreAccessChanges => this;
+
+  @override
+  LocalStoreAccessDecision? get localStoreAccess {
+    final state = session.state;
+    if (!_allowed || state is! ActiveSession || state.activeRanch == null) {
+      return null;
+    }
+    return (
+      context: (
+        identity: (accountId: state.account.id, deviceId: 'test-device'),
+        permission: (
+          ranchId: state.activeRanch!.id,
+          section: 'test',
+          capability: OfflineCapability.consult,
+        ),
+        generation: _generation,
+        lockGeneration: _generation,
+      ),
+      remaining: const Duration(days: 7),
+    );
+  }
+
+  @override
+  void dispose() {
+    session.removeListener(_changed);
+    super.dispose();
+  }
 }

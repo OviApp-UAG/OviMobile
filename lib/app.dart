@@ -100,7 +100,7 @@ class _OviAppState extends State<OviApp> {
       widget.sessionNavigation,
     );
     _localStore = LocalStoreController(
-      session: _session,
+      access: _navigation,
       openStore: widget.openLocalStore ?? deviceLocalStoreFactory().open,
     );
 

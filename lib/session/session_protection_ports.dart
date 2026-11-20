@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show Listenable;
+
 typedef OfflineIdentity = ({String accountId, String deviceId});
 
 enum OfflineCapability { consult, capture }
@@ -7,6 +9,24 @@ typedef OfflinePermission = ({
   String section,
   OfflineCapability capability,
 });
+
+typedef LocalStoreAccessContext = ({
+  OfflineIdentity identity,
+  OfflinePermission permission,
+  int generation,
+  int lockGeneration,
+});
+
+typedef LocalStoreAccessDecision = ({
+  LocalStoreAccessContext context,
+  Duration remaining,
+});
+
+/// A projection of the existing session policy, evaluated on every read.
+abstract interface class LocalStoreAccessSource {
+  Listenable get localStoreAccessChanges;
+  LocalStoreAccessDecision? get localStoreAccess;
+}
 
 /// [continuityId] identifies a single trusted counter timeline. An adapter
 /// must report no reading when it cannot establish that timeline.
