@@ -8,7 +8,11 @@ import 'api/connection_status.dart';
 import 'config/api_config.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
+import 'pages/session_locked_page.dart';
+import 'session/offline_access_policy.dart';
 import 'session/session_controller.dart';
+import 'session/session_navigation_coordinator.dart';
+import 'session/session_protection_gate.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
@@ -50,6 +54,7 @@ class OviApp extends StatefulWidget {
     this.sessionController,
     this.welcomeActions,
     this.openLocalStore,
+    this.sessionNavigation,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -71,6 +76,10 @@ class OviApp extends StatefulWidget {
   /// que solo se invocan cuando hay una sesión.
   final LocalStoreOpenFn? openLocalStore;
 
+  /// Unset in production until API-028 and the native clock and unlock
+  /// adapters are available. Without them only unauthenticated navigation runs.
+  final SessionNavigationDependencies? sessionNavigation;
+
   @override
   State<OviApp> createState() => _OviAppState();
 }
@@ -79,12 +88,17 @@ class _OviAppState extends State<OviApp> {
   late final SessionController _session;
   late final ConnectionController _connection;
   late final LocalStoreController _localStore;
+  late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
 
   @override
   void initState() {
     super.initState();
     _session = widget.sessionController ?? SessionController();
+    _navigation = SessionNavigationCoordinator(
+      _session,
+      widget.sessionNavigation,
+    );
     _localStore = LocalStoreController(
       session: _session,
       openStore: widget.openLocalStore ?? deviceLocalStoreFactory().open,
@@ -107,6 +121,7 @@ class _OviAppState extends State<OviApp> {
   void dispose() {
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
+    _navigation.dispose();
     if (widget.sessionController == null) {
       _session.dispose();
     }
@@ -123,20 +138,47 @@ class _OviAppState extends State<OviApp> {
         controller: _localStore,
         child: ConnectionScope(
           controller: _connection,
-          child: MaterialApp(
-            title: 'OviApp',
-            debugShowCheckedModeBanner: false,
-            // La aplicación solo existe en español de México: también las
-            // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
-            // para lectores de pantalla) deben salir en ese idioma.
-            locale: oviLocale,
-            supportedLocales: const [oviLocale],
-            localizationsDelegates: GlobalMaterialLocalizations.delegates,
-            theme: buildOviTheme(),
-            home: AppShell(
-              destinations: widget.welcomeActions == null
-                  ? null
-                  : buildAppDestinations(welcomeActions: widget.welcomeActions),
+          child: ListenableBuilder(
+            listenable: _navigation,
+            builder: (context, _) => MaterialApp(
+              key: ValueKey(_navigation.generation),
+              title: 'OviApp',
+              debugShowCheckedModeBanner: false,
+              // La aplicación solo existe en español de México: también las
+              // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
+              // para lectores de pantalla) deben salir en ese idioma.
+              locale: oviLocale,
+              supportedLocales: const [oviLocale],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              theme: buildOviTheme(),
+              builder: (context, navigator) {
+                if (!_navigation.hasSession) return navigator!;
+                final identity = _navigation.identity;
+                final permission = _navigation.shellPermission;
+                if (identity == null || permission == null) {
+                  return const OfflineAccessBlockedPage(
+                    status: OfflineAccessStatus.unverifiable,
+                  );
+                }
+                return SessionProtectionGate(
+                  controller: _navigation.protection,
+                  policy: _navigation.policy,
+                  identity: identity,
+                  permission: permission,
+                  metadata: _navigation.metadata,
+                  contentBuilder: (_) => SessionNavigationScope(
+                    coordinator: _navigation,
+                    child: navigator!,
+                  ),
+                );
+              },
+              home: AppShell(
+                destinations: widget.welcomeActions == null
+                    ? null
+                    : buildAppDestinations(
+                        welcomeActions: widget.welcomeActions,
+                      ),
+              ),
             ),
           ),
         ),
