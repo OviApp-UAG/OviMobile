@@ -58,7 +58,7 @@ La protección solo cubre estos dos comandos. Quien ejecute `flutter test integr
 
 No corre pruebas en dispositivo: en emulador de CI son lentas e inestables. Esas se ejecutan a mano y su evidencia se registra en este documento.
 
-**Estado:** su primera corrida fue la del Pull Request #46, sobre el commit `6610ada`, y pasó en 9 min 39 s con el APK como artefacto. El repositorio es privado y cada corrida consume minutos de Actions de la organización.
+**Estado:** su primera corrida fue la del Pull Request #46, sobre el commit `6610ada`, y pasó en 9 min 39 s con el APK como artefacto. La segunda, sobre `f24eabe`, falló con razón: al combinarse con `testing` detectó una prueba de MOB-005 (`test/account_security_pages_test.dart`) que buscaba el botón de regreso por su etiqueta en inglés, rota desde que MOB-001 fijó el idioma en español de México; se corrigió en este mismo cambio. El repositorio es privado y cada corrida consume minutos de Actions de la organización.
 
 ## Pruebas de integración en dispositivo
 
