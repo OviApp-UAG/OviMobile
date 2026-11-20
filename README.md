@@ -104,6 +104,17 @@ flutter run --target lib/main_dev.dart -d <id-del-dispositivo>
 
 Los botones de la demostración aparecen en Inicio, debajo de la bienvenida. El acceso admite correo o teléfono internacional con `+` y código de país. El registro lleva a la verificación simulada de correo y teléfono con el código `123456`. La demostración no crea cuentas ni sesiones y no envía mensajes. El alta real queda pendiente de API-005 y del aviso de privacidad versionado. Usa `lib/main.dart` para cualquier compilación distribuible; `lib/main_dev.dart` se reserva para desarrollo y pruebas.
 
+## Demostración de MOB-005
+
+Usa la misma entrada de desarrollo. Desde «Iniciar sesión» abre «Recuperar cuenta». Para el otro recorrido, abre «Demostrar cambio de contacto» desde la bienvenida.
+
+- Recuperación con `cuenta@example.invalid` y una nueva frase ficticia de 15 a 128 caracteres. La pantalla muestra el mismo mensaje para cualquier identificador de formato válido.
+- Cambio de contacto con la frase ficticia `frase de acceso ficticia`, segundo factor `654321` y un contacto nuevo ficticio como `nuevo@example.invalid` o `+12025550123`.
+- El operador de la demostración obtiene el código de cada desafío en la consola de `flutter run` en modo debug, bajo «MOB-005 · Evidencia ficticia». Esa consola es el canal de prueba separado de la pantalla pública. Usa solo datos ficticios.
+
+Estos recorridos usan datos de ejemplo en memoria. La recuperación y el cambio reales, las notificaciones, el canal oficial de soporte y la conservación de pendientes dependen de su integración.
+Para recuperación, el simulador aplica una espera de 60 segundos y cinco solicitudes por hora por ejecución de desarrollo, incluso si se cierra y vuelve a abrir la pantalla. La aplicación real requiere límites del servidor por cuenta y origen. La entrega de evidencia y el uso del código de respaldo según el caso dependen de API-007.
+
 ## Preparar el equipo
 
 Instala [Flutter 3.50.0](https://docs.flutter.dev/install/archive) y agrega su carpeta bin al PATH. Dart viene incluido en ese SDK. Comprueba:
