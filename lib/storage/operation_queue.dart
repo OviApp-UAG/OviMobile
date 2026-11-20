@@ -427,12 +427,34 @@ final class OperationQueue {
   /// An unknown ID and an ID outside the scope both appear absent.
   /// After an uncertain commit, consult this first. A failed or denied lookup
   /// leaves the outcome unknown; it is not a signal to confirm again.
-  Future<CaptureIntent?> findIntent(String ranchId, String kind, String id) =>
-      _admit(ranchId, OfflineCapability.consult, (allows) async {
-        final context = _intentContext(kind, allows);
-        final row = await _intentRow(_db, context, kind, id: id);
-        return row == null ? null : CaptureIntent._fromRow(row);
-      });
+  Future<CaptureIntent?> findIntent(
+    String ranchId,
+    String kind,
+    String id, {
+    OperationCapture? matchingCapture,
+  }) => _admit(ranchId, OfflineCapability.consult, (allows) async {
+    final context = _intentContext(kind, allows);
+    if (matchingCapture != null &&
+        (matchingCapture.ranchId != ranchId ||
+            matchingCapture.kind != kind ||
+            matchingCapture.deviceId != context.identity.deviceId)) {
+      throw const LocalAccessDenied();
+    }
+    final fingerprint = matchingCapture == null
+        ? null
+        : _fingerprint(_captureRow(matchingCapture, _canonicalJson));
+    final row = await _intentRow(_db, context, kind, id: id);
+    if (row != null &&
+        row['operation_id'] != null &&
+        fingerprint != null &&
+        row['capture_fingerprint'] != fingerprint) {
+      throw const CaptureIntentConflict();
+    }
+    return row == null ? null : CaptureIntent._fromRow(row);
+  });
+
+  static String _fingerprint(Map<String, Object?> row) =>
+      sha256.convert(utf8.encode(_canonicalJson(row))).toString();
 
   /// Links a frozen capture to its UUID in the same transaction as insertion.
   /// SHA-256 covers the UTF-8 canonical JSON of the capture row: ranch, device,
@@ -452,9 +474,7 @@ final class OperationQueue {
         throw const LocalAccessDenied();
       }
       final row = _captureRow(operation, _canonicalJson);
-      final fingerprint = sha256
-          .convert(utf8.encode(_canonicalJson(row)))
-          .toString();
+      final fingerprint = _fingerprint(row);
       late String result;
       await _serializeIntentWrite(
         context.identity.accountId,

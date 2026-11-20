@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ovimobile/storage/capture_intent_coordinator.dart';
 import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
 import 'package:ovimobile/storage/local_store.dart';
@@ -53,6 +54,86 @@ void main() {
     phone = await FakePhone.create();
     addTearDown(phone.dispose);
     store = await open();
+  });
+
+  test(
+    'coordinator resumes a durable draft and recovers the original UUID',
+    () async {
+      final coordinator = CaptureIntentCoordinator(store);
+      await store.drafts.save(
+        const Draft(
+          draftId: 'durable',
+          ranchId: ranch,
+          kind: kind,
+          payload: originalPayload,
+        ),
+      );
+      final reference = await coordinator.registerDraft(
+        ranchId: ranch,
+        kind: kind,
+        draftId: 'durable',
+      );
+      expect(
+        (await coordinator.recover(reference)).status,
+        CaptureConfirmationStatus.pending,
+      );
+      final capture = fakeOperation(payload: originalPayload);
+      final confirmation = await coordinator.confirm(reference, capture);
+      expect(confirmation.status, CaptureConfirmationStatus.confirmed);
+      expect(confirmation.operationId, isNotNull);
+      await store.close();
+      expect(
+        (await coordinator.recover(reference)).status,
+        CaptureConfirmationStatus.denied,
+      );
+
+      final reopened = await open();
+      final restored = CaptureIntentCoordinator(reopened);
+      expect(
+        await restored.registerDraft(
+          ranchId: ranch,
+          kind: kind,
+          draftId: 'durable',
+        ),
+        reference,
+      );
+      final recovered = await restored.recover(reference);
+      expect(recovered.status, CaptureConfirmationStatus.confirmed);
+      expect(recovered.operationId, confirmation.operationId);
+      final changed = await restored.confirm(
+        reference,
+        fakeOperation(payload: {'weight': 43}),
+      );
+      expect(changed.status, CaptureConfirmationStatus.conflict);
+      expect(changed.operationId, isNull);
+      final absent = await restored.recover((
+        ranchId: ranch,
+        kind: kind,
+        intentId: 'missing',
+      ));
+      expect(absent.status, CaptureConfirmationStatus.absent);
+      expect(absent.operationId, isNull);
+      expect(await reopened.queue.pendingCount(ranch), 1);
+    },
+  );
+
+  test('coordinators on one opening do not confirm concurrently', () async {
+    final intent = await store.queue.registerIntent(ranch, kind);
+    final reference = (ranchId: ranch, kind: kind, intentId: intent);
+    final first = CaptureIntentCoordinator(store);
+    final second = CaptureIntentCoordinator(store);
+    final capture = fakeOperation();
+    final pending = first.confirm(reference, capture);
+    final duplicate = await second.confirm(reference, capture);
+    expect(duplicate.status, CaptureConfirmationStatus.inProgress);
+    expect(duplicate.operationId, isNull);
+    final confirmed = await pending;
+    expect(confirmed.status, CaptureConfirmationStatus.confirmed);
+    expect(
+      (await second.confirm(reference, capture)).operationId,
+      confirmed.operationId,
+    );
+    expect(await store.queue.pendingCount(ranch), 1);
   });
 
   test('pending and promoted intents reopen with the original UUID', () async {

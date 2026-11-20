@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 import 'package:ovimobile/session/session_protection_ports.dart';
+import 'package:ovimobile/storage/capture_intent_coordinator.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_controller.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
@@ -599,6 +600,186 @@ BEGIN SELECT RAISE(ABORT, 'rollback-reopen'); END
 
 void _closeTests(FakePhone Function() getPhone) {
   for (final mode in [
+    'lost-reply',
+    'failed-read',
+    'rollback',
+    'before-commit',
+    'after-commit',
+    'committed-read-failure',
+    'committed-inconsistent',
+    'post-read-revocation',
+    'account-change',
+  ]) {
+    test(
+      'capture coordinator handles $mode without duplicate writes',
+      () async {
+        final phone = getPhone();
+        final session = SessionController();
+        final access = _TestAccess(session);
+        final probe = _CloseProbe(phone.opener);
+        final factory = LocalStoreFactory(opener: probe, keys: phone.keys);
+        final controller = LocalStoreController(
+          access: access,
+          openStore: factory.open,
+        );
+        addTearDown(() async {
+          controller.dispose();
+          await controller.idle;
+          access.dispose();
+          session.dispose();
+        });
+        establish(session, accountA);
+        await controller.idle;
+        final original = controller.requireStore();
+        final coordinator = CaptureIntentCoordinator(original);
+        final ranch = ranchOne.id;
+        const kind = 'WEIGHT_CREATE';
+        final capture = fakeOperation();
+        await original.drafts.save(
+          Draft(
+            draftId: 'durable-draft',
+            ranchId: ranch,
+            kind: kind,
+            payload: capture.payload,
+          ),
+        );
+        final reference = await coordinator.registerDraft(
+          ranchId: ranch,
+          kind: kind,
+          draftId: 'durable-draft',
+        );
+
+        if (mode == 'account-change') {
+          final confirmed = await coordinator.confirm(reference, capture);
+          expect(confirmed.status, CaptureConfirmationStatus.confirmed);
+          final reading = Completer<void>();
+          final release = Completer<void>();
+          probe.afterIntentRead = () {
+            reading.complete();
+            return release.future;
+          };
+          final pending = coordinator.recover(reference);
+          try {
+            await reading.future;
+            establish(session, accountB);
+            expect(controller.store, isNull);
+          } finally {
+            release.complete();
+          }
+          final result = await pending;
+          expect(result.status, CaptureConfirmationStatus.denied);
+          expect(result.operationId, isNull);
+          await controller.idle;
+          expect(original.isClosed, isTrue);
+          return;
+        }
+
+        switch (mode) {
+          case 'before-commit':
+            probe.onTransactionStart = () => access.setAllowed(false);
+          case 'after-commit':
+            probe.onCommitted = () => access.setAllowed(false);
+          case 'post-read-revocation':
+            probe.onCommitted = () {
+              probe.afterIntentRead = () async => access.setAllowed(false);
+            };
+          case 'committed-read-failure':
+            probe.onCommitted = () {
+              probe.afterIntentRead = () async =>
+                  throw Exception('read failed');
+            };
+          case 'committed-inconsistent':
+            probe.onCommitted = () => probe.reportPendingIntent = true;
+          case 'rollback':
+            probe.commitBeforeError = false;
+          default:
+            probe.commitBeforeError = true;
+        }
+        if (mode == 'failed-read') {
+          probe.onCommitError = () {
+            probe.afterIntentRead = () async => throw Exception('read failed');
+          };
+        }
+        final before = probe.transactions;
+        final result = await coordinator.confirm(reference, capture);
+        final expected = switch (mode) {
+          'before-commit' => CaptureConfirmationStatus.denied,
+          'after-commit' || 'post-read-revocation' =>
+            CaptureConfirmationStatus.committedAccessRevoked,
+          'committed-read-failure' || 'committed-inconsistent' =>
+            CaptureConfirmationStatus.committedVerificationUnavailable,
+          'lost-reply' => CaptureConfirmationStatus.confirmed,
+          _ => CaptureConfirmationStatus.uncertain,
+        };
+        expect(result.status, expected);
+        if (expected != CaptureConfirmationStatus.confirmed) {
+          expect(result.operationId, isNull);
+        }
+        expect(probe.transactions - before, 1);
+        if (expected ==
+            CaptureConfirmationStatus.committedVerificationUnavailable) {
+          expect((await coordinator.recover(reference)).status, expected);
+          expect(
+            (await coordinator.confirm(reference, capture)).status,
+            expected,
+          );
+          expect(probe.transactions - before, 1);
+        }
+        if (mode == 'rollback' || mode == 'failed-read') {
+          expect(
+            (await coordinator.recover(reference)).status,
+            CaptureConfirmationStatus.uncertain,
+          );
+          expect(
+            (await coordinator.confirm(reference, capture)).status,
+            CaptureConfirmationStatus.uncertain,
+          );
+          expect(probe.transactions - before, 1);
+        }
+        session.clear();
+        await controller.idle;
+        final reopenProbe = _CloseProbe(phone.opener);
+        final reopened = await LocalStoreFactory(
+          opener: reopenProbe,
+          keys: phone.keys,
+        ).open(accountA.id);
+        addTearDown(reopened.close);
+        bindDraftAccess(reopened, ranch);
+        final restored = CaptureIntentCoordinator(reopened);
+        if (mode == 'rollback') {
+          final writes = reopenProbe.transactions;
+          reopenProbe.afterIntentRead = () async =>
+              throw Exception('read failed');
+          final unavailable = await restored.confirm(reference, capture);
+          expect(unavailable.status, CaptureConfirmationStatus.unavailable);
+          expect(unavailable.operationId, isNull);
+          expect(reopenProbe.transactions, writes);
+          reopenProbe.afterIntentRead = null;
+        }
+        final recovered = await restored.recover(reference);
+        if (mode == 'rollback' || mode == 'before-commit') {
+          expect(recovered.status, CaptureConfirmationStatus.pending);
+          expect(await reopened.queue.pendingCount(ranch), 0);
+          expect(
+            (await restored.confirm(reference, capture)).status,
+            CaptureConfirmationStatus.confirmed,
+          );
+        } else {
+          expect(recovered.status, CaptureConfirmationStatus.confirmed);
+          expect(
+            (await restored.confirm(reference, capture)).operationId,
+            recovered.operationId,
+          );
+          if (mode == 'lost-reply') {
+            expect(recovered.operationId, result.operationId);
+          }
+        }
+        expect(await reopened.queue.pendingCount(ranch), 1);
+      },
+    );
+  }
+
+  for (final mode in [
     'uncertain-committed',
     'uncertain-rollback',
     'revoked',
@@ -936,6 +1117,8 @@ final class _CloseProbe implements LocalDatabaseOpener {
   void Function()? onCommitError;
   void Function()? onCommitted;
   void Function()? onTransactionStart;
+  Future<void> Function()? afterIntentRead;
+  bool reportPendingIntent = false;
   _CloseProbeDatabase? handle;
 
   @override
@@ -978,6 +1161,42 @@ final class _CloseProbeDatabase implements Database {
     String sql, [
     List<Object?>? arguments,
   ]) => database.rawQuery(sql, arguments);
+
+  @override
+  Future<List<Map<String, Object?>>> query(
+    String table, {
+    bool? distinct,
+    List<String>? columns,
+    String? where,
+    List<Object?>? whereArgs,
+    String? groupBy,
+    String? having,
+    String? orderBy,
+    int? limit,
+    int? offset,
+  }) async {
+    final rows = await database.query(
+      table,
+      distinct: distinct,
+      columns: columns,
+      where: where,
+      whereArgs: whereArgs,
+      groupBy: groupBy,
+      having: having,
+      orderBy: orderBy,
+      limit: limit,
+      offset: offset,
+    );
+    if (table == 'capture_intents') {
+      await probe.afterIntentRead?.call();
+      if (probe.reportPendingIntent) {
+        return [
+          for (final row in rows) {...row, 'operation_id': null},
+        ];
+      }
+    }
+    return rows;
+  }
 
   @override
   Future<T> transaction<T>(
