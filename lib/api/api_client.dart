@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
@@ -14,9 +15,8 @@ typedef AccessTokenProvider = FutureOr<String?> Function();
 
 /// Cliente HTTP común para OviAPI.
 ///
-/// Toda respuesta pasa por [readContractResponse]; los fallos de red se
-/// convierten en [ApiTransportError]. Nunca lanza excepciones por fallos de
-/// comunicación.
+/// Las respuestas JSON usan [readContractResponse]. Los fallos de red se
+/// convierten en [ApiTransportError].
 class ApiClient {
   ApiClient({
     required this.config,
@@ -33,29 +33,104 @@ class ApiClient {
   /// Consulta una ruta relativa a `/api/v1/`, por ejemplo `health/`.
   Future<ApiResult> get(String relativePath) async {
     final uri = config.resolve(relativePath);
+    return _exchange(
+      (headers) => _httpClient.get(uri, headers: headers),
+      _readJson,
+      (error) => error,
+    );
+  }
+
+  /// Envía JSON una sola vez. Un error de transporte no indica si se aplicó.
+  Future<ApiResult> post(
+    String relativePath, {
+    required Map<String, Object?> body,
+  }) async {
+    final request = http.Request('POST', _resolveRequest(relativePath))
+      ..followRedirects = false
+      ..headers['Content-Type'] = 'application/json; charset=utf-8'
+      ..bodyBytes = utf8.encode(jsonEncode(body));
+    return _send<ApiResult>(request, _readJson, (error) => error);
+  }
+
+  /// Entrega el cuerpo 2xx sin decodificar texto o JSON ni verificar el hash.
+  /// Son los bytes expuestos por el cliente HTTP, tras su descompresión
+  /// transparente si la aplica. Un cliente personalizado debe entregar el
+  /// cuerpo descomprimido para verificar huellas ADR-007.
+  /// Las respuestas HTTP de error usan el lector JSON común.
+  Future<ApiBytesResult> getBytes(String relativePath) async {
+    final request = http.Request('GET', _resolveRequest(relativePath))
+      ..followRedirects = false;
+    return _send<ApiBytesResult>(
+      request,
+      (response) {
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          return _readJson(response) as ApiFailure;
+        }
+        return ApiBytesResponse(
+          statusCode: response.statusCode,
+          bytes: response.bodyBytes,
+          headers: response.headers,
+          requestId: response.headers[requestIdHeader],
+        );
+      },
+      (error) => error,
+      accept: 'application/octet-stream, application/json',
+    );
+  }
+
+  Uri _resolveRequest(String relativePath) {
+    final resolved = config.resolve(relativePath);
+    if (resolved.origin != config.baseUri.origin ||
+        !resolved.path.startsWith(config.baseUri.path) ||
+        resolved.hasFragment) {
+      throw ArgumentError('La ruta debe permanecer dentro de OviAPI.');
+    }
+    return resolved;
+  }
+
+  Future<T> _send<T>(
+    http.Request request,
+    T Function(http.Response) read,
+    T Function(ApiTransportError) transportError, {
+    String accept = 'application/json',
+  }) => _exchange(
+    (headers) async {
+      request.headers.addAll(headers);
+      return http.Response.fromStream(await _httpClient.send(request));
+    },
+    read,
+    transportError,
+    accept: accept,
+  );
+
+  static ApiResult _readJson(http.Response response) => readContractResponse(
+    statusCode: response.statusCode,
+    bodyBytes: response.bodyBytes,
+    headers: response.headers,
+  );
+
+  Future<T> _exchange<T>(
+    Future<http.Response> Function(Map<String, String>) send,
+    T Function(http.Response) read,
+    T Function(ApiTransportError) transportError, {
+    String accept = 'application/json',
+  }) async {
     try {
-      final headers = await _headers();
-      final response = await _httpClient
-          .get(uri, headers: headers)
-          .timeout(timeout);
-      return readContractResponse(
-        statusCode: response.statusCode,
-        bodyBytes: response.bodyBytes,
-        headers: response.headers,
-      );
+      final headers = await _headers(accept);
+      return read(await send(headers).timeout(timeout));
     } on TimeoutException {
-      return const ApiTransportError(ApiTransportProblem.timeout);
-    } on http.ClientException {
-      return const ApiTransportError(ApiTransportProblem.noConnection);
+      return transportError(
+        const ApiTransportError(ApiTransportProblem.timeout),
+      );
     } on Exception {
-      // Por ejemplo, fallos de TLS que `package:http` no envuelve en
-      // ClientException. Se tratan como falta de comunicación.
-      return const ApiTransportError(ApiTransportProblem.noConnection);
+      return transportError(
+        const ApiTransportError(ApiTransportProblem.noConnection),
+      );
     }
   }
 
-  Future<Map<String, String>> _headers() async {
-    final headers = <String, String>{'Accept': 'application/json'};
+  Future<Map<String, String>> _headers(String accept) async {
+    final headers = <String, String>{'Accept': accept};
     final token = await accessTokenProvider?.call();
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
