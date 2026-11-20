@@ -185,7 +185,7 @@ Las pruebas del almacenamiento local (`test/storage/`) corren en el equipo con `
 
 `integration_test/account_switch_persistence_test.dart` comprueba, también con las implementaciones reales, la persistencia y el cambio de cuenta: lo que una cuenta encola y guarda en dos ranchos no lo ve otra cuenta en el mismo teléfono, y sigue íntegro al volver.
 
-Esta orden instala un APK de pruebas con el identificador de la aplicación y lo desinstala al terminar, con sus datos locales: no la corras en un teléfono con capturas sin sincronizar. Con un emulador o teléfono conectado:
+Las pruebas en dispositivo instalan un APK con el identificador de la aplicación y lo desinstalan al terminar, con sus datos locales. `dart run tool/verificar.dart --dispositivo <serial>` comprueba antes si OviApp ya está instalada y, si lo está, se detiene sin tocar nada salvo que indiques `--permitir-desinstalar`. La orden directa de abajo **no tiene esa protección**: no la corras en un teléfono con capturas sin sincronizar.
 
 ```powershell
 $env:JAVA_TOOL_OPTIONS = '-Djdk.net.unixdomain.tmpdir=C:\src\tmp'
@@ -297,6 +297,8 @@ tool/ensayo_reinicio.dart       Ensayo de cierre y reinicio en dispositivo
 tool/restart_rehearsal/         Herramienta de pruebas que usa el ensayo; no es
                                 parte de la aplicación
 tool/src/environment.dart       Localiza Flutter y adb, y ejecuta procesos
+tool/src/device_guard.dart      Protección compartida: no tocar un dispositivo
+                                que ya tiene OviApp sin autorización
 docs/VERIFICACIONES.md          Comprobaciones, evidencia y dispositivos ensayados
 docs/evidencia/                 Evidencia conservada de los ensayos
 .github/workflows/              Verificación automática en cada Pull Request

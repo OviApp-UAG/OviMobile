@@ -24,7 +24,7 @@ Corre, en este orden, formato (`lib`, `test`, `integration_test`, `tool`), `flut
 | Opción | Efecto |
 |---|---|
 | `--dispositivo <serial>` | Agrega las pruebas de integración y el ensayo de cierre y reinicio en ese teléfono o emulador. El serial es el que muestra `flutter devices` |
-| `--permitir-desinstalar` | Se pasa al ensayo; ver la advertencia de abajo |
+| `--permitir-desinstalar` | Autoriza los pasos en dispositivo aunque OviApp ya esté instalada ahí; ver «Protección contra pérdida de datos» |
 | `--apk` | Agrega `flutter build apk --debug`. Va al final para que el `app-debug.apk` que queda en `build/` sea el de la aplicación y no el de las pruebas |
 | `--ayuda` | Muestra el uso |
 
@@ -39,13 +39,26 @@ New-Item -ItemType Directory -Force C:\src\tmp | Out-Null
 $env:JAVA_TOOL_OPTIONS = '-Djdk.net.unixdomain.tmpdir=C:\src\tmp'
 ```
 
+## Protección contra pérdida de datos
+
+Las pruebas de integración y el ensayo instalan un APK con el mismo identificador que la aplicación (`com.oviapp.ovimobile`), sustituyen lo que haya instalado y lo desinstalan al terminar. Con eso se borran los datos locales de esa instalación: las capturas pendientes y las claves de la base.
+
+Por eso `tool/verificar.dart` y `tool/ensayo_reinicio.dart` comparten una misma comprobación (`tool/src/device_guard.dart`) que corre **antes** de cualquier paso que instale, sustituya o desinstale:
+
+- Si la aplicación no está instalada en el dispositivo, continúan.
+- Si está instalada y no se indicó `--permitir-desinstalar`, se detienen con código `2` sin tocar el dispositivo. En `verificar.dart` el paso «Protección del dispositivo» aparece como «detenido» y los pasos de dispositivo, como omitidos.
+- Si está instalada y se indicó `--permitir-desinstalar`, muestran una advertencia y continúan. Úsalo solo en un teléfono o emulador de pruebas.
+- Si no se puede saber si está instalada (adb no responde, el dispositivo no terminó de arrancar), se detienen: ante la duda no se supone que el dispositivo está limpio.
+
+La protección solo cubre estos dos comandos. Quien ejecute `flutter test integration_test` directamente no pasa por ella; ver la advertencia de esa sección.
+
 ## Verificación automática en GitHub
 
 `.github/workflows/verificaciones.yml` corre `dart run tool/verificar.dart --apk` en cada Pull Request hacia `testing` o `main`, y a mano desde la pestaña Actions. Usa Flutter 3.50.0 (fijado en el archivo), Java 17 y solo acciones oficiales de GitHub; no usa secretos. Deja el APK de depuración como artefacto durante 7 días.
 
 No corre pruebas en dispositivo: en emulador de CI son lentas e inestables. Esas se ejecutan a mano y su evidencia se registra en este documento.
 
-**Estado:** el flujo todavía no se ha ejecutado en GitHub; su primera corrida será la del Pull Request que lo agrega. Hasta ver esa corrida en verde no debe darse por comprobado. El repositorio es privado y cada corrida consume minutos de Actions de la organización.
+**Estado:** su primera corrida fue la del Pull Request #46, sobre el commit `6610ada`, y pasó en 9 min 39 s con el APK como artefacto. El repositorio es privado y cada corrida consume minutos de Actions de la organización.
 
 ## Pruebas de integración en dispositivo
 
@@ -60,7 +73,7 @@ flutter test integration_test -d <serial>
 
 Usan cuentas y ranchos sintéticos y borran sus archivos y claves al terminar.
 
-> **Advertencia:** `flutter test integration_test` instala un APK de pruebas con el mismo identificador que la aplicación (`com.oviapp.ovimobile`) y lo **desinstala al terminar**, junto con sus datos locales. No lo corras en un teléfono que tenga capturas sin sincronizar.
+> **Advertencia:** `flutter test integration_test` instala un APK de pruebas con el mismo identificador que la aplicación (`com.oviapp.ovimobile`) y lo **desinstala al terminar**, junto con sus datos locales. Esta orden **no tiene protección propia**: no la corras directamente en un teléfono que tenga capturas sin sincronizar. Usa `dart run tool/verificar.dart --dispositivo <serial>`, que comprueba antes si la aplicación ya está instalada.
 
 ## Ensayo de cierre y reinicio durante una captura
 
@@ -135,7 +148,10 @@ El ciclo con `--reinicio-dispositivo` no concluyó en el emulador: tras `adb reb
 | 2026-11-19 14:10 | `755b5ba` más los cambios de MOB-003 aún sin commit | Emulador Android 17 | `dart run tool/verificar.dart --apk --dispositivo emulator-5554` | Código 0. Formato: 54 archivos sin cambios. Análisis: sin problemas. Host: 150 pasan, 1 omitida. Integración: 3 pasan. Ensayo debug: 3 cierres, 54 operaciones íntegras. APK de depuración compilado. [Evidencia](evidencia/ensayo-reinicio-20261119-141025-debug.md) |
 | 2026-11-19 14:12 | Igual | Emulador Android 17 | `dart run tool/ensayo_reinicio.dart --dispositivo emulator-5554 --modo release` | Código 0. 3 cierres, 55 operaciones íntegras; un cierre cayó entre guardar el borrador y encolar. [Evidencia](evidencia/ensayo-reinicio-20261119-141217-release.md) |
 | 2026-11-19 14:03 | Igual | Emulador Android 17 | Ensayo con `pm clear` provocado tras el primer cierre | Código 1, como se esperaba. [Evidencia](evidencia/ensayo-reinicio-20261119-140342-falla-inducida.md) |
-| 2026-11-19 | Igual | Emulador Android 17 | Ensayo con `--reinicio-dispositivo` | Código 2: el emulador no volvió tras `adb reboot`. Sin verificar |
+| 2026-11-19 23:25 | `6610ada` más la protección compartida aún sin commit | Emulador Android 17, con una app instalada bajo `com.oviapp.ovimobile` que tenía 165 operaciones pendientes y su clave | `dart run tool/verificar.dart --dispositivo emulator-5554`, sin autorización | Código 2. «Protección del dispositivo»: detenido; no se lanzó ninguna prueba ni compilación. La app siguió instalada; la base y los dos archivos del almacén seguro conservaron la misma suma MD5; al reabrirla encontró las 165 operaciones y el borrador, sin inválidas |
+| 2026-11-19 23:25 | Igual | Igual | `dart run tool/ensayo_reinicio.dart --dispositivo emulator-5554`, sin autorización | Código 2, sin compilar ni instalar; mismas sumas MD5 |
+| 2026-11-19 23:30 | Igual | Igual | `dart run tool/verificar.dart --dispositivo emulator-5554 --permitir-desinstalar --apk` | Código 0. Mostró la advertencia de pérdida de datos y continuó: host 150 pasan y 1 omitida, integración 3 pasan, ensayo pasó, APK compilado |
+| 2026-11-19 | `755b5ba` más los cambios de MOB-003 aún sin commit | Emulador Android 17 | Ensayo con `--reinicio-dispositivo` | Código 2: el emulador no volvió tras `adb reboot`. Sin verificar |
 
 La prueba de host omitida es la comprobación opcional contra un OviAPI real (`test/integration/oviapi_health_test.dart`), que solo corre si se define `OVIAPI_TEST_BASE_URL`.
 
@@ -176,5 +192,5 @@ No incluyas datos reales de ranchos, animales o personas en un reporte: las prue
 - El ensayo cierra el proceso con `force-stop`. No cubre batería agotada, falta de espacio ni reloj alterado, que el SRS 10.1 también pide para QA.
 - La captura del ensayo es sintética y ocurre en la capa de almacenamiento, porque aún no existen formularios. Cuando existan, el ensayo debe repetirse sobre un formulario real.
 - La parte de RNF-07 que depende del servidor (repetir un envío 20 veces, perder un acuse, procesar 1,000 pendientes en 5 minutos) no puede comprobarse hasta que exista la sincronización.
-- El flujo de GitHub Actions no se ha ejecutado todavía.
+- La protección contra pérdida de datos cubre `tool/verificar.dart` y `tool/ensayo_reinicio.dart`, no una ejecución directa de `flutter test integration_test`. Cerrar ese hueco requiere que las herramientas de prueba usen un identificador de aplicación distinto, lo que cambia la configuración de Gradle para todo el equipo; queda como decisión pendiente.
 - No se ha compilado ni probado el APK de publicación de la aplicación; el ensayo en `release` usa la firma de depuración.

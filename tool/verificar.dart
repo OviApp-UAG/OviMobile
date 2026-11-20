@@ -17,6 +17,7 @@ library;
 
 import 'dart:io';
 
+import 'src/device_guard.dart';
 import 'src/environment.dart';
 
 const String _usage = '''
@@ -29,7 +30,8 @@ Pasos:
                      integration_test, tool)
   2. Análisis        flutter analyze
   3. Pruebas de host flutter test
-  4. Dispositivo     flutter test integration_test -d <serial> y
+  4. Dispositivo     protección contra pérdida de datos,
+                     flutter test integration_test -d <serial> y
                      dart run tool/ensayo_reinicio.dart  (solo con --dispositivo)
   5. Compilación     flutter build apk --debug          (solo con --apk)
 
@@ -41,8 +43,11 @@ Opciones:
   --apk                     Compila el APK de depuración.
   --dispositivo <serial>    Corre las pruebas en el dispositivo o emulador
                             indicado (consulta el serial con «flutter devices»).
-  --permitir-desinstalar    Se pasa al ensayo de reinicio; solo tiene efecto
-                            junto con --dispositivo.
+  --permitir-desinstalar    Autoriza los pasos en dispositivo aunque OviApp
+                            ya esté instalada: la sustituyen y desinstalan,
+                            y se pierden sus datos locales. Sin esta opción,
+                            si la app está instalada no se toca el
+                            dispositivo. Solo junto con --dispositivo.
   --ayuda, -h               Muestra este texto.
 
 Códigos de salida:
@@ -151,7 +156,7 @@ final class _UsageError implements Exception {
   final String message;
 }
 
-enum _Outcome { passed, failed, environment, skipped }
+enum _Outcome { passed, failed, environment, blocked, skipped }
 
 /// Resultado de un paso, para el resumen final.
 final class _StepResult {
@@ -216,7 +221,17 @@ final class _Verifier {
     // 4. Dispositivo.
     final device = options.device;
     if (device != null) {
-      if (basicsPassed) {
+      if (!basicsPassed) {
+        _skip('Protección del dispositivo', skipNote);
+        _skip('Integración en dispositivo', skipNote);
+        _skip('Ensayo de cierre y reinicio', skipNote);
+      } else if (!await _deviceGuard(device)) {
+        const note =
+            'se omitió porque la protección del dispositivo no permitió '
+            'continuar';
+        _skip('Integración en dispositivo', note);
+        _skip('Ensayo de cierre y reinicio', note);
+      } else {
         await _step(
           'Integración en dispositivo',
           'flutter test integration_test -d $device',
@@ -260,9 +275,6 @@ final class _Verifier {
           },
           gradle: true,
         );
-      } else {
-        _skip('Integración en dispositivo', skipNote);
-        _skip('Ensayo de cierre y reinicio', skipNote);
       }
     }
 
@@ -284,6 +296,68 @@ final class _Verifier {
     }
 
     return _summarize();
+  }
+
+  /// Comprueba, antes de cualquier paso que instale o desinstale, que el
+  /// dispositivo no tenga ya OviApp con datos que se perderían. Devuelve
+  /// `true` si se puede continuar. No modifica el dispositivo.
+  Future<bool> _deviceGuard(String device) async {
+    const title = 'Protección del dispositivo';
+    final number = _results.length + 1;
+    stdout
+      ..writeln()
+      ..writeln(_style.bold('== $number. $title =='))
+      ..writeln(
+        'Se comprueba si $oviApplicationId ya está instalado en $device '
+        'antes de instalar o desinstalar nada.',
+      );
+
+    final watch = Stopwatch()..start();
+    final InstallGuardVerdict verdict;
+    try {
+      verdict = await checkInstallGuard(
+        adb: adbExecutable(),
+        serial: device,
+        allowUninstall: options.allowUninstall,
+      );
+    } on EnvironmentProblem catch (problem) {
+      watch.stop();
+      stdout.writeln(_style.red('✗ $title: no se pudo ejecutar — $problem'));
+      _results.add(
+        _StepResult(
+          title,
+          _Outcome.environment,
+          elapsed: watch.elapsed,
+          note: problem.message,
+        ),
+      );
+      return false;
+    }
+    watch.stop();
+
+    switch (verdict) {
+      case InstallGuardVerdict.clear:
+        stdout.writeln(
+          _style.green('✓ $title: la aplicación no está instalada.'),
+        );
+      case InstallGuardVerdict.authorized:
+        stdout.writeln(_style.yellow(installedAppWarning(device)));
+      case InstallGuardVerdict.refused:
+        stdout.writeln(_style.red(installedAppRefusal(device)));
+        _results.add(
+          _StepResult(
+            title,
+            _Outcome.blocked,
+            elapsed: watch.elapsed,
+            note:
+                'OviApp ya está instalada en $device y no se indicó '
+                '$allowUninstallFlag; no se modificó el dispositivo',
+          ),
+        );
+        return false;
+    }
+    _results.add(_StepResult(title, _Outcome.passed, elapsed: watch.elapsed));
+    return true;
   }
 
   /// Ejecuta un paso, mide su duración y guarda el resultado.
@@ -340,6 +414,7 @@ final class _Verifier {
         stdout.writeln(_style.red('✗ $title: falló ($elapsed) — $note'));
       case _Outcome.environment:
         stdout.writeln(_style.red('✗ $title: no se pudo ejecutar — $note'));
+      case _Outcome.blocked:
       case _Outcome.skipped:
         break;
     }
@@ -394,6 +469,7 @@ final class _Verifier {
         _Outcome.passed => ('✓', 'pasó'),
         _Outcome.failed => ('✗', 'falló'),
         _Outcome.environment => ('✗', 'no ejecutado'),
+        _Outcome.blocked => ('✗', 'detenido'),
         _Outcome.skipped => ('-', 'omitido'),
       };
       final cell = '$symbol $label'.padRight(resultWidth);
@@ -415,6 +491,7 @@ final class _Verifier {
 
     final failed = _results.any((r) => r.outcome == _Outcome.failed);
     final environment = _results.any((r) => r.outcome == _Outcome.environment);
+    final blocked = _results.any((r) => r.outcome == _Outcome.blocked);
     stdout.writeln();
     if (failed) {
       stdout.writeln(_style.red('Resultado: hay comprobaciones que fallaron.'));
@@ -423,6 +500,15 @@ final class _Verifier {
     if (environment) {
       stdout.writeln(
         _style.red('Resultado: el entorno no permitió ejecutar algún paso.'),
+      );
+      return ExitCodes.environment;
+    }
+    if (blocked) {
+      stdout.writeln(
+        _style.red(
+          'Resultado: la protección del dispositivo detuvo los pasos en '
+          'dispositivo; no se instaló ni desinstaló nada.',
+        ),
       );
       return ExitCodes.environment;
     }

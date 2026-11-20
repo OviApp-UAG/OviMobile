@@ -21,9 +21,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'src/device_guard.dart';
 import 'src/environment.dart';
 
-const String _package = 'com.oviapp.ovimobile';
+const String _package = oviApplicationId;
 const String _activity = '$_package/.MainActivity';
 const String _target = 'tool/restart_rehearsal/main.dart';
 const String _prefix = 'OVI_ENSAYO';
@@ -225,10 +226,7 @@ final class _Adb {
 
   Future<String> prop(String name) => shell('getprop $name');
 
-  Future<bool> packageInstalled() async {
-    final result = await call(['shell', 'pm', 'path', _package]);
-    return result.stdout.contains('package:');
-  }
+  Future<bool> packageInstalled() => isAppInstalled(executable, serial);
 
   Future<bool> processAlive() async {
     final result = await call(['shell', 'pidof', _package]);
@@ -492,24 +490,19 @@ final class _Rehearsal {
       '${options.deviceReboot ? ', con reinicio del dispositivo' : ''}.',
     );
 
-    await _checkDevice();
-    if (await _adb.packageInstalled()) {
-      if (!options.allowUninstall) {
-        stderr.writeln(
-          'El paquete $_package ya está instalado en ${options.serial}.\n'
-          'La herramienta de ensayo usa el mismo identificador que la app '
-          'OviApp y al terminar se desinstala; eso borraría la instalación '
-          'actual y sus datos locales (incluidas operaciones pendientes y '
-          'claves del almacén seguro). No se modificó nada.\n'
-          'Si ese dispositivo es solo de pruebas y aceptas perder esos datos, '
-          'vuelve a ejecutar con --permitir-desinstalar.',
-        );
-        return ExitCodes.environment;
-      }
-      _say(
-        '$_package ya estaba instalado; se desinstala porque se indicó '
-        '--permitir-desinstalar (sus datos locales se pierden).',
-      );
+    // Protección compartida con tool/verificar.dart: va antes de cualquier
+    // paso que instale, sustituya o desinstale el paquete.
+    final guard = await checkInstallGuard(
+      adb: _adb.executable,
+      serial: options.serial,
+      allowUninstall: options.allowUninstall,
+    );
+    if (guard == InstallGuardVerdict.refused) {
+      stderr.writeln(installedAppRefusal(options.serial));
+      return ExitCodes.environment;
+    }
+    if (guard == InstallGuardVerdict.authorized) {
+      _say(installedAppWarning(options.serial));
       _started = true;
       _installedByUs = true; // a partir de aquí siempre se desinstala
       final result = await _adb.call(['uninstall', _package]);
@@ -585,40 +578,6 @@ final class _Rehearsal {
   }
 
   // -- preparación --------------------------------------------------------
-
-  Future<void> _checkDevice() async {
-    final result = await runCaptured(_adb.executable, ['devices']);
-    if (!result.succeeded) {
-      throw EnvironmentProblem(
-        'adb no respondió (${_adb.executable}). ¿Está instalado el SDK de '
-        'Android?',
-      );
-    }
-    String? state;
-    for (final line in const LineSplitter().convert(result.stdout)) {
-      final parts = line.trim().split(RegExp(r'\s+'));
-      if (parts.length >= 2 && parts.first == options.serial) {
-        state = parts[1];
-      }
-    }
-    if (state == null) {
-      throw EnvironmentProblem(
-        'El dispositivo «${options.serial}» no aparece en `adb devices`. '
-        'Conéctalo o arranca el emulador.',
-      );
-    }
-    if (state != 'device') {
-      throw EnvironmentProblem(
-        'El dispositivo «${options.serial}» no está en línea (estado: '
-        '$state).',
-      );
-    }
-    if (await _adb.prop('sys.boot_completed') != '1') {
-      throw EnvironmentProblem(
-        'El dispositivo «${options.serial}» todavía no termina de arrancar.',
-      );
-    }
-  }
 
   Future<void> _readContext() async {
     final head = await _git(['rev-parse', '--short', 'HEAD']);
