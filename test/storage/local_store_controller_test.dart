@@ -16,6 +16,7 @@ import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
 import '../support/fixtures.dart';
 import '../support/storage_fakes.dart';
+import '../support/download_storage_fixture.dart' as fixture;
 
 const accountA = Account(id: 'cuenta-ficticia-a', name: 'Persona Ficticia A');
 const accountB = Account(id: 'cuenta-ficticia-b', name: 'Persona Ficticia B');
@@ -358,6 +359,103 @@ void main() {
 }
 
 void _closeTests(FakePhone Function() getPhone) {
+  for (final mode in [
+    'rollback',
+    'committed',
+    'uncertain',
+    'uncertain-rollback',
+  ]) {
+    test('download activation outcome: $mode', () async {
+      final phone = getPhone();
+      final bootstrap = await phone.factory().open(accountA.id);
+      await bootstrap.close();
+      final probe = _CloseProbe(phone.opener);
+      final database = _CloseProbeDatabase(
+        await phone.rawOpen(phone.pathOf(accountA.id)),
+        probe,
+      );
+      var activationChecks = 0;
+      final store = await fixture.openDownloadFixture(database, accountA.id, (
+        _,
+        action,
+        _, {
+        previous,
+        records,
+      }) {
+        if (mode == 'rollback' &&
+            action == fixture.DownloadAccessAction.activate &&
+            previous != null &&
+            ++activationChecks == 3) {
+          return null;
+        }
+        return {'animals'};
+      });
+      addTearDown(store.close);
+      store.bindAccess(
+        (
+          identity: (accountId: accountA.id, deviceId: 'fixture'),
+          authorizationId: 'fixture',
+          permission: (
+            ranchId: ranchOne.id,
+            section: 'animals',
+            capability: OfflineCapability.consult,
+          ),
+          generation: 1,
+          lockGeneration: 1,
+        ),
+        () => true,
+        (_) => true,
+      );
+      for (final id in ['previous', 'candidate']) {
+        await store.downloads.saveStaging(
+          fixture.DownloadPackage(
+            downloadId: id,
+            ranchId: ranchOne.id,
+            schemaVersion: 1,
+            asOf: DateTime.utc(2026),
+            manifest: const {},
+          ),
+          const [],
+        );
+      }
+      await store.downloads.activate(ranchOne.id, 'previous');
+      Future<void>? closing;
+      if (mode == 'committed') {
+        probe.onCommitted = () {
+          closing = store.close();
+          expect(store.isClosed, isFalse);
+        };
+      }
+      if (mode.startsWith('uncertain')) {
+        probe.commitBeforeError = mode == 'uncertain';
+      }
+      final before = probe.transactions;
+      await expectLater(
+        store.downloads.activate(ranchOne.id, 'candidate'),
+        throwsA(switch (mode) {
+          'rollback' => isA<LocalAccessDenied>(),
+          'committed' => isA<LocalWriteCommittedButAccessRevoked>(),
+          _ => isA<LocalWriteConfirmationUnknown>(),
+        }),
+      );
+      expect(probe.transactions - before, 1);
+      await (closing ?? store.close());
+      expect(store.isClosed, isTrue);
+      final raw = await phone.rawOpen(phone.pathOf(accountA.id));
+      addTearDown(raw.close);
+      final active = await raw.query(
+        'download_packages',
+        where: "status = 'ACTIVE'",
+      );
+      expect(
+        active.single['download_id'],
+        mode == 'rollback' || mode == 'uncertain-rollback'
+            ? 'previous'
+            : 'candidate',
+      );
+    });
+  }
+
   for (final (commits, queue) in [
     (false, false),
     (true, false),
@@ -525,6 +623,7 @@ final class _CloseProbe implements LocalDatabaseOpener {
   int transactions = 0;
   bool? commitBeforeError;
   void Function()? onCommitError;
+  void Function()? onCommitted;
   _CloseProbeDatabase? handle;
 
   @override
@@ -587,6 +686,7 @@ final class _CloseProbeDatabase implements Database {
       probe.onCommitError?.call();
       throw StateError('Commit acknowledgement lost');
     }
+    probe.onCommitted?.call();
     return result;
   }
 
