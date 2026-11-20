@@ -71,7 +71,13 @@ function Read-Marker([int]$ProcessId, [string]$Expected) {
     if ($lines.Count -gt 1) { throw "Duplicate harness markers for PID $ProcessId" }
     if ($lines.Count -eq 0) { return $false }
     $line = $lines[0].Trim()
-    if ($line -ceq "OVI_PERSISTENCE $run $Expected $ProcessId") { return $true }
+    $evidence = switch ($Expected) {
+        'PREPARED' { ' INTENT_ONLY' }
+        'VERIFIED' { ' INTENT_SQLITE SINGLE_OPERATION REPLAY_STABLE CONFLICT SCOPE_ISOLATED' }
+        'CLEANED' { '' }
+        default { throw "Unknown expected harness marker $Expected" }
+    }
+    if ($line -ceq "OVI_PERSISTENCE $run $Expected $ProcessId$evidence") { return $true }
     if ($line -cmatch "^OVI_PERSISTENCE $run FAILED $ProcessId ([A-Za-z0-9_-]+)$") {
         throw "Harness reported $($Matches[1]) for $Expected at PID $ProcessId"
     }
@@ -138,7 +144,7 @@ try {
     Stop-Harness
     $preparePid = Start-Harness 'prepare'
     Wait-Marker $preparePid 'PREPARED'
-    Write-Output "PREPARED $run pid=$preparePid"
+    Write-Output "PREPARED $run pid=$preparePid checkpoint=intent-only"
     Confirm-StoppedMarker $preparePid 'PREPARED'
     if ((Get-PackagePaths $package) -ne $installedPaths) { throw 'Package changed between phases' }
     Write-Output "STOPPED pid=$preparePid package-preserved"
@@ -151,7 +157,7 @@ try {
         (Get-PackagePaths $normalPackage) -ne $normalPaths) {
         throw 'Unexpected Android package state after verification'
     }
-    Write-Output "VERIFIED $run pid=$verifyPid original-identifiers-preserved"
+    Write-Output "VERIFIED $run pid=$verifyPid uuid-source=sqlite-intent operations=1 replay=same-uuid conflict=rejected scopes=isolated"
     Write-Output "PASS $run prepare-pid=$preparePid verify-pid=$verifyPid"
 } catch {
     throw "FAIL $run. No automatic cleanup. $($_.Exception.Message)"

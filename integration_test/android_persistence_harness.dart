@@ -15,11 +15,21 @@ import 'package:path/path.dart' as path;
 import 'package:sqflite_sqlcipher/sqflite.dart' as cipher;
 
 const _ranch = 'rancho-ficticio-persistencia';
+const _kind = 'WEIGHT_CREATE';
 const _device = 'dispositivo-ficticio-persistencia';
 const _authorization = 'autorizacion-ficticia-persistencia';
 const _draftId = 'borrador-ficticio-persistencia';
 const _draftPayload = {'peso_kg': 41};
-const _operationPayload = {'peso_kg': 42};
+const _capture = OperationCapture(
+  ranchId: _ranch,
+  deviceId: _device,
+  kind: _kind,
+  authorizationRef: _authorization,
+  payload: _draftPayload,
+);
+final _uuid = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
 const _keys = FlutterSecureStorage(aOptions: localKeyAndroidOptions);
 
 void _check(bool condition, String code) {
@@ -52,7 +62,13 @@ Future<void> main() async {
       'verify' => await harness.verify(),
       _ => await harness.cleanup(),
     };
-    debugPrint('OVI_PERSISTENCE $run $marker $pid');
+    final evidence = switch (marker) {
+      'PREPARED' => ' INTENT_ONLY',
+      'VERIFIED' =>
+        ' INTENT_SQLITE SINGLE_OPERATION REPLAY_STABLE CONFLICT SCOPE_ISOLATED',
+      _ => '',
+    };
+    debugPrint('OVI_PERSISTENCE $run $marker $pid$evidence');
   } on _CheckFailed catch (error) {
     debugPrint('OVI_PERSISTENCE $run FAILED $pid ${error.code}');
   } catch (error) {
@@ -97,7 +113,7 @@ final class _Harness {
       access: access,
       openStore: factory.open,
     );
-    late String operationId;
+    late String intentId;
     try {
       await controller.idle;
       final store = controller.requireStore();
@@ -105,21 +121,27 @@ final class _Harness {
         const Draft(
           draftId: _draftId,
           ranchId: _ranch,
-          kind: 'WEIGHT_CREATE',
+          kind: _kind,
           payload: _draftPayload,
         ),
       );
-      final prepared = await store.queue.prepare(
-        const OperationCapture(
-          ranchId: _ranch,
-          deviceId: _device,
-          kind: 'WEIGHT_CREATE',
-          authorizationRef: _authorization,
-          payload: _operationPayload,
-        ),
+      intentId = await store.queue.registerIntent(
+        _ranch,
+        _kind,
+        draftId: _draftId,
       );
-      await store.queue.enqueue(prepared);
-      operationId = prepared.operationId;
+      final operationId = await store.queue.promoteIntent(intentId, _capture);
+      _check(
+        intentId != operationId &&
+            _uuid.hasMatch(operationId) &&
+            (await store.queue.findIntent(
+                  _ranch,
+                  _kind,
+                  intentId,
+                ))?.operationId ==
+                operationId,
+        'prepare-promotion',
+      );
       access.select(accountA, authorized: false);
       await controller.idle;
       _check(
@@ -132,12 +154,7 @@ final class _Harness {
       access.dispose();
     }
     await temporary.writeAsString(
-      jsonEncode({
-        'run': run,
-        'pid': pid,
-        'draft': _draftId,
-        'operation': operationId,
-      }),
+      jsonEncode({'run': run, 'pid': pid, 'intent': intentId}),
       flush: true,
     );
     await temporary.rename(control.path);
@@ -153,22 +170,18 @@ final class _Harness {
     throw const _CheckFailed('stale-reference');
   }
 
-  Future<void> _verifyA(
-    LocalStore store,
-    String draftId,
-    String operationId,
-  ) async {
+  Future<void> _verifyA(LocalStore store, String operationId) async {
     _check(store.accountId == accountA, 'account-a');
-    final draft = await store.drafts.find(_ranch, draftId);
+    final draft = await store.drafts.find(_ranch, _draftId);
     _check(
-      draft?.draftId == draftId && mapEquals(draft?.payload, _draftPayload),
+      draft?.draftId == _draftId && mapEquals(draft?.payload, _draftPayload),
       'draft-recovery',
     );
     final operation = await store.queue.find(_ranch, operationId);
     _check(
       operation?.operationId == operationId &&
           operation?.state == OperationState.onDevice &&
-          mapEquals(operation?.payload, _operationPayload),
+          mapEquals(operation?.payload, _draftPayload),
       'operation-recovery',
     );
     final pending = await store.queue.pending(_ranch);
@@ -182,8 +195,7 @@ final class _Harness {
     final checkpoint =
         jsonDecode(await control.readAsString()) as Map<String, dynamic>;
     final previousPid = checkpoint['pid'];
-    final draftId = checkpoint['draft'];
-    final operationId = checkpoint['operation'];
+    final intentId = checkpoint['intent'];
     _check(
       checkpoint['run'] == run &&
           previousPid is int &&
@@ -191,11 +203,9 @@ final class _Harness {
           previousPid != pid,
       'process-identity',
     );
-    if (draftId != _draftId ||
-        operationId is! String ||
-        !RegExp(
-          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-        ).hasMatch(operationId)) {
+    if (checkpoint.length != 3 ||
+        intentId is! String ||
+        !_uuid.hasMatch(intentId)) {
       throw const _CheckFailed('checkpoint-identifiers');
     }
     _check(
@@ -220,7 +230,34 @@ final class _Harness {
       access.select(accountA, authorized: true);
       await controller.idle;
       final firstA = controller.requireStore();
-      await _verifyA(firstA, _draftId, operationId);
+      final intent = await firstA.queue.findIntent(_ranch, _kind, intentId);
+      final operationId = intent?.operationId;
+      if (intent?.id != intentId ||
+          operationId == null ||
+          operationId == intentId ||
+          !_uuid.hasMatch(operationId)) {
+        throw const _CheckFailed('intent-recovery');
+      }
+      await _verifyA(firstA, operationId);
+      _check(
+        await firstA.queue.promoteIntent(intentId, _capture) == operationId,
+        'replay-identity',
+      );
+      try {
+        await firstA.queue.promoteIntent(
+          intentId,
+          const OperationCapture(
+            ranchId: _ranch,
+            deviceId: _device,
+            kind: _kind,
+            authorizationRef: _authorization,
+            payload: {'peso_kg': 42},
+          ),
+        );
+        throw const _CheckFailed('missing-capture-conflict');
+      } on CaptureIntentConflict {
+        await _verifyA(firstA, operationId);
+      }
 
       access.select(accountB, authorized: true);
       await controller.idle;
@@ -228,11 +265,33 @@ final class _Harness {
       _check(storeB.accountId == accountB && firstA.isClosed, 'account-switch');
       _check(
         await storeB.drafts.find(_ranch, _draftId) == null &&
+            await storeB.queue.findIntent(_ranch, _kind, intentId) == null &&
             await storeB.queue.find(_ranch, operationId) == null &&
             (await storeB.queue.pending(_ranch)).isEmpty,
         'account-isolation',
       );
-      await _rejectOld(() => firstA.queue.find(_ranch, operationId));
+      await _rejectOld(() => firstA.queue.findIntent(_ranch, _kind, intentId));
+
+      for (final (device, ranch, section, kind) in [
+        ('dispositivo-ficticio-ajeno', _ranch, 'weights', _kind),
+        (_device, 'rancho-ficticio-ajeno', 'weights', _kind),
+        (_device, _ranch, 'reproduction', 'BIRTH_CREATE'),
+      ]) {
+        access.select(
+          accountA,
+          authorized: true,
+          device: device,
+          ranch: ranch,
+          section: section,
+        );
+        await controller.idle;
+        final restricted = controller.requireStore();
+        _check(
+          restricted.accountId == accountA &&
+              await restricted.queue.findIntent(ranch, kind, intentId) == null,
+          'intent-scope-isolation',
+        );
+      }
 
       access.select(accountA, authorized: true);
       await controller.idle;
@@ -240,10 +299,26 @@ final class _Harness {
       _check(
         !identical(firstA, secondA) &&
             storeB.isClosed &&
-            listEquals(opened, [accountA, accountB, accountA]),
+            listEquals(opened, [
+              accountA,
+              accountB,
+              accountA,
+              accountA,
+              accountA,
+              accountA,
+            ]),
         'reopen-sequence',
       );
-      await _verifyA(secondA, _draftId, operationId);
+      _check(
+        (await secondA.queue.findIntent(
+              _ranch,
+              _kind,
+              intentId,
+            ))?.operationId ==
+            operationId,
+        'intent-reopen',
+      );
+      await _verifyA(secondA, operationId);
       await _rejectOld(() => firstA.drafts.find(_ranch, _draftId));
       await _rejectOld(() => storeB.queue.find(_ranch, operationId));
       access.select(accountA, authorized: false);
@@ -283,15 +358,21 @@ final class _HarnessAccess extends ChangeNotifier
   LocalStoreAccessContext? _context;
   int _generation = 0;
 
-  void select(String account, {required bool authorized}) {
+  void select(
+    String account, {
+    required bool authorized,
+    String device = _device,
+    String ranch = _ranch,
+    String section = 'weights',
+  }) {
     final generation = ++_generation;
     _context = authorized
         ? (
-            identity: (accountId: account, deviceId: _device),
+            identity: (accountId: account, deviceId: device),
             authorizationId: _authorization,
             permission: (
-              ranchId: _ranch,
-              section: 'weights',
+              ranchId: ranch,
+              section: section,
               capability: OfflineCapability.consult,
             ),
             generation: generation,
@@ -316,6 +397,6 @@ final class _HarnessAccess extends ChangeNotifier
     OfflinePermission permission,
   ) =>
       _context == context &&
-      permission.ranchId == _ranch &&
-      permission.section == 'weights';
+      permission.ranchId == context.permission.ranchId &&
+      permission.section == context.permission.section;
 }
