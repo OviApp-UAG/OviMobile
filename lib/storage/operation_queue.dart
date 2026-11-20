@@ -298,6 +298,29 @@ ON CONFLICT (operation_id) DO UPDATE SET
     });
   }
 
+  /// Marca el inicio o la interrupción de un envío sin acuse.
+  ///
+  /// Solo admite `ON_DEVICE` ↔ `SENDING`; el contenido y el identificador no
+  /// cambian. Los demás estados llegan únicamente con un acuse
+  /// ([recordReceipt]). Devuelve `false` si la operación no estaba en un
+  /// estado de entrega.
+  Future<bool> setDeliveryState(
+    String ranchId,
+    String operationId,
+    OperationState state,
+  ) async {
+    if (state != OperationState.onDevice && state != OperationState.sending) {
+      throw ArgumentError.value(state, 'state', 'solo ON_DEVICE o SENDING');
+    }
+    final updated = await _db.update(
+      'operations',
+      {'state': state.code, 'updated_at': formatInstant(_clock())},
+      where: "ranch_id = ? AND operation_id = ? AND state IN ('ON_DEVICE', 'SENDING')",
+      whereArgs: [ranchId, operationId],
+    );
+    return updated == 1;
+  }
+
   /// Acuse guardado de la operación en [ranchId], o `null`.
   Future<OperationReceipt?> receipt(String ranchId, String operationId) async {
     final rows = await _db.query(
