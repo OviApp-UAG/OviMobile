@@ -599,6 +599,78 @@ BEGIN SELECT RAISE(ABORT, 'rollback-reopen'); END
 
 void _closeTests(FakePhone Function() getPhone) {
   for (final mode in [
+    'uncertain-committed',
+    'uncertain-rollback',
+    'revoked',
+    'session-switch',
+  ]) {
+    test('intent promotion preserves the SQLite outcome: $mode', () async {
+      final phone = getPhone();
+      final session = SessionController();
+      final access = _TestAccess(session);
+      final probe = _CloseProbe(phone.opener);
+      final factory = LocalStoreFactory(opener: probe, keys: phone.keys);
+      final controller = LocalStoreController(
+        access: access,
+        openStore: factory.open,
+      );
+      addTearDown(() async {
+        controller.dispose();
+        await controller.idle;
+        access.dispose();
+        session.dispose();
+      });
+      establish(session, accountA);
+      await controller.idle;
+      final original = controller.requireStore();
+      final ranch = ranchOne.id;
+      const kind = 'WEIGHT_CREATE';
+      final intent = await original.queue.registerIntent(ranch, kind);
+      final capture = fakeOperation();
+      if (mode == 'revoked') {
+        probe.onCommitted = session.clear;
+      } else if (mode == 'session-switch') {
+        probe.onTransactionStart = () {
+          probe.onTransactionStart = null;
+          establish(session, accountB);
+        };
+      } else {
+        probe.commitBeforeError = mode == 'uncertain-committed';
+      }
+      final before = probe.transactions;
+      await expectLater(
+        original.queue.promoteIntent(intent, capture),
+        throwsA(switch (mode) {
+          'revoked' => isA<LocalWriteCommittedButAccessRevoked>(),
+          'session-switch' => isA<LocalAccessDenied>(),
+          _ => isA<LocalWriteConfirmationUnknown>(),
+        }),
+      );
+      expect(probe.transactions - before, 1);
+      session.clear();
+      await controller.idle;
+      expect(original.isClosed, isTrue);
+      await expectLater(
+        original.queue.findIntent(ranch, kind, intent),
+        throwsA(isA<LocalAccessDenied>()),
+      );
+      final reopened = await phone.factory().open(accountA.id);
+      addTearDown(reopened.close);
+      bindDraftAccess(reopened, ranch);
+      final result = await reopened.queue.findIntent(ranch, kind, intent);
+      if (mode == 'uncertain-rollback' || mode == 'session-switch') {
+        expect(result?.isPromoted, isFalse);
+        expect(await reopened.queue.pendingCount(ranch), 0);
+      } else {
+        final uuid = result?.operationId;
+        expect(uuid, isNotNull);
+        expect(await reopened.queue.promoteIntent(intent, capture), uuid);
+        expect(await reopened.queue.pendingCount(ranch), 1);
+      }
+    });
+  }
+
+  for (final mode in [
     'rollback',
     'committed',
     'uncertain',
@@ -863,6 +935,7 @@ final class _CloseProbe implements LocalDatabaseOpener {
   bool? commitBeforeError;
   void Function()? onCommitError;
   void Function()? onCommitted;
+  void Function()? onTransactionStart;
   _CloseProbeDatabase? handle;
 
   @override
@@ -914,6 +987,7 @@ final class _CloseProbeDatabase implements Database {
     probe.transactions++;
     final mode = probe.commitBeforeError;
     final result = await database.transaction((txn) async {
+      probe.onTransactionStart?.call();
       final result = await action(txn);
       if (mode == false) {
         probe.onCommitError?.call();

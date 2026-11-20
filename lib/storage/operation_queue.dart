@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
 import '../session/session_protection_ports.dart';
@@ -149,6 +150,25 @@ final class PreparedOperation {
 
 enum _PreparationState { ready, writing, rejected, committed, uncertain }
 
+/// A local capture intention. A UUID indicates local promotion only.
+final class CaptureIntent {
+  const CaptureIntent._(this.id, this.operationId);
+
+  final String id;
+  final String? operationId;
+  bool get isPromoted => operationId != null;
+
+  static CaptureIntent _fromRow(Map<String, Object?> row) => CaptureIntent._(
+    row['intent_id']! as String,
+    row['operation_id'] as String?,
+  );
+}
+
+/// The authorized intent no longer matches the capture being confirmed.
+final class CaptureIntentConflict implements Exception {
+  const CaptureIntentConflict();
+}
+
 /// Acuse durable recibido del servidor (ADR-005).
 final class OperationReceipt {
   const OperationReceipt({
@@ -211,6 +231,27 @@ final class OperationQueue {
   final StorageAdmission _admit;
   final LocalStoreAccessContext? Function() _context;
   final Object _owner = Object();
+  static final _intentWrites = <String, Future<void>>{};
+
+  // Multiple connections in this isolate must not race to begin a write
+  // transaction for the same account. SQLite still enforces uniqueness
+  // across processes. Busy or uncertain transactions are never retried.
+  static Future<T> _serializeIntentWrite<T>(
+    String account,
+    Future<T> Function() work,
+  ) async {
+    final previous = _intentWrites[account] ?? Future<void>.value();
+    final result = previous.then((_) => work());
+    final settled = result.then<void>((_) {}, onError: (Object _) {});
+    _intentWrites[account] = settled;
+    try {
+      return await result;
+    } finally {
+      if (identical(_intentWrites[account], settled)) {
+        _intentWrites.remove(account);
+      }
+    }
+  }
 
   static String _newOperationId() {
     final random = Random.secure();
@@ -241,6 +282,254 @@ final class OperationQueue {
   static String _marks(List<String> kinds) =>
       List.filled(kinds.length, '?').join(', ');
 
+  static Map<String, Object?> _captureRow(
+    OperationCapture operation,
+    String Function(Object?) encode,
+  ) => {
+    'ranch_id': operation.ranchId,
+    'device_id': operation.deviceId,
+    'kind': operation.kind,
+    'resource_id': operation.resourceId,
+    'base_version': operation.baseVersion,
+    'supersedes_operation_id': operation.supersedesOperationId,
+    'effective_date': operation.effectiveDate,
+    'authorization_ref': operation.authorizationRef,
+    'capture_context': operation.captureContext == null
+        ? null
+        : encode(operation.captureContext),
+    'payload': encode(operation.payload),
+  };
+
+  static Object? _sortJson(Object? value) {
+    if (value is Map) {
+      final keys = value.keys.cast<String>().toList()..sort();
+      return {for (final key in keys) key: _sortJson(value[key])};
+    }
+    if (value is List) return value.map(_sortJson).toList();
+    if (value == null || value is String || value is bool || value is num) {
+      return value;
+    }
+    throw ArgumentError('Unsupported capture value');
+  }
+
+  static String _canonicalJson(Object? value) => jsonEncode(_sortJson(value));
+
+  LocalStoreAccessContext _intentContext(
+    String kind,
+    bool Function(String) allows,
+  ) {
+    _requireKind(kind, allows);
+    final context = _context();
+    if (context == null ||
+        context.identity.accountId.isEmpty ||
+        context.identity.deviceId.isEmpty ||
+        context.authorizationId.isEmpty) {
+      throw const LocalAccessDenied();
+    }
+    return context;
+  }
+
+  Future<Map<String, Object?>?> _intentRow(
+    DatabaseExecutor db,
+    LocalStoreAccessContext context,
+    String kind, {
+    String? id,
+    String? draftId,
+  }) async {
+    final rows = await db.query(
+      'capture_intents',
+      where:
+          'account_id = ? AND device_id = ? AND ranch_id = ? AND section = ? '
+          'AND ${id == null ? 'draft_id' : 'intent_id'} = ?',
+      whereArgs: [
+        context.identity.accountId,
+        context.identity.deviceId,
+        context.permission.ranchId,
+        draftSections[kind],
+        id ?? draftId,
+      ],
+    );
+    return rows.isEmpty ? null : rows.single;
+  }
+
+  Future<String?> _draftPayload(
+    Transaction txn,
+    String ranchId,
+    String kind,
+    String draftId,
+  ) async {
+    final rows = await txn.query(
+      'drafts',
+      columns: ['payload'],
+      where: 'draft_id = ? AND ranch_id = ? AND kind = ?',
+      whereArgs: [draftId, ranchId, kind],
+    );
+    return rows.isEmpty ? null : rows.single['payload'] as String;
+  }
+
+  /// Registers a new identity or resumes the one already bound to a draft.
+  /// Retain the returned ID before confirming a capture without a draft.
+  Future<String> registerIntent(
+    String ranchId,
+    String kind, {
+    String? draftId,
+  }) async {
+    final write = StorageWrite();
+    return _admit(ranchId, OfflineCapability.capture, (allows) async {
+      final context = _intentContext(kind, allows);
+      late String result;
+      await _serializeIntentWrite(
+        context.identity.accountId,
+        () => write.transaction(_db, (txn) async {
+          _requireKind(kind, allows);
+          if (draftId != null) {
+            final existing = await _intentRow(
+              txn,
+              context,
+              kind,
+              draftId: draftId,
+            );
+            if (existing != null) {
+              result = existing['intent_id']! as String;
+              return false;
+            }
+            if (await _draftPayload(txn, ranchId, kind, draftId) == null) {
+              throw const LocalRecordNotFound('borrador');
+            }
+          }
+          final id = _newOperationId();
+          _requireKind(kind, allows);
+          try {
+            await txn.insert('capture_intents', {
+              'intent_id': id,
+              'account_id': context.identity.accountId,
+              'device_id': context.identity.deviceId,
+              'ranch_id': ranchId,
+              'section': draftSections[kind],
+              'draft_id': draftId,
+            }, conflictAlgorithm: ConflictAlgorithm.abort);
+          } on DatabaseException catch (error) {
+            if (error.isUniqueConstraintError()) {
+              throw const LocalAccessDenied();
+            }
+            rethrow;
+          }
+          _requireKind(kind, allows);
+          result = id;
+          return true;
+        }),
+      );
+      return result;
+    }, write: write);
+  }
+
+  /// Recovers local status and UUID from an authorized scope after reopening.
+  /// An unknown ID and an ID outside the scope both appear absent.
+  /// After an uncertain commit, consult this first. A failed or denied lookup
+  /// leaves the outcome unknown; it is not a signal to confirm again.
+  Future<CaptureIntent?> findIntent(String ranchId, String kind, String id) =>
+      _admit(ranchId, OfflineCapability.consult, (allows) async {
+        final context = _intentContext(kind, allows);
+        final row = await _intentRow(_db, context, kind, id: id);
+        return row == null ? null : CaptureIntent._fromRow(row);
+      });
+
+  /// Links a frozen capture to its UUID in the same transaction as insertion.
+  /// SHA-256 covers the UTF-8 canonical JSON of the capture row: ranch, device,
+  /// kind, resource, base version, superseded operation, effective date,
+  /// authorization reference, capture context and payload. The last two
+  /// JSON fields use canonical JSON strings. Keys are sorted recursively,
+  /// array order is preserved, and generated IDs, state and timestamps are
+  /// excluded. Retrying an existing promotion uses the original frozen data.
+  Future<String> promoteIntent(
+    String intentId,
+    OperationCapture operation,
+  ) async {
+    final write = StorageWrite();
+    return _admit(operation.ranchId, OfflineCapability.capture, (allows) async {
+      final context = _intentContext(operation.kind, allows);
+      if (operation.deviceId != context.identity.deviceId) {
+        throw const LocalAccessDenied();
+      }
+      final row = _captureRow(operation, _canonicalJson);
+      final fingerprint = sha256
+          .convert(utf8.encode(_canonicalJson(row)))
+          .toString();
+      late String result;
+      await _serializeIntentWrite(
+        context.identity.accountId,
+        () => write.transaction(_db, (txn) async {
+          _requireKind(operation.kind, allows);
+          final intent = await _intentRow(
+            txn,
+            context,
+            operation.kind,
+            id: intentId,
+          );
+          if (intent == null) {
+            throw const LocalRecordNotFound('intención de captura');
+          }
+          final existing = intent['operation_id'] as String?;
+          if (existing != null) {
+            if (fingerprint != intent['capture_fingerprint']) {
+              throw const CaptureIntentConflict();
+            }
+            result = existing;
+            return false;
+          }
+          if (operation.authorizationRef != context.authorizationId) {
+            throw const LocalAccessDenied();
+          }
+          final draftId = intent['draft_id'] as String?;
+          if (draftId != null) {
+            final payload = await _draftPayload(
+              txn,
+              operation.ranchId,
+              operation.kind,
+              draftId,
+            );
+            if (payload == null ||
+                _canonicalJson(jsonDecode(payload)) != row['payload']) {
+              throw const CaptureIntentConflict();
+            }
+          }
+          _requireKind(operation.kind, allows);
+          final id = _newOperationId();
+          final now = formatInstant(_clock());
+          try {
+            await txn.insert('operations', {
+              ...row,
+              'operation_id': id,
+              'state': OperationState.onDevice.code,
+              'created_at': now,
+              'updated_at': now,
+            }, conflictAlgorithm: ConflictAlgorithm.abort);
+            final linked = await txn.update(
+              'capture_intents',
+              {
+                'state': 'PROMOTED',
+                'operation_id': id,
+                'capture_fingerprint': fingerprint,
+              },
+              where: 'intent_id = ? AND state = ?',
+              whereArgs: [intentId, 'PENDING'],
+            );
+            if (linked != 1) throw const CaptureIntentConflict();
+          } on DatabaseException catch (error) {
+            if (error.isUniqueConstraintError()) {
+              throw const LocalAccessDenied();
+            }
+            rethrow;
+          }
+          _requireKind(operation.kind, allows);
+          result = id;
+          return true;
+        }),
+      );
+      return result;
+    }, write: write);
+  }
+
   /// Estados que cuentan como pendientes: todo lo que aún no está confirmado.
   static const Set<OperationState> pendingStates = {
     OperationState.onDevice,
@@ -267,20 +556,12 @@ final class OperationQueue {
           throw const LocalAccessDenied();
         }
         _requireKind(operation.kind, allows);
-        return PreparedOperation._(_owner, context, _newOperationId(), {
-          'ranch_id': operation.ranchId,
-          'device_id': operation.deviceId,
-          'kind': operation.kind,
-          'resource_id': operation.resourceId,
-          'base_version': operation.baseVersion,
-          'supersedes_operation_id': operation.supersedesOperationId,
-          'effective_date': operation.effectiveDate,
-          'authorization_ref': operation.authorizationRef,
-          'capture_context': operation.captureContext == null
-              ? null
-              : jsonEncode(operation.captureContext),
-          'payload': jsonEncode(operation.payload),
-        });
+        return PreparedOperation._(
+          _owner,
+          context,
+          _newOperationId(),
+          _captureRow(operation, jsonEncode),
+        );
       });
 
   /// Guarda una captura preparada, como máximo una vez y en su apertura.
