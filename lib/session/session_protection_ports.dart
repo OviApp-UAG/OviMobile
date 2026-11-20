@@ -12,6 +12,7 @@ typedef OfflinePermission = ({
 
 typedef LocalStoreAccessContext = ({
   OfflineIdentity identity,
+  String authorizationId,
   OfflinePermission permission,
   int generation,
   int lockGeneration,

@@ -38,8 +38,8 @@ void main() {
 
       final storeA = await factory.open(accountA);
       bindDraftAccess(storeA, ranch);
-      await storeA.queue.enqueue(fakeOperation('op-a-1'));
-      await storeA.queue.enqueue(fakeOperation('op-a-2'));
+      final a1 = await enqueueTestOperation(storeA.queue, fakeOperation());
+      final a2 = await enqueueTestOperation(storeA.queue, fakeOperation());
       await storeA.drafts.save(
         const Draft(
           draftId: 'borrador-a',
@@ -55,9 +55,9 @@ void main() {
       bindDraftAccess(storeB, ranch);
       expect(await storeB.queue.pending(ranch), isEmpty);
       expect(await storeB.queue.pendingCountsByRanch(), isEmpty);
-      expect(await storeB.queue.find(ranch, 'op-a-1'), isNull);
+      expect(await storeB.queue.find(ranch, a1), isNull);
       expect(await storeB.drafts.list(ranch), isEmpty);
-      await storeB.queue.enqueue(fakeOperation('op-b-1'));
+      final b1 = await enqueueTestOperation(storeB.queue, fakeOperation());
       await storeB.close();
 
       // Archivo y clave distintos.
@@ -78,10 +78,10 @@ void main() {
       bindDraftAccess(again, ranch);
       addTearDown(again.close);
       expect((await again.queue.pending(ranch)).map((o) => o.operationId), [
-        'op-a-1',
-        'op-a-2',
+        a1,
+        a2,
       ]);
-      expect(await again.queue.find(ranch, 'op-b-1'), isNull);
+      expect(await again.queue.find(ranch, b1), isNull);
       expect((await again.drafts.find(ranch, 'borrador-a'))!.payload, {
         'nota': 'de A',
       });
@@ -106,7 +106,8 @@ void main() {
 
   test('la clave de una cuenta nunca se guarda en su base', () async {
     final store = await phone.factory().open(accountA);
-    await store.queue.enqueue(fakeOperation('op-a-1'));
+    bindDraftAccess(store, ranch);
+    await enqueueTestOperation(store.queue, fakeOperation());
     await store.close();
     final key =
         phone.keys.entries[AccountStorageNames.forAccount(accountA).keyEntry]!;
@@ -136,7 +137,8 @@ void main() {
     addTearDown(plain.dispose);
     final factory = plain.factory();
     final storeA = await factory.open(accountA);
-    await storeA.queue.enqueue(fakeOperation('op-a-1'));
+    bindDraftAccess(storeA, ranch);
+    await enqueueTestOperation(storeA.queue, fakeOperation());
     await storeA.close();
 
     File(plain.pathOf(accountA)).copySync(plain.pathOf(accountB));
@@ -154,7 +156,8 @@ void main() {
     () async {
       final factory = phone.factory();
       final store = await factory.open(accountA);
-      await store.queue.enqueue(fakeOperation('op-a-1'));
+      bindDraftAccess(store, ranch);
+      await enqueueTestOperation(store.queue, fakeOperation());
       await store.close();
       final entry = AccountStorageNames.forAccount(accountA).keyEntry;
       final lostKey = phone.keys.entries.remove(entry);
@@ -167,6 +170,7 @@ void main() {
       // Si la clave vuelve a estar disponible, todo sigue ahí.
       phone.keys.entries[entry] = lostKey!;
       final recovered = await factory.open(accountA);
+      bindDraftAccess(recovered, ranch);
       addTearDown(recovered.close);
       expect(await recovered.queue.pendingCount(ranch), 1);
     },

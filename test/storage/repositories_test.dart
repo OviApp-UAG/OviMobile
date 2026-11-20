@@ -8,6 +8,8 @@ import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
 import 'package:ovimobile/storage/operation_queue.dart';
 
+import 'package:sqflite_sqlcipher/sqlite_api.dart';
+
 import '../support/storage_fakes.dart';
 
 const account = 'cuenta-ficticia-a';
@@ -55,7 +57,7 @@ void main() {
   setUp(() async {
     phone = await FakePhone.create();
     store = await phone.factory().open(account);
-    bindDraftAccess(store, ranch1);
+    bindDraftAccess(store, ranch1, queueMaintenance: (_, _, _) => true);
   });
 
   tearDown(() async {
@@ -71,14 +73,29 @@ void main() {
   }
 
   group('Cola de operaciones', () {
+    Future<LocalStore> openOtherRanch() async {
+      final other = await phone.factory().open(account);
+      addTearDown(other.close);
+      bindDraftAccess(other, ranch2, queueMaintenance: (_, _, _) => true);
+      return other;
+    }
+
     test('enqueue guarda la operación completa en ON_DEVICE', () async {
-      await store.queue.enqueue(fakeOperation('op-1'));
-      final op = await store.queue.find(ranch1, 'op-1');
+      final id = await enqueueTestOperation(store.queue, fakeOperation());
+      final op = await store.queue.find(ranch1, id);
       expect(op, isNotNull);
       op!;
+      expect(
+        op.operationId,
+        matches(
+          RegExp(
+            r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+          ),
+        ),
+      );
       expect(op.state, OperationState.onDevice);
       expect(op.deviceId, 'dispositivo-ficticio-1');
-      expect(op.kind, 'PESO_PRUEBA');
+      expect(op.kind, 'WEIGHT_CREATE');
       expect(op.resourceId, 'animal-ficticio-1');
       expect(op.baseVersion, 3);
       expect(op.effectiveDate, '2026-11-18');
@@ -88,97 +105,113 @@ void main() {
       expect(op.createdAt!.isUtc, isTrue);
     });
 
-    test('un operation_id repetido se rechaza sin sobrescribir', () async {
-      await store.queue.enqueue(fakeOperation('op-1'));
-      await expectLater(
-        store.queue.enqueue(
-          fakeOperation('op-1', payload: {'peso_kg': 99, 'nota': 'otro'}),
-        ),
-        throwsA(isA<DuplicateOperation>()),
-      );
-      // Tampoco desde otro rancho.
-      await expectLater(
-        store.queue.enqueue(fakeOperation('op-1', ranchId: ranch2)),
-        throwsA(isA<DuplicateOperation>()),
-      );
-      final op = await store.queue.find(ranch1, 'op-1');
-      expect(op!.payload, {'peso_kg': 41.5, 'nota': 'dato ficticio'});
-      expect(await store.queue.find(ranch2, 'op-1'), isNull);
-    });
+    test(
+      'una captura preparada es de un solo uso y pertenece a su rancho',
+      () async {
+        final prepared = await store.queue.prepare(fakeOperation());
+        await store.queue.enqueue(prepared);
+        final denied = throwsA(isA<LocalAccessDenied>());
+        await expectLater(store.queue.enqueue(prepared), denied);
+        final other = await openOtherRanch();
+        await expectLater(other.queue.enqueue(prepared), denied);
+        await expectLater(other.queue.reconcile(prepared), denied);
+        final op = await store.queue.reconcile(prepared);
+        expect(op!.payload, {'peso_kg': 41.5, 'nota': 'dato ficticio'});
+        expect(await other.queue.find(ranch2, prepared.operationId), isNull);
+        expect(await store.queue.pendingCount(ranch1), 1);
+      },
+    );
 
     test(
-      'enqueue es atómico: un dato inválido no deja nada guardado',
+      'enqueue revierte ante la restricción CHECK de base_version',
       () async {
+        final prepared = await store.queue.prepare(
+          const OperationCapture(
+            ranchId: ranch1,
+            deviceId: 'dispositivo-ficticio-1',
+            kind: 'WEIGHT_CREATE',
+            authorizationRef: 'autorizacion-ficticia-1',
+            baseVersion: 0,
+            payload: {},
+          ),
+        );
         await expectLater(
-          store.queue.enqueue(
-            QueuedOperation(
-              operationId: 'op-invalida',
-              ranchId: ranch1,
-              deviceId: 'dispositivo-ficticio-1',
-              kind: 'PESO_PRUEBA',
-              baseVersion: 0, // viola CHECK (base_version > 0)
-              payload: const {},
+          store.queue.enqueue(prepared),
+          throwsA(
+            isA<DatabaseException>().having(
+              (error) => error.toString(),
+              'restricción',
+              contains(
+                'CHECK constraint failed: base_version IS NULL OR base_version > 0',
+              ),
             ),
           ),
-          throwsA(anything),
         );
-        expect(await store.queue.find(ranch1, 'op-invalida'), isNull);
+        expect(await store.queue.find(ranch1, prepared.operationId), isNull);
         expect(await store.queue.pendingCount(ranch1), 0);
       },
     );
 
     test('pendientes y conteos se separan por rancho', () async {
-      await store.queue.enqueue(fakeOperation('op-1'));
-      await store.queue.enqueue(fakeOperation('op-2'));
-      await store.queue.enqueue(fakeOperation('op-3', ranchId: ranch2));
+      final first = await enqueueTestOperation(store.queue, fakeOperation());
+      final second = await enqueueTestOperation(store.queue, fakeOperation());
+      final other = await openOtherRanch();
+      final third = await enqueueTestOperation(
+        other.queue,
+        fakeOperation(ranchId: ranch2),
+      );
 
       expect((await store.queue.pending(ranch1)).map((o) => o.operationId), [
-        'op-1',
-        'op-2',
+        first,
+        second,
       ]);
-      expect((await store.queue.pending(ranch2)).map((o) => o.operationId), [
-        'op-3',
+      expect((await other.queue.pending(ranch2)).map((o) => o.operationId), [
+        third,
       ]);
       expect(await store.queue.pendingCount(ranch1), 2);
-      expect(await store.queue.pendingCount(ranch2), 1);
-      expect(await store.queue.pendingCount('rancho-sin-datos'), 0);
-      expect(await store.queue.pendingCountsByRanch(), {ranch1: 2, ranch2: 1});
+      expect(await other.queue.pendingCount(ranch2), 1);
+      await expectLater(
+        store.queue.pendingCount(ranch2),
+        throwsA(isA<LocalAccessDenied>()),
+      );
+      expect(await store.queue.pendingCountsByRanch(), {ranch1: 2});
+      expect(await other.queue.pendingCountsByRanch(), {ranch2: 1});
     });
 
     test('un id de otro rancho no se lee ni se modifica', () async {
-      await store.queue.enqueue(fakeOperation('op-ajena', ranchId: ranch2));
+      final other = await openOtherRanch();
+      final id = await enqueueTestOperation(
+        other.queue,
+        fakeOperation(ranchId: ranch2),
+      );
 
-      expect(await store.queue.find(ranch1, 'op-ajena'), isNull);
+      expect(await store.queue.find(ranch1, id), isNull);
       await expectLater(
         store.queue.recordReceipt(
           ranch1,
-          receiptFor('op-ajena', ReceiptStatus.confirmed),
+          receiptFor(id, ReceiptStatus.confirmed),
         ),
         throwsA(isA<LocalRecordNotFound>()),
       );
-      expect(await store.queue.receipt(ranch2, 'op-ajena'), isNull);
+      expect(await other.queue.receipt(ranch2, id), isNull);
       expect(
-        (await store.queue.find(ranch2, 'op-ajena'))!.state,
+        (await other.queue.find(ranch2, id))!.state,
         OperationState.onDevice,
       );
       expect(await store.queue.purgeConfirmed(ranch1), 0);
-      expect(await store.queue.pendingCount(ranch2), 1);
+      expect(await other.queue.pendingCount(ranch2), 1);
     });
 
     test('recordReceipt guarda acuse y estado juntos', () async {
-      await store.queue.enqueue(fakeOperation('op-1'));
+      final id = await enqueueTestOperation(store.queue, fakeOperation());
       await store.queue.recordReceipt(
         ranch1,
-        receiptFor(
-          'op-1',
-          ReceiptStatus.conflict,
-          errorCode: 'VERSION_CONFLICT',
-        ),
+        receiptFor(id, ReceiptStatus.conflict, errorCode: 'VERSION_CONFLICT'),
       );
 
-      final op = await store.queue.find(ranch1, 'op-1');
+      final op = await store.queue.find(ranch1, id);
       expect(op!.state, OperationState.conflict);
-      final receipt = await store.queue.receipt(ranch1, 'op-1');
+      final receipt = await store.queue.receipt(ranch1, id);
       expect(receipt!.status, ReceiptStatus.conflict);
       expect(receipt.errorCode, 'VERSION_CONFLICT');
       expect(receipt.resourceVersion, 4);
@@ -188,7 +221,7 @@ void main() {
     });
 
     test('si falla guardar el acuse, el estado no cambia', () async {
-      await store.queue.enqueue(fakeOperation('op-1'));
+      final id = await enqueueTestOperation(store.queue, fakeOperation());
       await rawExecute('''
 CREATE TRIGGER prueba_falla_acuse BEFORE INSERT ON receipts
 BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
@@ -196,28 +229,37 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
       await expectLater(
         store.queue.recordReceipt(
           ranch1,
-          receiptFor('op-1', ReceiptStatus.confirmed),
+          receiptFor(id, ReceiptStatus.confirmed),
         ),
         throwsA(anything),
       );
       expect(
-        (await store.queue.find(ranch1, 'op-1'))!.state,
+        (await store.queue.find(ranch1, id))!.state,
         OperationState.onDevice,
       );
-      expect(await store.queue.receipt(ranch1, 'op-1'), isNull);
+      expect(await store.queue.receipt(ranch1, id), isNull);
     });
 
     test('no hay forma de borrar pendientes, rechazos ni conflictos', () async {
-      await store.queue.enqueue(fakeOperation('op-pendiente'));
-      await store.queue.enqueue(fakeOperation('op-rechazada'));
-      await store.queue.enqueue(fakeOperation('op-conflicto'));
-      await store.queue.recordReceipt(
-        ranch1,
-        receiptFor('op-rechazada', ReceiptStatus.rejected, errorCode: 'X'),
+      final pendingId = await enqueueTestOperation(
+        store.queue,
+        fakeOperation(),
+      );
+      final rejectedId = await enqueueTestOperation(
+        store.queue,
+        fakeOperation(),
+      );
+      final conflictId = await enqueueTestOperation(
+        store.queue,
+        fakeOperation(),
       );
       await store.queue.recordReceipt(
         ranch1,
-        receiptFor('op-conflicto', ReceiptStatus.conflict, errorCode: 'Y'),
+        receiptFor(rejectedId, ReceiptStatus.rejected, errorCode: 'X'),
+      );
+      await store.queue.recordReceipt(
+        ranch1,
+        receiptFor(conflictId, ReceiptStatus.conflict, errorCode: 'Y'),
       );
 
       expect(await store.queue.purgeConfirmed(ranch1), 0);
@@ -230,7 +272,7 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
         db.delete(
           'operations',
           where: 'operation_id = ?',
-          whereArgs: ['op-pendiente'],
+          whereArgs: [pendingId],
         ),
         throwsA(anything),
       );
@@ -239,27 +281,35 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
     });
 
     test('la purga solo retira confirmadas con acuse confirmado', () async {
-      await store.queue.enqueue(fakeOperation('op-confirmada'));
-      await store.queue.enqueue(fakeOperation('op-revision'));
-      await store.queue.enqueue(fakeOperation('op-pendiente'));
-      await store.queue.enqueue(
-        fakeOperation('op-confirmada-2', ranchId: ranch2),
+      final confirmed = await enqueueTestOperation(
+        store.queue,
+        fakeOperation(),
+      );
+      final review = await enqueueTestOperation(store.queue, fakeOperation());
+      final pending = await enqueueTestOperation(store.queue, fakeOperation());
+      final other = await openOtherRanch();
+      final otherConfirmed = await enqueueTestOperation(
+        other.queue,
+        fakeOperation(ranchId: ranch2),
       );
       for (final (ranch, id, status) in [
-        (ranch1, 'op-confirmada', ReceiptStatus.confirmed),
-        (ranch1, 'op-revision', ReceiptStatus.underReview),
-        (ranch2, 'op-confirmada-2', ReceiptStatus.confirmed),
+        (ranch1, confirmed, ReceiptStatus.confirmed),
+        (ranch1, review, ReceiptStatus.underReview),
+        (ranch2, otherConfirmed, ReceiptStatus.confirmed),
       ]) {
-        await store.queue.recordReceipt(ranch, receiptFor(id, status));
+        await (ranch == ranch1 ? store : other).queue.recordReceipt(
+          ranch,
+          receiptFor(id, status),
+        );
       }
 
       expect(await store.queue.purgeConfirmed(ranch1), 1);
-      expect(await store.queue.find(ranch1, 'op-confirmada'), isNull);
-      expect(await store.queue.receipt(ranch1, 'op-confirmada'), isNull);
-      expect(await store.queue.find(ranch1, 'op-revision'), isNotNull);
-      expect(await store.queue.find(ranch1, 'op-pendiente'), isNotNull);
+      expect(await store.queue.find(ranch1, confirmed), isNull);
+      expect(await store.queue.receipt(ranch1, confirmed), isNull);
+      expect(await store.queue.find(ranch1, review), isNotNull);
+      expect(await store.queue.find(ranch1, pending), isNotNull);
       // El otro rancho no se tocó.
-      expect(await store.queue.find(ranch2, 'op-confirmada-2'), isNotNull);
+      expect(await other.queue.find(ranch2, otherConfirmed), isNotNull);
     });
   });
 
@@ -306,7 +356,7 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
     });
 
     test('eliminar borradores no toca la cola', () async {
-      await store.queue.enqueue(fakeOperation('op-1'));
+      await enqueueTestOperation(store.queue, fakeOperation());
       await store.drafts.save(draft('b-1', ranch1));
       await store.drafts.delete(ranch1, 'b-1');
       expect(await store.queue.pendingCount(ranch1), 1);
@@ -420,11 +470,11 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
     });
 
     test('removeDownloads no toca cola, acuses ni borradores', () async {
-      await store.queue.enqueue(fakeOperation('op-1'));
-      await store.queue.enqueue(fakeOperation('op-2'));
+      await enqueueTestOperation(store.queue, fakeOperation());
+      final id = await enqueueTestOperation(store.queue, fakeOperation());
       await store.queue.recordReceipt(
         ranch1,
-        receiptFor('op-2', ReceiptStatus.underReview),
+        receiptFor(id, ReceiptStatus.underReview),
       );
       await store.drafts.save(
         const Draft(
@@ -449,7 +499,7 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
       expect(await store.downloads.activeRecords(ranch1), isEmpty);
 
       expect(await store.queue.pendingCount(ranch1), 2);
-      expect(await store.queue.receipt(ranch1, 'op-2'), isNotNull);
+      expect(await store.queue.receipt(ranch1, id), isNotNull);
       expect(await store.drafts.find(ranch1, 'b-1'), isNotNull);
 
       // Los registros se fueron con sus paquetes (llaves foráneas activas).

@@ -62,7 +62,8 @@ void main() {
 
   test('reabrir una base en v1 no cambia nada', () async {
     final first = await phone.factory().open(accountA);
-    await first.queue.enqueue(fakeOperation('op-ficticia-1'));
+    bindDraftAccess(first, 'rancho-ficticio-1');
+    await enqueueTestOperation(first.queue, fakeOperation());
     await first.close();
 
     final db = await phone.rawOpen(phone.pathOf(accountA));
@@ -88,8 +89,9 @@ void main() {
   test('una v2 que falla a la mitad se revierte: la base sigue en v1 y los '
       'pendientes siguen íntegros', () async {
     final v1 = await phone.factory().open(accountA);
-    await v1.queue.enqueue(fakeOperation('op-ficticia-1'));
-    await v1.queue.enqueue(fakeOperation('op-ficticia-2'));
+    bindDraftAccess(v1, 'rancho-ficticio-1');
+    await enqueueTestOperation(v1.queue, fakeOperation());
+    await enqueueTestOperation(v1.queue, fakeOperation());
     await v1.close();
 
     final db = await phone.rawOpen(phone.pathOf(accountA));
@@ -115,13 +117,15 @@ void main() {
 
     // La app actual (v1) sigue abriendo la base con sus pendientes.
     final reopened = await phone.factory().open(accountA);
+    bindDraftAccess(reopened, 'rancho-ficticio-1');
     addTearDown(reopened.close);
     expect(await reopened.queue.pendingCount('rancho-ficticio-1'), 2);
   });
 
   test('una base con versión mayor se rechaza sin modificarse', () async {
     final store = await phone.factory().open(accountA);
-    await store.queue.enqueue(fakeOperation('op-ficticia-1'));
+    bindDraftAccess(store, 'rancho-ficticio-1');
+    await enqueueTestOperation(store.queue, fakeOperation());
     await store.close();
 
     final db = await phone.rawOpen(phone.pathOf(accountA));
@@ -146,14 +150,16 @@ void main() {
 
   test('una v2 correcta conserva los datos', () async {
     final v1 = await phone.factory().open(accountA);
-    await v1.queue.enqueue(fakeOperation('op-ficticia-1'));
+    bindDraftAccess(v1, 'rancho-ficticio-1');
+    final id = await enqueueTestOperation(v1.queue, fakeOperation());
     await v1.close();
 
     final v2 = await phone
         .factory(migrations: [...schemaMigrations, goodV2])
         .open(accountA);
+    bindDraftAccess(v2, 'rancho-ficticio-1');
     addTearDown(v2.close);
-    final op = await v2.queue.find('rancho-ficticio-1', 'op-ficticia-1');
+    final op = await v2.queue.find('rancho-ficticio-1', id);
     expect(op, isNotNull);
     expect(op!.payload, {'peso_kg': 41.5, 'nota': 'dato ficticio'});
 

@@ -117,7 +117,7 @@ void main() {
     establish(session, accountA);
     await controller.idle;
     final storeA = controller.store!;
-    await storeA.queue.enqueue(fakeOperation('op-a-1'));
+    await enqueueTestOperation(storeA.queue, fakeOperation());
 
     session.clear();
     // De inmediato, sin esperar al cierre.
@@ -130,7 +130,7 @@ void main() {
   test('A → B → A: no se mezclan y A recupera sus pendientes', () async {
     establish(session, accountA);
     await controller.idle;
-    await controller.store!.queue.enqueue(fakeOperation('op-a-1'));
+    await enqueueTestOperation(controller.store!.queue, fakeOperation());
     final storeA = controller.store!;
 
     establish(session, accountB);
@@ -147,6 +147,14 @@ void main() {
     expect(storeB.isClosed, isTrue);
     expect(controller.store!.accountId, accountA.id);
     expect(await controller.store!.queue.pendingCount(ranchOne.id), 1);
+    await expectLater(
+      storeA.queue.pendingCount(ranchOne.id),
+      throwsA(isA<LocalAccessDenied>()),
+    );
+    await expectLater(
+      storeB.queue.pendingCount(ranchOne.id),
+      throwsA(isA<LocalAccessDenied>()),
+    );
   });
 
   test(
@@ -283,9 +291,7 @@ void main() {
     final key = await phone.keys.read(keyName);
     final path = await spy.factory.pathFor(accountA.id);
     expect(key, isNotNull);
-    await old.runWithAccess(
-      () => old.queue.enqueue(fakeOperation('op-bloqueo')),
-    );
+    await enqueueTestOperation(old.queue, fakeOperation());
     access.setAllowed(false);
     expect(controller.store, isNull);
     await controller.idle;
@@ -296,12 +302,7 @@ void main() {
     await controller.idle;
     final current = controller.requireStore();
     expect(current, isNot(same(old)));
-    expect(
-      await current.runWithAccess(
-        () => current.queue.pendingCount(ranchOne.id),
-      ),
-      1,
-    );
+    expect(await current.queue.pendingCount(ranchOne.id), 1);
     await expectLater(
       old.runWithAccess(() async => 1),
       throwsA(isA<LocalAccessDenied>()),
@@ -357,9 +358,14 @@ void main() {
 }
 
 void _closeTests(FakePhone Function() getPhone) {
-  for (final commits in [false, true]) {
+  for (final (commits, queue) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
     test(
-      'lost commit acknowledgement remains unknown (SQLite commits=$commits)',
+      'lost commit acknowledgement remains unknown (SQLite commits=$commits, queue=$queue)',
       () async {
         final phone = getPhone();
         final probe = _CloseProbe(phone.opener);
@@ -369,19 +375,24 @@ void _closeTests(FakePhone Function() getPhone) {
         ).open(accountA.id);
         var current = true;
         bindDraftAccess(store, ranchOne.id, current: () => current);
+        final prepared = queue
+            ? await store.queue.prepare(fakeOperation())
+            : null;
         probe.commitBeforeError = commits;
         probe.onCommitError = () => current = false;
         final before = probe.transactions;
         try {
           await expectLater(
-            store.drafts.save(
-              Draft(
-                draftId: 'uncertain',
-                ranchId: ranchOne.id,
-                kind: 'BIRTH_CREATE',
-                payload: const {},
-              ),
-            ),
+            queue
+                ? store.queue.enqueue(prepared!)
+                : store.drafts.save(
+                    Draft(
+                      draftId: 'uncertain',
+                      ranchId: ranchOne.id,
+                      kind: 'BIRTH_CREATE',
+                      payload: const {},
+                    ),
+                  ),
             throwsA(isA<LocalWriteConfirmationUnknown>()),
           );
           expect(probe.transactions - before, 1);
@@ -390,9 +401,19 @@ void _closeTests(FakePhone Function() getPhone) {
         }
         final raw = await phone.rawOpen(phone.pathOf(accountA.id));
         try {
-          expect(await raw.query('drafts'), hasLength(commits ? 1 : 0));
+          expect(
+            await raw.query(queue ? 'operations' : 'drafts'),
+            hasLength(commits ? 1 : 0),
+          );
         } finally {
           await raw.close();
+        }
+        if (prepared != null) {
+          final reopened = await phone.factory().open(accountA.id);
+          addTearDown(reopened.close);
+          bindDraftAccess(reopened, ranchOne.id);
+          final operation = await reopened.queue.reconcile(prepared);
+          expect(operation?.operationId, commits ? prepared.operationId : null);
         }
       },
     );
@@ -424,9 +445,7 @@ void _closeTests(FakePhone Function() getPhone) {
         establish(session, accountA);
         await guarded.idle;
         final store = guarded.requireStore();
-        await store.runWithAccess(
-          () => store.queue.enqueue(fakeOperation('op-cierre')),
-        );
+        await enqueueTestOperation(store.queue, fakeOperation());
         final keyEntry = AccountStorageNames.forAccount(accountA.id).keyEntry;
         final key = await phone.keys.read(keyEntry);
         final states = <LocalStoreState>[];
@@ -461,6 +480,7 @@ void _closeTests(FakePhone Function() getPhone) {
         // Recreate the factory only after terminating the old native handle.
         if (probe.handle!.database.isOpen) await probe.handle!.database.close();
         final restarted = await phone.factory().open(accountA.id);
+        bindDraftAccess(restarted, ranchOne.id);
         try {
           expect(await restarted.queue.pendingCount(ranchOne.id), 1);
           expect(await phone.keys.read(keyEntry), key);
@@ -613,7 +633,11 @@ final class _TestAccess extends ChangeNotifier
     }
     return (
       context: (
-        identity: (accountId: state.account.id, deviceId: 'test-device'),
+        identity: (
+          accountId: state.account.id,
+          deviceId: 'dispositivo-ficticio-1',
+        ),
+        authorizationId: 'autorizacion-ficticia-1',
         permission: (
           ranchId: state.activeRanch!.id,
           section: 'test',

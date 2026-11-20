@@ -67,8 +67,13 @@ final class LocalStore {
     this._db,
     StorageClock clock,
     this._onCloseFailure,
-  ) : queue = OperationQueue(_db, clock: clock),
-      downloads = DownloadRepository(_db, clock: clock) {
+  ) : downloads = DownloadRepository(_db, clock: clock) {
+    queue = OperationQueue(
+      _db,
+      admit: _admit,
+      context: () => _accessContext,
+      clock: clock,
+    );
     drafts = DraftRepository(_db, admit: _admit, clock: clock);
   }
 
@@ -77,7 +82,7 @@ final class LocalStore {
   final Database _db;
   final void Function(CloseUncertain) _onCloseFailure;
 
-  final OperationQueue queue;
+  late final OperationQueue queue;
   late final DraftRepository drafts;
   final DownloadRepository downloads;
 
@@ -85,6 +90,7 @@ final class LocalStore {
   LocalStoreAccessContext? _accessContext;
   bool Function()? _isCurrent;
   bool Function(OfflinePermission)? _allows;
+  QueueMaintenanceAuthorizer? _queueMaintenance;
   var _admitted = 0;
   Completer<void>? _drained;
   Future<void>? _closing;
@@ -96,8 +102,9 @@ final class LocalStore {
   void bindAccess(
     LocalStoreAccessContext context,
     bool Function() isCurrent,
-    bool Function(OfflinePermission) allows,
-  ) {
+    bool Function(OfflinePermission) allows, {
+    QueueMaintenanceAuthorizer? queueMaintenance,
+  }) {
     if (context.identity.accountId != accountId) throw const AccountMismatch();
     if (_accessContext != null || _closing != null || _closed) {
       throw const LocalAccessDenied();
@@ -105,17 +112,24 @@ final class LocalStore {
     _accessContext = context;
     _isCurrent = isCurrent;
     _allows = allows;
+    _queueMaintenance = queueMaintenance;
   }
 
   Future<T> _admit<T>(
     String ranchId,
-    OfflineCapability capability,
+    OfflineCapability? capability,
     Future<T> Function(bool Function(String section) allows) work, {
     StorageWrite? write,
+    QueueMaintenanceAction? maintenance,
   }) {
     final used = <String>{};
     bool permits(String section) {
       _requireCurrentAccess();
+      if (maintenance != null) {
+        return _queueMaintenance?.call(maintenance, _accessContext!, section) ==
+            true;
+      }
+      if (capability == null) return false;
       return _allows?.call((
             ranchId: ranchId,
             section: section,
@@ -149,7 +163,7 @@ final class LocalStore {
   }
 
   /// Keeps the connection open for the returned future and withholds results
-  /// after invalidation. Direct repository calls are not admitted by this API.
+  /// after invalidation. Draft and queue methods record their own admission.
   ///
   /// Await all asynchronous work started by the callback. Do not await close()
   /// or the controller's idle future from inside it: both can wait for this

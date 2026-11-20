@@ -77,6 +77,7 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     return (
       context: (
         identity: currentIdentity,
+        authorizationId: _metadata!.authorization.id,
         permission: permission,
         generation: _generation,
         lockGeneration: lockGeneration,

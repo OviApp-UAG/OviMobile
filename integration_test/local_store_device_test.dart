@@ -13,6 +13,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart' show debugPrint;
+import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/device_storage.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
@@ -31,15 +32,16 @@ final class WrongKeyStore implements LocalKeyStore {
       throw StateError('no debe escribir');
 }
 
-QueuedOperation operation(String id) => QueuedOperation(
-  operationId: id,
+OperationCapture operation() => OperationCapture(
   ranchId: ranch,
   deviceId: 'dispositivo-ficticio-integracion',
-  kind: 'PESO_PRUEBA',
+  kind: 'WEIGHT_CREATE',
+  authorizationRef: 'autorizacion-ficticia-integracion',
   payload: const {'peso_kg': 40.0, 'nota': 'dato ficticio de integración'},
 );
 
 void main() {
+  late String operationId;
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   final suffix = DateTime.now().microsecondsSinceEpoch;
@@ -52,6 +54,25 @@ void main() {
 
   Future<LocalStore> open(String account) async {
     final store = await factory.open(account);
+    store.bindAccess(
+      (
+        identity: (
+          accountId: account,
+          deviceId: 'dispositivo-ficticio-integracion',
+        ),
+        authorizationId: 'autorizacion-ficticia-integracion',
+        permission: (
+          ranchId: ranch,
+          section: 'weights',
+          capability: OfflineCapability.consult,
+        ),
+        generation: 1,
+        lockGeneration: 1,
+      ),
+      () => true,
+      (permission) =>
+          permission.ranchId == ranch && permission.section == 'weights',
+    );
     opened.add(store);
     return store;
   }
@@ -87,10 +108,12 @@ void main() {
 
     // (1) Crear la base de A, encolar, cerrar y releer.
     final storeA = await open(accountA);
-    await storeA.queue.enqueue(operation('op-integracion-a-1'));
+    final prepared = await storeA.queue.prepare(operation());
+    operationId = prepared.operationId;
+    await storeA.queue.enqueue(prepared);
     await storeA.close();
     final reopenedA = await open(accountA);
-    final readBack = await reopenedA.queue.find(ranch, 'op-integracion-a-1');
+    final readBack = await reopenedA.queue.find(ranch, operationId);
     expect(readBack, isNotNull);
     expect(readBack!.payload['nota'], 'dato ficticio de integración');
     expect(readBack.state, OperationState.onDevice);
@@ -103,7 +126,7 @@ void main() {
     expect(header, isNot('SQLite format 3'));
     final text = latin1.decode(bytes);
     expect(text.contains('dato ficticio de integración'), isFalse);
-    expect(text.contains('op-integracion-a-1'), isFalse);
+    expect(text.contains(operationId), isFalse);
 
     // Con una clave incorrecta no se abre, y el archivo no se borra ni cambia.
     final wrongKey = LocalStoreFactory(
@@ -142,7 +165,7 @@ void main() {
     // (4) B obtiene archivo y clave distintos y no ve lo de A.
     final storeB = await open(accountB);
     expect(await storeB.queue.pending(ranch), isEmpty);
-    expect(await storeB.queue.find(ranch, 'op-integracion-a-1'), isNull);
+    expect(await storeB.queue.find(ranch, operationId), isNull);
     expect(await storeB.queue.pendingCountsByRanch(), isEmpty);
     await storeB.close();
     expect(pathB, isNot(pathA));
