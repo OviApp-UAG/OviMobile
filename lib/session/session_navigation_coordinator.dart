@@ -16,6 +16,7 @@ final class SessionNavigationDependencies {
     required this.readAuthorization,
     required this.membershipAllows,
     this.unlockProvider,
+    this.authorizationProvider,
   });
 
   final String deviceId;
@@ -24,7 +25,15 @@ final class SessionNavigationDependencies {
   readAuthorization;
   final bool Function(RanchMembership, OfflinePermission) membershipAllows;
   final LocalUnlockProvider? unlockProvider;
+  final OfflineAuthorizationProvider? authorizationProvider;
 }
+
+typedef _AuthorizationRequest = ({
+  OfflineIdentity identity,
+  int generation,
+  int lockGeneration,
+  int sequence,
+});
 
 final class SessionNavigationCoordinator extends ChangeNotifier
     with WidgetsBindingObserver
@@ -48,7 +57,9 @@ final class SessionNavigationCoordinator extends ChangeNotifier
   final SessionProtectionController protection;
   final _lifecycleChanges = ChangeNotifier();
   OfflineAuthorizationMetadata? _metadata;
+  final _supersededStoredIdentities = <OfflineIdentity>{};
   int _generation = 0;
+  int _requestSequence = 0;
   bool _disposed = false;
 
   int get generation => _generation;
@@ -191,29 +202,106 @@ final class SessionNavigationCoordinator extends ChangeNotifier
   }
 
   void _sessionChanged() {
-    final generation = ++_generation;
+    _generation++;
     _metadata = null;
     protection.lock();
     notifyListeners();
     final currentIdentity = identity;
     final read = _dependencies?.readAuthorization;
-    if (currentIdentity != null && read != null) {
-      unawaited(_load(generation, currentIdentity, read));
+    if (currentIdentity != null &&
+        read != null &&
+        !_supersededStoredIdentities.contains(currentIdentity)) {
+      unawaited(_load(_beginRequest(currentIdentity), read));
     }
   }
 
+  _AuthorizationRequest _beginRequest(OfflineIdentity identity) => (
+    identity: identity,
+    generation: _generation,
+    lockGeneration: protection.lockGeneration,
+    sequence: ++_requestSequence,
+  );
+
+  bool _isCurrent(_AuthorizationRequest request) =>
+      !_disposed &&
+      request.identity == identity &&
+      request.generation == _generation &&
+      request.lockGeneration == protection.lockGeneration &&
+      request.sequence == _requestSequence;
+
+  /// Refreshes the current identity without changing the local lock state.
+  /// Unavailable or obsolete responses cannot change the existing grant.
+  Future<void> refreshAuthorization() async {
+    final currentIdentity = identity;
+    final provider = _dependencies?.authorizationProvider;
+    if (_disposed || currentIdentity == null || provider == null) return;
+    final request = _beginRequest(currentIdentity);
+    final OfflineAuthorizationUpdate update;
+    try {
+      update = await provider.requestAuthorization(currentIdentity);
+    } on Exception {
+      return;
+    }
+    if (!_isCurrent(request)) return;
+    switch (update) {
+      case OfflineAuthorizationVerified(:final metadata):
+        final authorization = metadata.authorization;
+        if (authorization.identity != request.identity) return;
+        if (authorization.revoked || authorization.permissions.isEmpty) {
+          invalidateAuthorization();
+          return;
+        }
+        if (policy
+                .evaluate(
+                  metadata: metadata,
+                  identity: request.identity,
+                  permission: authorization.permissions.first,
+                )
+                .status !=
+            OfflineAccessStatus.valid) {
+          invalidateAuthorization();
+          return;
+        }
+        _supersededStoredIdentities.add(request.identity);
+        _metadata = metadata;
+        _generation++;
+        notifyListeners();
+      case OfflineAuthorizationWithdrawn():
+        invalidateAuthorization();
+      case OfflineAuthorizationUnavailable():
+        break;
+    }
+  }
+
+  /// Withdraws access immediately. The previous protected copy cannot be
+  /// restored for this identity by this coordinator, even after A → B → A.
+  /// Durable invalidation is deferred until API-028 defines revisions.
+  void invalidateAuthorization() {
+    final currentIdentity = identity;
+    if (_disposed || currentIdentity == null) return;
+    _supersededStoredIdentities.add(currentIdentity);
+    _metadata = null;
+    _generation++;
+    protection.lock();
+    notifyListeners();
+  }
+
   Future<void> _load(
-    int generation,
-    OfflineIdentity identity,
+    _AuthorizationRequest request,
     Future<OfflineAuthorizationMetadata?> Function(OfflineIdentity) read,
   ) async {
     OfflineAuthorizationMetadata? metadata;
     try {
-      metadata = await read(identity);
+      metadata = await read(request.identity);
     } on Exception {
       // A failed protected read leaves authorization unavailable.
     }
-    if (_disposed || generation != _generation) return;
+    if (!_isCurrent(request) ||
+        _supersededStoredIdentities.contains(request.identity) ||
+        (metadata != null &&
+            metadata.authorization.identity != request.identity)) {
+      return;
+    }
     _metadata = metadata;
     notifyListeners();
   }

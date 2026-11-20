@@ -96,11 +96,34 @@ final class OfflineAuthorizationMetadata {
 }
 
 abstract interface class OfflineAuthorizationProvider {
-  Future<OfflineAuthorizationMetadata?> requestAuthorization(
+  Future<OfflineAuthorizationUpdate> requestAuthorization(
     OfflineIdentity identity,
   );
 }
 
+sealed class OfflineAuthorizationUpdate {
+  const OfflineAuthorizationUpdate();
+}
+
+/// Supplied only after the provider has verified the authorization.
+final class OfflineAuthorizationVerified extends OfflineAuthorizationUpdate {
+  const OfflineAuthorizationVerified(this.metadata);
+
+  final OfflineAuthorizationMetadata metadata;
+}
+
+/// Authoritative withdrawal for the requested identity.
+final class OfflineAuthorizationWithdrawn extends OfflineAuthorizationUpdate {
+  const OfflineAuthorizationWithdrawn();
+}
+
+/// No authoritative change, for example a transport failure.
+final class OfflineAuthorizationUnavailable extends OfflineAuthorizationUpdate {
+  const OfflineAuthorizationUnavailable();
+}
+
+/// Durable invalidation and write ordering require the API-028 revision
+/// contract. Session updates do not write to this store until that exists.
 abstract interface class ProtectedSessionMetadataStore {
   Future<OfflineAuthorizationMetadata?> readAuthorization(
     OfflineIdentity identity,
