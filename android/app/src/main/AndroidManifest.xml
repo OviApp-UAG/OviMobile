@@ -1,9 +1,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Sin copias de seguridad ni transferencia entre dispositivos: las bases
+         locales están cifradas con claves del Android Keystore que no viajan
+         con la copia, y la cola de una cuenta no debe salir del teléfono.
+         allowBackup y fullBackupContent cubren Android 10 y 11;
+         dataExtractionRules cubre Android 12 o posterior. -->
     <application
         android:label="OviApp"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules">
         <activity
             android:name=".MainActivity"
             android:exported="true"
