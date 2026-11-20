@@ -11,6 +11,7 @@ import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_controller.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
+import 'package:ovimobile/storage/operation_queue.dart';
 import 'package:ovimobile/storage/storage_admission.dart';
 import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
@@ -72,6 +73,244 @@ void main() {
   });
 
   _closeTests(() => phone);
+
+  test('una fábrica nueva conserva datos sin restaurar el acceso', () async {
+    final ranch = ranchOne.id;
+    final denied = throwsA(isA<LocalAccessDenied>());
+    const draftId = 'borrador-original';
+    const payload = {'peso_kg': 41.5};
+    final path = phone.pathOf(accountA.id);
+    final keyEntry = AccountStorageNames.forAccount(accountA.id).keyEntry;
+    establish(session, accountA);
+    await controller.idle;
+    final original = controller.requireStore();
+    final key = await phone.keys.read(keyEntry);
+    expect(key, isNotNull);
+    await original.drafts.save(
+      Draft(
+        draftId: draftId,
+        ranchId: ranch,
+        kind: 'WEIGHT_CREATE',
+        payload: payload,
+      ),
+    );
+    await original.drafts.save(
+      Draft(
+        draftId: 'oculto',
+        ranchId: ranch,
+        kind: 'BIRTH_CREATE',
+        payload: const {},
+      ),
+    );
+    final pendingId = await enqueueTestOperation(
+      original.queue,
+      fakeOperation(),
+    );
+    final receiptId = await enqueueTestOperation(
+      original.queue,
+      fakeOperation(),
+    );
+    session.clear();
+    await controller.idle;
+    expect(original.isClosed, isTrue);
+
+    final raw = await phone.rawOpen(path);
+    final seed = await fixture.openDownloadFixture(
+      raw,
+      accountA.id,
+      (_, _, _, {previous, records}) => {'animals', 'reproduction'},
+    );
+    try {
+      seed.bindAccess(
+        (
+          identity: (
+            accountId: accountA.id,
+            deviceId: 'dispositivo-ficticio-1',
+          ),
+          authorizationId: 'autorizacion-ficticia-1',
+          permission: (
+            ranchId: ranch,
+            section: 'animals',
+            capability: OfflineCapability.consult,
+          ),
+          generation: 1,
+          lockGeneration: 1,
+        ),
+        () => true,
+        (_) => true,
+        queueMaintenance: (_, _, _) => true,
+      );
+      await seed.queue.recordReceipt(
+        ranch,
+        OperationReceipt(
+          operationId: receiptId,
+          status: ReceiptStatus.confirmed,
+          receivedAt: DateTime.utc(2026, 11, 20),
+        ),
+      );
+      for (final id in ['active', 'staged']) {
+        await seed.downloads.saveStaging(
+          fixture.DownloadPackage(
+            downloadId: id,
+            ranchId: ranch,
+            schemaVersion: 1,
+            asOf: DateTime.utc(2026, 11, 20),
+            manifest: {'id': id},
+          ),
+          const [
+            fixture.DownloadRecord(
+              section: 'animals',
+              resourceId: 'visible',
+              payload: {},
+            ),
+            fixture.DownloadRecord(
+              section: 'reproduction',
+              resourceId: 'hidden',
+              payload: {},
+            ),
+          ],
+        );
+      }
+      await seed.downloads.activate(ranch, 'active');
+      await raw.update(
+        'drafts',
+        {'kind': 'HISTORICAL_UNKNOWN'},
+        where: 'draft_id = ?',
+        whereArgs: ['oculto'],
+      );
+      await raw.insert('download_records', {
+        'download_id': 'active',
+        'ranch_id': ranch,
+        'section': 'unknown',
+        'resource_id': 'historical',
+        'payload': '{}',
+      });
+      await raw.execute("""
+CREATE TRIGGER rollback_reopen_draft AFTER UPDATE ON drafts
+WHEN NEW.draft_id = 'borrador-original'
+BEGIN SELECT RAISE(ABORT, 'rollback-reopen'); END
+""");
+    } finally {
+      await seed.close();
+    }
+
+    Future<Map<String, List<Map<String, Object?>>>> snapshot() async {
+      final database = await phone.rawOpen(path);
+      try {
+        return {
+          for (final table in [
+            'drafts',
+            'operations',
+            'receipts',
+            'download_packages',
+            'download_records',
+          ])
+            table: await database.query(table, orderBy: 'rowid'),
+        };
+      } finally {
+        await database.close();
+      }
+    }
+
+    final before = await snapshot();
+    expect(
+      before['download_packages']!.map((r) => (r['download_id'], r['status'])),
+      [('active', 'ACTIVE'), ('staged', 'STAGING')],
+    );
+    controller.dispose();
+    await controller.idle;
+    // Keep the suite's shared teardown valid after destroying this controller.
+    final restartedSession = SessionController();
+    final restartedAccess = _TestAccess(
+      restartedSession,
+      sections: {'animals', 'weights'},
+    );
+    final restartedSpy = OpenSpy(phone.factory());
+    final restarted = LocalStoreController(
+      access: restartedAccess,
+      openStore: restartedSpy.open,
+    );
+    controller = restarted;
+    access.dispose();
+    session.dispose();
+    access = restartedAccess;
+    session = restartedSession;
+
+    expect(restarted.state, isA<LocalStoreClosed>());
+    restartedAccess.setAllowed(false);
+    establish(restartedSession, accountA);
+    await restarted.idle;
+    expect(restarted.store, isNull);
+    expect(restartedSpy.opened, isEmpty);
+    expect(before, await snapshot());
+
+    await expectLater(original.drafts.find(ranch, draftId), denied);
+    await expectLater(original.queue.find(ranch, pendingId), denied);
+    await expectLater(original.downloads.activeRecords(ranch), denied);
+
+    restartedAccess.setAllowed(true);
+    await restarted.idle;
+    final reopenedA = restarted.requireStore();
+    expect(await reopenedA.drafts.find(ranch, 'oculto'), isNull);
+    expect(
+      (await reopenedA.downloads.activeRecords(ranch)).map((r) => r.resourceId),
+      ['visible'],
+    );
+    await expectLater(reopenedA.downloads.activePackage(ranch), denied);
+    await expectLater(reopenedA.downloads.activate(ranch, 'staged'), denied);
+    await expectLater(reopenedA.downloads.removeDownloads(ranch), denied);
+    await expectLater(reopenedA.queue.purgeConfirmed(ranch), denied);
+    await expectLater(
+      reopenedA.drafts.save(
+        Draft(
+          draftId: draftId,
+          ranchId: ranch,
+          kind: 'WEIGHT_CREATE',
+          payload: const {'peso_kg': 99},
+        ),
+      ),
+      throwsA(
+        isA<DatabaseException>().having(
+          (error) => error.toString(),
+          'SQLite trigger',
+          contains('rollback-reopen'),
+        ),
+      ),
+    );
+
+    establish(restartedSession, accountB);
+    await restarted.idle;
+    final storeB = restarted.requireStore();
+    expect(phone.pathOf(accountB.id), isNot(path));
+    expect(await storeB.drafts.find(ranch, draftId), isNull);
+    expect(await storeB.queue.find(ranch, pendingId), isNull);
+    expect(await storeB.queue.receipt(ranch, receiptId), isNull);
+    expect(await storeB.downloads.activeRecords(ranch), isEmpty);
+
+    establish(restartedSession, accountA);
+    await restarted.idle;
+    final backA = restarted.requireStore();
+    expect(restartedSpy.opened, [accountA.id, accountB.id, accountA.id]);
+    expect((await backA.drafts.find(ranch, draftId))?.payload, payload);
+    expect((await backA.queue.pending(ranch)).map((op) => op.operationId), [
+      pendingId,
+    ]);
+    expect(
+      (await backA.queue.receipt(ranch, receiptId))?.status,
+      ReceiptStatus.confirmed,
+    );
+    expect(
+      (await backA.queue.find(ranch, receiptId))?.state,
+      OperationState.confirmed,
+    );
+    await expectLater(reopenedA.downloads.activeRecords(ranch), denied);
+    await expectLater(storeB.queue.find(ranch, pendingId), denied);
+    restartedAccess.setAllowed(false);
+    await restarted.idle;
+    expect(restarted.store, isNull);
+    expect(await snapshot(), before);
+    expect(await phone.keys.read(keyEntry), key);
+  });
 
   test('sin sesión está cerrado y no abre nada', () async {
     await controller.idle;
@@ -696,11 +935,12 @@ final class _CloseProbeDatabase implements Database {
 
 final class _TestAccess extends ChangeNotifier
     implements LocalStoreAccessSource {
-  _TestAccess(this.session) {
+  _TestAccess(this.session, {this.sections}) {
     session.addListener(_changed);
   }
 
   final SessionController session;
+  final Set<String>? sections;
   bool _allowed = true;
   int _generation = 0;
 
@@ -723,7 +963,8 @@ final class _TestAccess extends ChangeNotifier
     OfflinePermission permission,
   ) =>
       localStoreAccess?.context == context &&
-      permission.ranchId == context.permission.ranchId;
+      permission.ranchId == context.permission.ranchId &&
+      (sections?.contains(permission.section) ?? true);
 
   @override
   LocalStoreAccessDecision? get localStoreAccess {
