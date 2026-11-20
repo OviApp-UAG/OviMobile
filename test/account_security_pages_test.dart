@@ -52,7 +52,9 @@ void main() {
       _expectAutofillFinishedWithoutSaving(tester);
       await _tap(tester, 'Volver a inicio de sesión');
       expect(find.text('Inicio de sesión'), findsOneWidget);
-      await tester.pageBack();
+      // `tester.pageBack()` busca el botón por su etiqueta en inglés
+      // («Back»); la aplicación está en español de México («Atrás»).
+      await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
       await _tap(tester, 'Registrarme');
       expect(find.text('Recuperar cuenta'), findsNothing);
