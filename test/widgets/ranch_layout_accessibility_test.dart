@@ -1,0 +1,200 @@
+// «Crear rancho» y «Cuenta y rancho» a 360 px lógicos con texto escalado y
+// guías de accesibilidad (RNF-01 y RNF-09).
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/api/user_messages.dart';
+import 'package:ovimobile/pages/account_ranch_page.dart';
+import 'package:ovimobile/ranches/create_ranch_page.dart';
+import 'package:ovimobile/ranches/ranch_service.dart';
+
+import '../support/fixtures.dart';
+import '../support/ranch_fakes.dart';
+import 'layout_accessibility_test.dart'
+    show
+        expectAccessibilityGuidelines,
+        expectReachable,
+        offlineClient,
+        setPhoneSurface,
+        textScales;
+
+Finder accountCreateButton() => find.ancestor(
+  of: find.text('Crear rancho'),
+  matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
+);
+
+Future<void> openForm(WidgetTester tester) async {
+  await tester.tap(find.text('Cuenta y rancho'));
+  await tester.pumpAndSettle();
+  await expectReachable(tester, accountCreateButton());
+  await tester.tap(accountCreateButton());
+  await tester.pumpAndSettle();
+  expect(find.byType(CreateRanchPage), findsOneWidget);
+}
+
+void main() {
+  for (final scale in textScales) {
+    group('360×640 con escala de texto $scale', () {
+      testWidgets('formulario sin desbordes y botón alcanzable', (
+        tester,
+      ) async {
+        setPhoneSurface(tester, scale);
+        final session = longNamesSession();
+        addTearDown(session.dispose);
+        await pumpOviApp(
+          tester,
+          client: offlineClient(),
+          session: session,
+          ranchService: FakeRanchService(),
+        );
+        await openForm(tester);
+        expect(tester.takeException(), isNull);
+        await expectReachable(tester, createRanchSubmit());
+
+        // Con todos los mensajes de error a la vista tampoco se desborda.
+        await tester.tap(createRanchSubmit());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Escribe el nombre del rancho.'), findsOneWidget);
+        await expectReachable(tester, createRanchSubmit());
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('cuenta y rancho con avisos del alta sin desbordes', (
+        tester,
+      ) async {
+        setPhoneSurface(tester, scale);
+        final session = longNamesSession();
+        addTearDown(session.dispose);
+        final service = FakeRanchService()
+          ..results.add(
+            createdFrom(draftNamed(newRanchName), possibleCoincidence: true),
+          );
+        await pumpOviApp(
+          tester,
+          client: offlineClient(),
+          session: session,
+          ranchService: service,
+        );
+        await openForm(tester);
+        await fillRequired(tester);
+        await expectReachable(tester, createRanchSubmit());
+        await tester.tap(createRanchSubmit());
+        await tester.pumpAndSettle();
+
+        expect(find.byType(AccountRanchPage), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await scrollTo(tester, find.text('Entendido'));
+        expect(find.text('Entendido').hitTestable(), findsOneWidget);
+        await expectReachable(tester, accountCreateButton());
+        expect(tester.takeException(), isNull);
+        expect(find.text('Inicio').hitTestable(), findsOneWidget);
+      });
+
+      testWidgets('alta en duda: formulario congelado y aviso de «Cuenta y '
+          'rancho» sin desbordes y con las guías de accesibilidad', (
+        tester,
+      ) async {
+        setPhoneSurface(tester, scale);
+        final handle = tester.ensureSemantics();
+        final session = longNamesSession();
+        addTearDown(session.dispose);
+        final service = FakeRanchService()
+          ..results.add(
+            const RanchCreationFailed(
+              message: UserMessage(
+                title: 'El servidor de OviApp tardó demasiado en responder.',
+                action: 'Intenta de nuevo en unos minutos.',
+              ),
+              outcomeUnknown: true,
+              supportReference: 'req-ficticia-360',
+            ),
+          );
+        await pumpOviApp(
+          tester,
+          client: offlineClient(),
+          session: session,
+          ranchService: service,
+        );
+        await openForm(tester);
+        await fillRequired(
+          tester,
+          name:
+              'Rancho Ficticio con un Nombre Muy Largo que Debe Envolver '
+              'sin Romper la Pantalla',
+        );
+        await expectReachable(tester, createRanchSubmit());
+        await tester.tap(createRanchSubmit());
+        await tester.pumpAndSettle();
+
+        // Formulario congelado.
+        expect(tester.takeException(), isNull);
+        expect(find.text(outcomeUnknownTitle), findsOneWidget);
+        await expectReachable(tester, createRanchSubmit());
+        expect(find.text(retrySubmitLabel), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await expectAccessibilityGuidelines(tester);
+
+        // El diálogo de salida tampoco se desborda.
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.ensureVisible(find.text('Salir'));
+        await tester.pumpAndSettle();
+        expect(find.text('Salir').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text('Salir'));
+        await tester.pumpAndSettle();
+
+        // Aviso persistente en «Cuenta y rancho», arriba de la lista.
+        expect(find.byType(AccountRanchPage), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await scrollTo(tester, find.text(pendingCreationTitle));
+        expect(find.text(pendingCreationTitle), findsOneWidget);
+        await expectReachable(tester, find.text(pendingCreationAction));
+        expect(tester.takeException(), isNull);
+        await expectAccessibilityGuidelines(tester);
+        handle.dispose();
+      });
+
+      testWidgets('guías de accesibilidad en la página y el formulario', (
+        tester,
+      ) async {
+        setPhoneSurface(tester, scale);
+        final handle = tester.ensureSemantics();
+        final session = longNamesSession();
+        addTearDown(session.dispose);
+        await pumpOviApp(
+          tester,
+          client: offlineClient(),
+          session: session,
+          ranchService: FakeRanchService(),
+        );
+        await tester.tap(find.text('Cuenta y rancho'));
+        await tester.pumpAndSettle();
+        await expectAccessibilityGuidelines(tester);
+
+        await openForm(tester);
+        await expectAccessibilityGuidelines(tester);
+        handle.dispose();
+      });
+    });
+  }
+
+  testWidgets('el botón principal del formulario mide al menos 48 px', (
+    tester,
+  ) async {
+    final session = longNamesSession();
+    addTearDown(session.dispose);
+    await pumpOviApp(
+      tester,
+      session: session,
+      ranchService: FakeRanchService(),
+    );
+    await openForm(tester);
+    await expectReachable(tester, createRanchSubmit());
+    final size = tester.getSize(createRanchSubmit());
+    expect(size.height, greaterThanOrEqualTo(48));
+    expect(size.width, greaterThanOrEqualTo(48));
+  });
+}

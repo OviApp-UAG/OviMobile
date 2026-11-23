@@ -15,6 +15,8 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 
+- Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
+
 No hay datos ni cuentas de demostración en la entrada normal `lib/main.dart`: la aplicación siempre arranca sin sesión y no incluye el flujo de autenticación simulado. Los datos sintéticos, con nombres claramente ficticios, solo existen en `test/`, `integration_test/` y en la demostración de desarrollo de MOB-004 (`lib/main_dev.dart`).
 
 ## Qué sigue sin implementarse
@@ -26,6 +28,39 @@ No hay datos ni cuentas de demostración en la entrada normal `lib/main.dart`: l
 - Autorización offline de 7 días, contraste de reloj y bloqueo por vencimiento (4.3).
 - Bloqueo local con PIN o biometría y recuperación de borradores en pantalla.
 - Captura de animales, partos, pesos y demás eventos.
+
+## Ranchos
+
+«Cuenta y rancho» lista los vínculos activos de la cuenta, cada uno con su perfil, y permite elegir el rancho activo. Los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho se anuncia el cambio y no se arrastra ninguno del anterior (reglas de negocio 2.1).
+
+Con sesión y con un servicio de ranchos disponible aparece «Crear rancho» (`lib/ranches/create_ranch_page.dart`):
+
+- Pide lo que exige `POST ranches/`: nombre (2 a 120 caracteres), país (México preseleccionado, u otro por su código de dos letras), estado, municipio, localidad, ubicación descriptiva y zona horaria (lista de zonas de México, u otra por su identificador IANA). UPP, dirección y coordenadas son opcionales; la app no genera ni verifica una UPP, y latitud y longitud se dan juntas o ninguna.
+- No pide ni ofrece afiliación: el rancho es independiente y quien lo crea queda como dueño responsable.
+- Es una acción en línea con `operation_id` (ADR-005). Al empezar el envío se congela el contenido: el alta queda registrada, con su identificador, sus datos y la hora del primer envío, en `PendingRanchCreations` (`lib/ranches/pending_ranch_creations.dart`), fuera del formulario y por cuenta.
+- Si no se sabe el resultado (sin conexión, tiempo agotado, 5xx o respuesta fuera de contrato), el formulario muestra los datos enviados en solo lectura, avisa que no se sabe si el rancho se creó y ofrece una sola acción: «Reintentar el envío», con el mismo identificador y el mismo contenido. No se pueden cambiar los datos ni empezar otra alta en esa cuenta hasta conocer el resultado.
+- Ese alta en duda sobrevive a salir del formulario: el diálogo de salida lo dice, al volver a «Crear rancho» aparece el mismo contenido congelado y «Cuenta y rancho» muestra un aviso persistente (icono y texto) con el botón «Reintentar el alta». El alta de una cuenta nunca se muestra a otra; al cerrar sesión se conserva en memoria y reaparece solo si vuelve la misma cuenta.
+- El alta en duda se retira solo con un resultado conocido: rancho creado (201), rechazo de los datos (`400 VALIDATION_ERROR`) u otro 4xx que no aplicó el cambio. Después de un rechazo los datos se pueden corregir y el envío siguiente es otra operación, con identificador nuevo.
+- `409 IDEMPOTENCY_CONFLICT` no significa que el rancho no se creó: el primer envío con ese identificador conserva su resultado. Se muestra el mensaje del catálogo, que pide revisar lo registrado antes de intentar de nuevo, y el alta en duda se retira porque reintentar con ese identificador daría siempre el mismo 409.
+- Si la sesión cambia de cuenta con el formulario abierto, el formulario se cierra sin enviar. Si cambia mientras un alta está en curso, su resultado actualiza solo el alta en duda de la cuenta que la envió: el rancho no se agrega a la otra cuenta ni se le muestran avisos.
+- Los rechazos del servidor (`400 VALIDATION_ERROR`) se muestran junto a cada campo, también los del país y la zona horaria elegidos de la lista, y se conserva lo capturado.
+- Los límites de longitud se cuentan en caracteres Unicode, no en unidades UTF-16. La zona horaria acepta identificadores IANA con la forma `Area/Ubicacion` y `UTC`.
+- Una respuesta 201 cuyo Rancho no cumple el contrato (identificador que no es UUID, versión fuera de 1 a 2147483647, `created_at`/`updated_at` sin forma de instante con zona, país que no es de dos letras o UPP vacía) se trata como resultado desconocido, no como éxito.
+- Si el servidor advierte una coincidencia con otro rancho, se muestra un aviso que no contiene ningún dato del otro rancho; los ranchos nunca se fusionan.
+
+### Límites de esta entrega
+
+- **No está integrada con un servidor.** OviAPI aún no implementa `ranches/` (API-011) ni el inicio de sesión real (API-006); el registro y la verificación de contactos (API-005) están en revisión y la app tampoco los usa todavía (MOB-004). `ApiRanchService` se probó contra el contrato con respuestas simuladas, no contra OviAPI. Como la aplicación normal arranca sin sesión, hoy «Crear rancho» solo es alcanzable en la demostración de desarrollo.
+- **Huecos del contrato** (`CONTRATOS_API.md`) que impiden completar la integración y que no se resolvieron inventando campos:
+  - No define cómo viaja la advertencia de coincidencia en la respuesta de `POST ranches/`. `ApiRanchService` siempre entrega «sin coincidencia»; el aviso solo se ve en la demostración.
+  - `POST ranches/` devuelve el rancho, pero no el vínculo ni las concesiones de quien lo creó. La app agrega el vínculo como dueño con permisos vacíos hasta que exista una consulta que los entregue.
+  - El catálogo de países no existe; por eso solo se ofrece México u otro código escrito a mano.
+- **No implementado en esta entrega** (el contrato sí lo permite):
+  - Cargar el vínculo propio con cada rancho. `GET R/members/` permite a cada persona leer su propio vínculo «por `me`» (`CONTRATOS_API.md`, tabla de miembros), pero la app no lo usa; además, el contrato no detalla la forma exacta de ese filtro. Por eso todavía no se carga «mis ranchos con mi perfil en cada uno» desde el servidor.
+  - Consultar el resultado de un alta en duda. Las escrituras en línea usan el mismo registro central de `operation_id` que la sincronización y `GET sync/operations/{operation_id}/` consulta el acuse del propio autor (`CONTRATOS_API.md`, ADR-005), así que es posible por contrato; aquí no se implementa y la app solo reintenta con el mismo identificador y el mismo contenido.
+- **El alta en duda vive solo en memoria.** Sobrevive a salir del formulario y a cerrar sesión, pero si el proceso de la aplicación muere, el pendiente en memoria se pierde. Guardarlo de forma durable necesita una tabla a nivel de cuenta en la base cifrada y coordinar la versión del esquema con MOB-006; no se agrega ninguna migración en esta entrega. Si eso ocurre, la persona debe revisar su lista de ranchos antes de capturar de nuevo, porque un envío nuevo lleva otro identificador.
+- `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
+- No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
 
 ## Almacenamiento local
 
@@ -114,6 +149,17 @@ Usa la misma entrada de desarrollo. Desde «Iniciar sesión» abre «Recuperar c
 
 Estos recorridos usan datos de ejemplo en memoria. La recuperación y el cambio reales, las notificaciones, el canal oficial de soporte y la conservación de pendientes dependen de su integración.
 Para recuperación, el simulador aplica una espera de 60 segundos y cinco solicitudes por hora por ejecución de desarrollo, incluso si se cierra y vuelve a abrir la pantalla. La aplicación real requiere límites del servidor por cuenta y origen. La entrega de evidencia y el uso del código de respaldo según el caso dependen de API-007.
+
+## Demostración de MOB-007
+
+Usa la misma entrada de desarrollo (`flutter run -t lib/main_dev.dart`). En Inicio, «Demostrar cuenta y ranchos» abre una sesión de ejemplo con «Persona de ejemplo» y dos ranchos ficticios con perfiles distintos; «Cerrar la demostración de cuenta» la quita. En «Cuenta y rancho» puedes cambiar de rancho y abrir «Crear rancho».
+
+- Los ranchos que crees no se guardan ni se envían: `PreviewRanchService` los devuelve en memoria y desaparecen al cerrar la aplicación.
+- Para ver la advertencia de coincidencia, crea dos ranchos con el mismo nombre en la misma ejecución.
+- `PreviewRanchService` siempre responde y nunca pierde la respuesta, así que el alta en duda (contenido congelado y aviso en «Cuenta y rancho») no se puede provocar en la demostración; ese comportamiento se comprueba con las pruebas de widgets. Si recibe un `operation_id` repetido con otro contenido, responde conflicto de idempotencia como el servidor.
+- La sesión de ejemplo sí abre el almacenamiento local cifrado del teléfono para la cuenta ficticia `cuenta-demostracion`: se crea su base vacía y su clave, como con cualquier cuenta. Úsala solo en un teléfono o emulador de desarrollo.
+
+El 20 de noviembre de 2026 se recorrió en emulador con Android 17 a 360 dp de ancho: cambio de rancho con su anuncio, validación por campo, alta de un rancho que queda como activo y advertencia de coincidencia; con la letra del sistema al 200 % el formulario y la lista siguen siendo utilizables y sin desbordes. Ese recorrido es anterior al manejo del alta en duda (23 de noviembre), que no se ha recorrido en emulador: solo lo cubren las pruebas de widgets. La integración real depende de API-006 y API-011 (ver «Ranchos»).
 
 ## Preparar el equipo
 
@@ -285,6 +331,10 @@ lib/storage/                    Almacenamiento local: apertura cifrada por
                                 cuenta, esquema y migraciones, cola y acuses,
                                 borradores, descargas y LocalStoreController
 lib/navigation/                 AppShell, barra de contexto y lista de destinos
+lib/ranches/                    Alta de ranchos: modelos y validación, puerto
+                                RanchService, conexión con OviAPI, formulario,
+                                altas sin resultado conocido por cuenta y
+                                servicio de demostración (solo main_dev)
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
 lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
@@ -293,6 +343,10 @@ test/support/storage_fakes.dart Dobles del almacenamiento (SQLite sin cifrar)
 test/config/                    Pruebas de configuración
 test/api/                       Pruebas del cliente y del lector del contrato
 test/session/                   Pruebas del contexto de cuenta y rancho
+test/ranches/                   Pruebas de los modelos de rancho, de la
+                                conexión con OviAPI (respuestas simuladas),
+                                de las altas en duda y de la demostración
+test/ranch_demo_test.dart       Prueba de la demostración de MOB-007
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos

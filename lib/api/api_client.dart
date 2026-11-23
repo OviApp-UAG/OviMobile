@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
@@ -16,7 +17,7 @@ typedef AccessTokenProvider = FutureOr<String?> Function();
 ///
 /// Toda respuesta pasa por [readContractResponse]; los fallos de red se
 /// convierten en [ApiTransportError]. Nunca lanza excepciones por fallos de
-/// comunicación.
+/// comunicación y nunca reintenta por su cuenta.
 class ApiClient {
   ApiClient({
     required this.config,
@@ -33,11 +34,32 @@ class ApiClient {
   /// Consulta una ruta relativa a `/api/v1/`, por ejemplo `health/`.
   Future<ApiResult> get(String relativePath) async {
     final uri = config.resolve(relativePath);
+    return await _send(
+      (headers) => _httpClient.get(uri, headers: headers),
+      const {},
+    );
+  }
+
+  /// Envía [body] como JSON UTF-8 a una ruta relativa a `/api/v1/`.
+  ///
+  /// No reintenta: una escritura con respuesta perdida se resuelve con el
+  /// mismo `operation_id` (ADR-005), decisión que toma quien llama.
+  Future<ApiResult> post(String relativePath, Map<String, Object?> body) async {
+    final uri = config.resolve(relativePath);
+    final bytes = utf8.encode(jsonEncode(body));
+    return await _send(
+      (headers) => _httpClient.post(uri, headers: headers, body: bytes),
+      const {'Content-Type': 'application/json'},
+    );
+  }
+
+  Future<ApiResult> _send(
+    Future<http.Response> Function(Map<String, String> headers) request,
+    Map<String, String> extraHeaders,
+  ) async {
     try {
-      final headers = await _headers();
-      final response = await _httpClient
-          .get(uri, headers: headers)
-          .timeout(timeout);
+      final headers = {...await _headers(), ...extraHeaders};
+      final response = await request(headers).timeout(timeout);
       return readContractResponse(
         statusCode: response.statusCode,
         bodyBytes: response.bodyBytes,

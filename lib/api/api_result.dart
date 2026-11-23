@@ -21,12 +21,18 @@ final class ApiSuccess extends ApiResult {
     required this.data,
     required this.hasBody,
     required this.requestId,
+    this.meta = const {},
   });
 
   final int statusCode;
 
   /// Valor JSON de `data`; puede ser `null`, lista, objeto u otro valor.
   final Object? data;
+
+  /// Objeto `meta` completo del envoltorio (por ejemplo, `pagination` de
+  /// ADR-003). Vacío en `204`. No se interpreta aquí: cada recurso valida
+  /// lo que necesita.
+  final Map<String, Object?> meta;
 
   /// `false` cuando la respuesta fue `204` sin cuerpo.
   final bool hasBody;

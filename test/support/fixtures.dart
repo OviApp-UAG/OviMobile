@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
+import 'package:ovimobile/ranches/ranch_service.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 import 'package:ovimobile/storage/local_store.dart';
@@ -107,6 +108,7 @@ Future<void> pumpOviApp(
   http.Client? client,
   SessionController? session,
   LocalStoreOpenFn? openLocalStore,
+  RanchService? ranchService,
 }) async {
   await tester.pumpWidget(
     OviApp(
@@ -114,6 +116,7 @@ Future<void> pumpOviApp(
       httpClient: client ?? healthyClient(),
       sessionController: session,
       openLocalStore: openLocalStore ?? neverOpensLocalStore,
+      ranchService: ranchService,
     ),
   );
   await tester.pumpAndSettle();

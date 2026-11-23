@@ -86,6 +86,7 @@ ApiResult readContractResponse({
       data: decoded['data'],
       hasBody: true,
       requestId: metaRequestId,
+      meta: Map.unmodifiable(meta as Map<String, Object?>),
     );
   }
 

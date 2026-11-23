@@ -8,6 +8,10 @@ import 'api/connection_status.dart';
 import 'config/api_config.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
+import 'ranches/api_ranch_service.dart';
+import 'ranches/pending_ranch_creations.dart';
+import 'ranches/ranch_service.dart';
+import 'ranches/ranch_service_scope.dart';
 import 'session/session_controller.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
@@ -50,6 +54,7 @@ class OviApp extends StatefulWidget {
     this.sessionController,
     this.welcomeActions,
     this.openLocalStore,
+    this.ranchService,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -71,6 +76,11 @@ class OviApp extends StatefulWidget {
   /// que solo se invocan cuando hay una sesión.
   final LocalStoreOpenFn? openLocalStore;
 
+  /// Servicio para crear ranchos. Si no se proporciona y la API está
+  /// configurada, se usa OviAPI; sin API configurada no hay servicio y la
+  /// interfaz no ofrece «Crear rancho».
+  final RanchService? ranchService;
+
   @override
   State<OviApp> createState() => _OviAppState();
 }
@@ -79,6 +89,11 @@ class _OviAppState extends State<OviApp> {
   late final SessionController _session;
   late final ConnectionController _connection;
   late final LocalStoreController _localStore;
+
+  /// Altas de rancho sin resultado conocido, por cuenta. Viven lo que vive
+  /// la aplicación abierta, fuera de cualquier formulario.
+  final PendingRanchCreations _pendingRanchCreations = PendingRanchCreations();
+  RanchService? _apiRanchService;
   http.Client? _ownedHttpClient;
 
   @override
@@ -93,9 +108,12 @@ class _OviAppState extends State<OviApp> {
     final config = widget.apiConfig ?? ApiConfig.fromEnvironment();
     if (config is ApiConfigured) {
       final client = widget.httpClient ?? (_ownedHttpClient = http.Client());
-      _connection = ConnectionController(
-        client: ApiClient(config: config, httpClient: client),
-      );
+      final apiClient = ApiClient(config: config, httpClient: client);
+      _connection = ConnectionController(client: apiClient);
+      // Mismo cliente y configuración que la comprobación de conexión. Va
+      // sin token porque el inicio de sesión real todavía no existe; cuando
+      // exista, el cliente recibirá su `accessTokenProvider`.
+      _apiRanchService = ApiRanchService(apiClient);
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {
@@ -107,6 +125,7 @@ class _OviAppState extends State<OviApp> {
   void dispose() {
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
+    _pendingRanchCreations.dispose();
     if (widget.sessionController == null) {
       _session.dispose();
     }
@@ -123,20 +142,28 @@ class _OviAppState extends State<OviApp> {
         controller: _localStore,
         child: ConnectionScope(
           controller: _connection,
-          child: MaterialApp(
-            title: 'OviApp',
-            debugShowCheckedModeBanner: false,
-            // La aplicación solo existe en español de México: también las
-            // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
-            // para lectores de pantalla) deben salir en ese idioma.
-            locale: oviLocale,
-            supportedLocales: const [oviLocale],
-            localizationsDelegates: GlobalMaterialLocalizations.delegates,
-            theme: buildOviTheme(),
-            home: AppShell(
-              destinations: widget.welcomeActions == null
-                  ? null
-                  : buildAppDestinations(welcomeActions: widget.welcomeActions),
+          child: RanchServiceScope(
+            service: widget.ranchService ?? _apiRanchService,
+            child: PendingRanchCreationsScope(
+              creations: _pendingRanchCreations,
+              child: MaterialApp(
+                title: 'OviApp',
+                debugShowCheckedModeBanner: false,
+                // La aplicación solo existe en español de México: también las
+                // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
+                // para lectores de pantalla) deben salir en ese idioma.
+                locale: oviLocale,
+                supportedLocales: const [oviLocale],
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                theme: buildOviTheme(),
+                home: AppShell(
+                  destinations: widget.welcomeActions == null
+                      ? null
+                      : buildAppDestinations(
+                          welcomeActions: widget.welcomeActions,
+                        ),
+                ),
+              ),
             ),
           ),
         ),
