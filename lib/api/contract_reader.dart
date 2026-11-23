@@ -51,9 +51,10 @@ ApiResult readContractResponse({
   }
 
   final meta = decoded['meta'];
-  final metaRequestId = meta is Map<String, Object?>
-      ? _nonEmpty(meta['request_id'])
-      : null;
+  if (meta is! Map<String, Object?>) {
+    return outOfContract(ApiContractProblem.unrecognizedJson);
+  }
+  final metaRequestId = _nonEmpty(meta['request_id']);
   if (metaRequestId == null) {
     return outOfContract(ApiContractProblem.unrecognizedJson);
   }
@@ -86,7 +87,8 @@ ApiResult readContractResponse({
       data: decoded['data'],
       hasBody: true,
       requestId: metaRequestId,
-      meta: Map.unmodifiable(meta as Map<String, Object?>),
+      meta: Map.unmodifiable(meta),
+      receipt: _readReceipt(meta, statusCode),
     );
   }
 
@@ -114,10 +116,65 @@ ApiResult readContractResponse({
       message: message,
       details: details,
       requestId: metaRequestId,
+      receipt: _readReceipt(meta, statusCode),
     );
   }
 
   return outOfContract(ApiContractProblem.unrecognizedJson);
+}
+
+final _uuid = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  caseSensitive: false,
+);
+final _operationUuid = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  caseSensitive: false,
+);
+final _utcInstant = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$');
+
+ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
+  if (!meta.containsKey('receipt')) return const ApiReceiptAbsent();
+  const malformed = ApiReceiptMalformed();
+  final raw = meta['receipt'];
+  if (raw is! Map<String, Object?>) return malformed;
+  final operation = raw['operation_id'];
+  final instant = raw['received_at'];
+  final resource = raw['resource_id'];
+  final version = raw['resource_version'];
+  if (operation is! String ||
+      !_operationUuid.hasMatch(operation) ||
+      instant is! String ||
+      instant.length > 35 ||
+      !_utcInstant.hasMatch(instant) ||
+      (resource != null &&
+          (resource is! String || !_uuid.hasMatch(resource))) ||
+      (version != null && (version is! int || version <= 0))) {
+    return malformed;
+  }
+  final receivedAt = DateTime.tryParse(instant);
+  if (receivedAt == null ||
+      !receivedAt.toIso8601String().startsWith(instant.substring(0, 19))) {
+    return malformed;
+  }
+  final status = switch ((statusCode, raw['status'])) {
+    (200 || 201, 'CONFIRMED') => ApiReceiptStatus.confirmed,
+    (200 || 201, 'EVIDENCE_PENDING') => ApiReceiptStatus.evidencePending,
+    (202, 'UNDER_REVIEW') => ApiReceiptStatus.underReview,
+    (409, 'CONFLICT') => ApiReceiptStatus.conflict,
+    (400 || 403, 'REJECTED') => ApiReceiptStatus.rejected,
+    _ => null,
+  };
+  if (status == null) return malformed;
+
+  // ADR-005 can omit resource fields on the restricted channel.
+  return ApiReceipt(
+    operationId: operation,
+    status: status,
+    receivedAt: receivedAt,
+    resourceId: resource as String?,
+    resourceVersion: version as int?,
+  );
 }
 
 /// Devuelve `null` si `details` no es una lista de incidencias válidas.

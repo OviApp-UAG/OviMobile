@@ -31,7 +31,13 @@ No hay datos ni cuentas de demostración en la entrada normal `lib/main.dart`: l
 
 ## Ranchos
 
-«Cuenta y rancho» lista los vínculos activos de la cuenta, cada uno con su perfil, y permite elegir el rancho activo. Los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho se anuncia el cambio y no se arrastra ninguno del anterior (reglas de negocio 2.1).
+«Cuenta y rancho» lista los vínculos activos de la cuenta, cada uno con su perfil, y permite elegir el rancho activo. Los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho no se arrastra ninguno del anterior (reglas de negocio 2.1).
+
+Elegir otro rancho y agregar el rancho recién creado cambian la sesión. Por la regla de protección de sesión de MOB-006, todo cambio de sesión bloquea la aplicación y reinicia la navegación: aparece «Sesión bloqueada», la persona toca «Desbloquear» y vuelve al inicio. La confirmación («Ahora trabajas en …» o «Rancho creado. Ahora trabajas en …») no se pierde con ese reinicio: se registra antes del cambio en un aviso de un solo uso (`RanchChangeNotices`, `lib/ranches/ranch_change_notices.dart`), que vive fuera del navegador, y se muestra en el inicio al desbloquear, como región viva para lectores de pantalla y con el botón «Entendido».
+
+- El aviso es de la cuenta y del rancho que confirma: si antes de mostrarse cambia la cuenta o el rancho activo, se descarta y no aparece a nadie (tampoco si la primera cuenta vuelve).
+- Se entrega una sola vez: desaparece al tocar «Entendido» o al ir a otro destino, y no reaparece en otra reconstrucción ni tras un bloqueo posterior sin cambio de sesión.
+- Si tras el cambio la aplicación queda en «Acceso offline no disponible» (página de MOB-006), el aviso no se muestra ahí; queda pendiente hasta que la sesión vuelva a admitir contenido, siempre que la cuenta y el rancho sigan siendo los mismos.
 
 Con sesión y con un servicio de ranchos disponible aparece «Crear rancho» (`lib/ranches/create_ranch_page.dart`):
 
@@ -46,7 +52,7 @@ Con sesión y con un servicio de ranchos disponible aparece «Crear rancho» (`l
 - Los rechazos del servidor (`400 VALIDATION_ERROR`) se muestran junto a cada campo, también los del país y la zona horaria elegidos de la lista, y se conserva lo capturado.
 - Los límites de longitud se cuentan en caracteres Unicode, no en unidades UTF-16. La zona horaria acepta identificadores IANA con la forma `Area/Ubicacion` y `UTC`.
 - Una respuesta 201 cuyo Rancho no cumple el contrato (identificador que no es UUID, versión fuera de 1 a 2147483647, `created_at`/`updated_at` sin forma de instante con zona, país que no es de dos letras o UPP vacía) se trata como resultado desconocido, no como éxito.
-- Si el servidor advierte una coincidencia con otro rancho, se muestra un aviso que no contiene ningún dato del otro rancho; los ranchos nunca se fusionan.
+- Si el servidor advierte una coincidencia con otro rancho, la advertencia viaja en el mismo aviso de un solo uso que la confirmación del alta y se ve al desbloquear; no contiene ningún dato del otro rancho y los ranchos nunca se fusionan.
 
 ### Límites de esta entrega
 
@@ -59,6 +65,8 @@ Con sesión y con un servicio de ranchos disponible aparece «Crear rancho» (`l
   - Cargar el vínculo propio con cada rancho. `GET R/members/` permite a cada persona leer su propio vínculo «por `me`» (`CONTRATOS_API.md`, tabla de miembros), pero la app no lo usa; además, el contrato no detalla la forma exacta de ese filtro. Por eso todavía no se carga «mis ranchos con mi perfil en cada uno» desde el servidor.
   - Consultar el resultado de un alta en duda. Las escrituras en línea usan el mismo registro central de `operation_id` que la sincronización y `GET sync/operations/{operation_id}/` consulta el acuse del propio autor (`CONTRATOS_API.md`, ADR-005), así que es posible por contrato; aquí no se implementa y la app solo reintenta con el mismo identificador y el mismo contenido.
 - **El alta en duda vive solo en memoria.** Sobrevive a salir del formulario y a cerrar sesión, pero si el proceso de la aplicación muere, el pendiente en memoria se pierde. Guardarlo de forma durable necesita una tabla a nivel de cuenta en la base cifrada y coordinar la versión del esquema con MOB-006; no se agrega ninguna migración en esta entrega. Si eso ocurre, la persona debe revisar su lista de ranchos antes de capturar de nuevo, porque un envío nuevo lleva otro identificador.
+- **Un rancho recién creado no tiene autorización offline.** El vínculo se agrega como dueño con permisos vacíos y la autorización offline solo la entregará API-028 (`POST sync/authorization/` con el rancho nuevo), que no existe. Mientras tanto, con la puerta de MOB-006, crear un rancho deja la aplicación en «Acceso offline no disponible»: el rancho queda en la sesión y activo, pero no se muestra contenido ni la confirmación. Las pruebas que recorren el flujo completo usan una dependencia de prueba que simula al servidor autorizando al dueño (`ownerAuthorizedSessionNavigation`, en `test/support/ranch_fakes.dart`), y una prueba aparte comprueba el caso sin autorización.
+- **En producción no se llega a estas pantallas.** `lib/main.dart` no pasa dependencias de protección de sesión (`sessionNavigation` es `null` hasta que existan API-028 y los adaptadores nativos de reloj y desbloqueo), así que la puerta de MOB-006 bloquea toda sesión. Por la misma razón, una cuenta sin ningún vínculo autorizado no puede llegar a «Crear rancho» para dar de alta su primer rancho; la página lo permite por sí sola y así se prueba, pero en la aplicación completa depende de lo que defina API-028.
 - `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
 - No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
 
@@ -154,12 +162,15 @@ Para recuperación, el simulador aplica una espera de 60 segundos y cinco solici
 
 Usa la misma entrada de desarrollo (`flutter run -t lib/main_dev.dart`). En Inicio, «Demostrar cuenta y ranchos» abre una sesión de ejemplo con «Persona de ejemplo» y dos ranchos ficticios con perfiles distintos; «Cerrar la demostración de cuenta» la quita. En «Cuenta y rancho» puedes cambiar de rancho y abrir «Crear rancho».
 
+- Abrir la sesión de ejemplo, cambiar de rancho y crear uno bloquean la sesión, como en la aplicación real: toca «Desbloquear» y la app vuelve al inicio, donde aparece la confirmación (y la advertencia de coincidencia, si la hubo).
+- Para pasar la puerta de MOB-006, `lib/main_dev.dart` usa dependencias **de demostración**, marcadas así en el código y que solo existen ahí: un reloj desde que abrió la app, un desbloqueo que no verifica a nadie y una autorización offline simulada que cubre los ranchos de ejemplo de la sesión, incluidos los que crees (como se espera que lo haga API-028). No es la autorización real: en la aplicación normal, un rancho recién creado deja la app en «Acceso offline no disponible» (ver «Límites de esta entrega»).
+
 - Los ranchos que crees no se guardan ni se envían: `PreviewRanchService` los devuelve en memoria y desaparecen al cerrar la aplicación.
 - Para ver la advertencia de coincidencia, crea dos ranchos con el mismo nombre en la misma ejecución.
 - `PreviewRanchService` siempre responde y nunca pierde la respuesta, así que el alta en duda (contenido congelado y aviso en «Cuenta y rancho») no se puede provocar en la demostración; ese comportamiento se comprueba con las pruebas de widgets. Si recibe un `operation_id` repetido con otro contenido, responde conflicto de idempotencia como el servidor.
 - La sesión de ejemplo sí abre el almacenamiento local cifrado del teléfono para la cuenta ficticia `cuenta-demostracion`: se crea su base vacía y su clave, como con cualquier cuenta. Úsala solo en un teléfono o emulador de desarrollo.
 
-El 20 de noviembre de 2026 se recorrió en emulador con Android 17 a 360 dp de ancho: cambio de rancho con su anuncio, validación por campo, alta de un rancho que queda como activo y advertencia de coincidencia; con la letra del sistema al 200 % el formulario y la lista siguen siendo utilizables y sin desbordes. Ese recorrido es anterior al manejo del alta en duda (23 de noviembre), que no se ha recorrido en emulador: solo lo cubren las pruebas de widgets. La integración real depende de API-006 y API-011 (ver «Ranchos»).
+El 20 de noviembre de 2026 se recorrió en emulador con Android 17 a 360 dp de ancho: cambio de rancho con su anuncio, validación por campo, alta de un rancho que queda como activo y advertencia de coincidencia; con la letra del sistema al 200 % el formulario y la lista siguen siendo utilizables y sin desbordes. Ese recorrido es anterior al manejo del alta en duda y a la integración con la protección de sesión de MOB-006 (23 de noviembre: bloqueo tras cada cambio y confirmación al desbloquear), que no se han recorrido en emulador: solo los cubren las pruebas de widgets. La integración real depende de API-006 y API-011 (ver «Ranchos»).
 
 ## Preparar el equipo
 

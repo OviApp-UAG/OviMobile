@@ -10,9 +10,14 @@ import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
 import 'ranches/api_ranch_service.dart';
 import 'ranches/pending_ranch_creations.dart';
+import 'ranches/ranch_change_notices.dart';
 import 'ranches/ranch_service.dart';
 import 'ranches/ranch_service_scope.dart';
+import 'pages/session_locked_page.dart';
+import 'session/offline_access_policy.dart';
 import 'session/session_controller.dart';
+import 'session/session_navigation_coordinator.dart';
+import 'session/session_protection_gate.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
@@ -55,6 +60,7 @@ class OviApp extends StatefulWidget {
     this.welcomeActions,
     this.openLocalStore,
     this.ranchService,
+    this.sessionNavigation,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -81,6 +87,10 @@ class OviApp extends StatefulWidget {
   /// interfaz no ofrece «Crear rancho».
   final RanchService? ranchService;
 
+  /// Unset in production until API-028 and the native clock and unlock
+  /// adapters are available. Without them only unauthenticated navigation runs.
+  final SessionNavigationDependencies? sessionNavigation;
+
   @override
   State<OviApp> createState() => _OviAppState();
 }
@@ -93,15 +103,27 @@ class _OviAppState extends State<OviApp> {
   /// Altas de rancho sin resultado conocido, por cuenta. Viven lo que vive
   /// la aplicación abierta, fuera de cualquier formulario.
   final PendingRanchCreations _pendingRanchCreations = PendingRanchCreations();
+
+  /// Confirmaciones de cambio de rancho y de alta. Viven fuera del
+  /// [MaterialApp] porque todo cambio de sesión reinicia el navegador.
+  late final RanchChangeNotices _ranchChangeNotices;
   RanchService? _apiRanchService;
+  late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
+  int? _navigatorGeneration;
+  late ProtectedBackGuard _backGuard;
 
   @override
   void initState() {
     super.initState();
     _session = widget.sessionController ?? SessionController();
+    _ranchChangeNotices = RanchChangeNotices(_session);
+    _navigation = SessionNavigationCoordinator(
+      _session,
+      widget.sessionNavigation,
+    );
     _localStore = LocalStoreController(
-      session: _session,
+      access: _navigation,
       openStore: widget.openLocalStore ?? deviceLocalStoreFactory().open,
     );
 
@@ -126,6 +148,8 @@ class _OviAppState extends State<OviApp> {
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
     _pendingRanchCreations.dispose();
+    _ranchChangeNotices.dispose();
+    _navigation.dispose();
     if (widget.sessionController == null) {
       _session.dispose();
     }
@@ -146,22 +170,60 @@ class _OviAppState extends State<OviApp> {
             service: widget.ranchService ?? _apiRanchService,
             child: PendingRanchCreationsScope(
               creations: _pendingRanchCreations,
-              child: MaterialApp(
-                title: 'OviApp',
-                debugShowCheckedModeBanner: false,
-                // La aplicación solo existe en español de México: también las
-                // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
-                // para lectores de pantalla) deben salir en ese idioma.
-                locale: oviLocale,
-                supportedLocales: const [oviLocale],
-                localizationsDelegates: GlobalMaterialLocalizations.delegates,
-                theme: buildOviTheme(),
-                home: AppShell(
-                  destinations: widget.welcomeActions == null
-                      ? null
-                      : buildAppDestinations(
-                          welcomeActions: widget.welcomeActions,
-                        ),
+              child: RanchChangeNoticesScope(
+                notices: _ranchChangeNotices,
+                child: ListenableBuilder(
+                  listenable: _navigation,
+                  builder: (context, _) {
+                    final generation = _navigation.generation;
+                    if (_navigatorGeneration != generation) {
+                      _navigatorGeneration = generation;
+                      _backGuard = ProtectedBackGuard();
+                    }
+                    return MaterialApp(
+                      key: ValueKey(generation),
+                      navigatorObservers: [_backGuard],
+                      title: 'OviApp',
+                      debugShowCheckedModeBanner: false,
+                      // La aplicación solo existe en español de México: también las
+                      // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
+                      // para lectores de pantalla) deben salir en ese idioma.
+                      locale: oviLocale,
+                      supportedLocales: const [oviLocale],
+                      localizationsDelegates:
+                          GlobalMaterialLocalizations.delegates,
+                      theme: buildOviTheme(),
+                      builder: (context, navigator) {
+                        if (!_navigation.hasSession) return navigator!;
+                        final identity = _navigation.identity;
+                        final permission = _navigation.shellPermission;
+                        if (identity == null || permission == null) {
+                          return const OfflineAccessBlockedPage(
+                            status: OfflineAccessStatus.unverifiable,
+                          );
+                        }
+                        return SessionProtectionGate(
+                          controller: _navigation.protection,
+                          backGuard: _backGuard,
+                          policy: _navigation.policy,
+                          identity: identity,
+                          permission: permission,
+                          metadata: _navigation.metadata,
+                          contentBuilder: (_) => SessionNavigationScope(
+                            coordinator: _navigation,
+                            child: navigator!,
+                          ),
+                        );
+                      },
+                      home: AppShell(
+                        destinations: widget.welcomeActions == null
+                            ? null
+                            : buildAppDestinations(
+                                welcomeActions: widget.welcomeActions,
+                              ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ),

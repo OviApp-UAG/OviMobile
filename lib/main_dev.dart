@@ -11,11 +11,16 @@ import 'auth/recovery_page.dart';
 import 'ranches/preview_ranch_service.dart';
 import 'session/session_controller.dart';
 import 'session/session_models.dart';
+import 'session/session_navigation_coordinator.dart';
+import 'session/session_protection_ports.dart';
 
 void main({PreviewEvidenceSink? evidenceSink}) {
+  final session = SessionController();
   runApp(
     OviApp(
+      sessionController: session,
       ranchService: PreviewRanchService(),
+      sessionNavigation: _demoSessionNavigation(session),
       welcomeActions: _PreviewActions(
         evidenceSink: evidenceSink ?? (kDebugMode ? _printEvidence : null),
       ),
@@ -60,7 +65,9 @@ class _PreviewActions extends StatelessWidget {
         const SizedBox(height: 12),
         const Text(
           'Demostración de cuenta y ranchos: usa una cuenta y ranchos de '
-          'ejemplo. Los ranchos que crees no se guardan.',
+          'ejemplo. Los ranchos que crees no se guardan. La autorización '
+          'offline y el desbloqueo también son de demostración: cada cambio '
+          'de rancho bloquea la sesión y basta tocar «Desbloquear».',
         ),
         if (SessionScope.of(context).state is NoSession)
           TextButton(
@@ -105,13 +112,8 @@ class _PreviewActions extends StatelessWidget {
         ),
       ],
     );
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Sesión de demostración abierta. Revisa «Cuenta y rancho».',
-        ),
-      ),
-    );
+    // Abrir la sesión la bloquea y reinicia la navegación (MOB-006): la
+    // página de bloqueo sustituye cualquier aviso que se mostrara aquí.
   }
 
   void _openAuth(BuildContext context, {required bool register}) {
@@ -143,4 +145,74 @@ class _PreviewActions extends StatelessWidget {
       ),
     );
   }
+}
+
+// --- Solo demostración -----------------------------------------------------
+//
+// Protección de sesión de MOB-006 con piezas simuladas, para que la
+// demostración de cuenta y ranchos pueda pasar la puerta. En producción
+// (`lib/main.dart`) no existe nada de esto: mientras no haya API-028
+// (`POST sync/authorization/`) ni adaptadores nativos de reloj y desbloqueo,
+// la aplicación no admite ninguna sesión.
+
+/// Dependencias de demostración: autorización offline simulada que cubre
+/// los ranchos de ejemplo de la sesión en el momento de leerla, incluido un
+/// rancho recién creado (como se espera que lo haga API-028), y desbloqueo
+/// que no verifica a nadie.
+SessionNavigationDependencies _demoSessionNavigation(
+  SessionController session,
+) {
+  final clock = _DemoClock();
+  return SessionNavigationDependencies(
+    deviceId: 'dispositivo-demostracion',
+    clock: clock,
+    unlockProvider: const _DemoUnlock(),
+    membershipAllows: (membership, _) => membership.isActive,
+    readAuthorization: (identity) async {
+      final state = session.state;
+      final reading = clock.read();
+      if (state is! ActiveSession || state.account.id != identity.accountId) {
+        return null;
+      }
+      final reference = DateTime.now().toUtc();
+      return OfflineAuthorizationMetadata(
+        authorization: OfflineAuthorization(
+          id: 'autorizacion-demostracion',
+          identity: identity,
+          serverReferenceAt: reference,
+          expiresAt: reference.add(const Duration(days: 1)),
+          permissions: {
+            for (final membership in state.memberships)
+              (
+                ranchId: membership.ranch.id,
+                section: 'demostracion',
+                capability: OfflineCapability.consult,
+              ),
+          },
+        ),
+        referenceReading: reading,
+      );
+    },
+  );
+}
+
+/// Reloj de demostración: tiempo transcurrido desde que abrió la
+/// aplicación.
+final class _DemoClock implements MonotonicClock {
+  final _stopwatch = Stopwatch()..start();
+
+  @override
+  MonotonicReading read() =>
+      MonotonicReading(_stopwatch.elapsed, 'demostracion');
+}
+
+/// Desbloqueo de demostración: no verifica identidad.
+final class _DemoUnlock implements LocalUnlockProvider {
+  const _DemoUnlock();
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Future<LocalUnlockResult> unlock() async => LocalUnlockResult.unlocked;
 }

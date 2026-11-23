@@ -133,7 +133,10 @@ void main() {
         request.url.toString(),
         'https://api-prueba.example.test/api/v1/ranches/',
       );
-      expect(request.headers['Content-Type'], 'application/json');
+      expect(
+        request.headers['Content-Type'],
+        'application/json; charset=utf-8',
+      );
       expect(request.headers['Authorization'], 'Bearer token-de-prueba');
     });
 

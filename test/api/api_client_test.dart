@@ -444,14 +444,17 @@ void main() {
           (_) => jsonResponse(successBody({'id': 'x'}), 201),
           token: () => 'token-de-prueba',
         );
-        await client.post('ranches/', body);
+        await client.post('ranches/', body: body);
         final request = requests.single;
         expect(request.method, 'POST');
         expect(
           request.url.toString(),
           'https://api-prueba.example.test/api/v1/ranches/',
         );
-        expect(request.headers['Content-Type'], 'application/json');
+        expect(
+          request.headers['Content-Type'],
+          'application/json; charset=utf-8',
+        );
         expect(request.headers['Accept'], 'application/json');
         expect(request.headers['Authorization'], 'Bearer token-de-prueba');
         expect(request.bodyBytes, utf8.encode(jsonEncode(body)));
@@ -464,7 +467,7 @@ void main() {
         (_) => jsonResponse(successBody(null), 201),
         token: () => null,
       );
-      await client.post('ranches/', body);
+      await client.post('ranches/', body: body);
       expect(requests.single.headers.containsKey('Authorization'), isFalse);
     });
 
@@ -472,7 +475,7 @@ void main() {
       final client = clientFor(
         (_) => jsonResponse(successBody({'id': 'rancho-1'}), 201),
       );
-      final result = await client.post('ranches/', body) as ApiSuccess;
+      final result = await client.post('ranches/', body: body) as ApiSuccess;
       expect(result.statusCode, 201);
       expect(result.data, {'id': 'rancho-1'});
       expect(result.requestId, 'req-prueba-001');
@@ -507,7 +510,8 @@ void main() {
           400,
         ),
       );
-      final error = await client.post('ranches/', body) as ApiNormalizedError;
+      final error =
+          await client.post('ranches/', body: body) as ApiNormalizedError;
       expect(error.code, 'VALIDATION_ERROR');
       expect(error.details.single.field, 'nombre');
       expect(requests, hasLength(1));
@@ -515,14 +519,16 @@ void main() {
 
     test('fuera de contrato', () async {
       final client = clientFor((_) => http.Response('<html>502</html>', 502));
-      final result = await client.post('ranches/', body) as ApiOutOfContract;
+      final result =
+          await client.post('ranches/', body: body) as ApiOutOfContract;
       expect(result.problem, ApiContractProblem.notJson);
       expect(requests, hasLength(1));
     });
 
     test('excepción de red', () async {
       final client = clientFor((_) => throw http.ClientException('sin red'));
-      final result = await client.post('ranches/', body) as ApiTransportError;
+      final result =
+          await client.post('ranches/', body: body) as ApiTransportError;
       expect(result.problem, ApiTransportProblem.noConnection);
       expect(requests, hasLength(1));
     });
@@ -532,7 +538,8 @@ void main() {
         (_) => Completer<http.Response>().future,
         timeout: const Duration(milliseconds: 20),
       );
-      final result = await client.post('ranches/', body) as ApiTransportError;
+      final result =
+          await client.post('ranches/', body: body) as ApiTransportError;
       expect(result.problem, ApiTransportProblem.timeout);
       expect(requests, hasLength(1));
     });
@@ -540,7 +547,7 @@ void main() {
     test('ruta absoluta se rechaza sin enviar nada', () async {
       final client = clientFor((_) => jsonResponse(successBody(null), 201));
       await expectLater(
-        client.post('/otra/', body),
+        client.post('/otra/', body: body),
         throwsA(isA<ArgumentError>()),
       );
       expect(requests, isEmpty);

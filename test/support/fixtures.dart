@@ -13,6 +13,8 @@ import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
+import 'package:ovimobile/session/session_navigation_coordinator.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
 
@@ -109,6 +111,7 @@ Future<void> pumpOviApp(
   SessionController? session,
   LocalStoreOpenFn? openLocalStore,
   RanchService? ranchService,
+  SessionNavigationDependencies? sessionNavigation,
 }) async {
   await tester.pumpWidget(
     OviApp(
@@ -117,7 +120,74 @@ Future<void> pumpOviApp(
       sessionController: session,
       openLocalStore: openLocalStore ?? neverOpensLocalStore,
       ranchService: ranchService,
+      sessionNavigation:
+          sessionNavigation ??
+          (session == null ? null : testSessionNavigation(session)),
     ),
   );
   await tester.pumpAndSettle();
+  if (session?.state is ActiveSession) await unlockTestSession(tester);
+}
+
+Future<void> unlockTestSession(WidgetTester tester) async {
+  await tester.tap(find.text('Desbloquear'));
+  await tester.pumpAndSettle();
+}
+
+/// Dependencias de protección de sesión para pruebas. La autorización offline
+/// cubre los ranchos de la sesión en el momento de leerla; [membershipAllows]
+/// decide qué vínculos admite (por omisión, los que tienen permisos) y
+/// [clock] permite avanzar el tiempo (por omisión, siempre en cero, con el
+/// arranque `fixture`).
+SessionNavigationDependencies testSessionNavigation(
+  SessionController session, {
+  bool Function(RanchMembership, OfflinePermission)? membershipAllows,
+  MonotonicClock clock = const _FixtureClock(),
+}) => SessionNavigationDependencies(
+  deviceId: 'test-device',
+  clock: clock,
+  unlockProvider: const _FixtureUnlock(),
+  membershipAllows:
+      membershipAllows ?? (membership, _) => membership.permissions.isNotEmpty,
+  readAuthorization: (identity) async {
+    final state = session.state;
+    if (state is! ActiveSession || state.account.id != identity.accountId) {
+      return null;
+    }
+    final reference = DateTime.utc(2026, 11, 19);
+    return OfflineAuthorizationMetadata(
+      authorization: OfflineAuthorization(
+        id: 'fixture-grant',
+        identity: identity,
+        serverReferenceAt: reference,
+        expiresAt: reference.add(const Duration(days: 7)),
+        permissions: {
+          for (final membership in state.memberships)
+            (
+              ranchId: membership.ranch.id,
+              section: 'test',
+              capability: OfflineCapability.consult,
+            ),
+        },
+      ),
+      referenceReading: const _FixtureClock().read(),
+    );
+  },
+);
+
+class _FixtureClock implements MonotonicClock {
+  const _FixtureClock();
+
+  @override
+  MonotonicReading read() => const MonotonicReading(Duration.zero, 'fixture');
+}
+
+class _FixtureUnlock implements LocalUnlockProvider {
+  const _FixtureUnlock();
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Future<LocalUnlockResult> unlock() async => LocalUnlockResult.unlocked;
 }

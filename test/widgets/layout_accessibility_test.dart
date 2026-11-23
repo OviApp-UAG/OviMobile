@@ -108,6 +108,7 @@ void main() {
         await expectReachable(tester, lastRanch);
         await tester.tap(lastRanch);
         await tester.pumpAndSettle();
+        await unlockTestSession(tester);
         expect(tester.takeException(), isNull);
         expect(find.text('Rancho activo: Rancho Ficticio Dos'), findsOneWidget);
         expect((session.state as ActiveSession).activeRanch, ranchTwo);

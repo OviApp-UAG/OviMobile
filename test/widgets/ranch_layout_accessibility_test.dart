@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/pages/account_ranch_page.dart';
 import 'package:ovimobile/ranches/create_ranch_page.dart';
+import 'package:ovimobile/ranches/ranch_change_notices.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
 
 import '../support/fixtures.dart';
@@ -64,6 +65,7 @@ void main() {
         tester,
       ) async {
         setPhoneSurface(tester, scale);
+        final handle = tester.ensureSemantics();
         final session = longNamesSession();
         addTearDown(session.dispose);
         final service = FakeRanchService()
@@ -75,6 +77,7 @@ void main() {
           client: offlineClient(),
           session: session,
           ranchService: service,
+          sessionNavigation: ownerAuthorizedSessionNavigation(session),
         );
         await openForm(tester);
         await fillRequired(tester);
@@ -82,13 +85,39 @@ void main() {
         await tester.tap(createRanchSubmit());
         await tester.pumpAndSettle();
 
-        expect(find.byType(AccountRanchPage), findsOneWidget);
+        // El alta bloquea la sesión; la página de bloqueo tampoco se
+        // desborda.
+        expect(find.text('Sesión bloqueada'), findsOneWidget);
         expect(tester.takeException(), isNull);
-        await scrollTo(tester, find.text('Entendido'));
-        expect(find.text('Entendido').hitTestable(), findsOneWidget);
-        await expectReachable(tester, accountCreateButton());
+        await unlockTestSession(tester);
+
+        // Confirmación y advertencia de coincidencia en el inicio.
+        expect(tester.takeException(), isNull);
+        expect(
+          find.text('Rancho creado. Ahora trabajas en $newRanchName.'),
+          findsOneWidget,
+        );
+        await scrollTo(tester, find.text(coincidenceTitle));
+        expect(find.text(coincidenceTitle), findsOneWidget);
+        await scrollTo(tester, find.text(ranchChangeNoticeDismissLabel));
+        expect(
+          find.text(ranchChangeNoticeDismissLabel).hitTestable(),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
         expect(find.text('Inicio').hitTestable(), findsOneWidget);
+        expect(find.text('Cuenta y rancho').hitTestable(), findsOneWidget);
+        await expectAccessibilityGuidelines(tester);
+
+        await tester.tap(find.text(ranchChangeNoticeDismissLabel));
+        await tester.pumpAndSettle();
+        expect(find.text(coincidenceTitle), findsNothing);
+        await tester.tap(find.text('Cuenta y rancho'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AccountRanchPage), findsOneWidget);
+        await expectReachable(tester, accountCreateButton());
+        expect(tester.takeException(), isNull);
+        handle.dispose();
       });
 
       testWidgets('alta en duda: formulario congelado y aviso de «Cuenta y '

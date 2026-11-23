@@ -1,17 +1,27 @@
 // «Cuenta y rancho»: crear ranchos y cambiar de contexto autorizado
 // (RF-02, RF-04, A-02, A-03; REGLAS_DE_NEGOCIO 2.1 y 2.4).
+//
+// Todo cambio de sesión (elegir rancho, agregar el vínculo del rancho
+// creado, cambiar de cuenta) bloquea la aplicación y reinicia la navegación
+// (MOB-006): la confirmación de MOB-007 se muestra en el inicio después de
+// desbloquear.
 
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/api/user_messages.dart';
+import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/pages/account_ranch_page.dart';
 import 'package:ovimobile/ranches/create_ranch_page.dart';
+import 'package:ovimobile/ranches/pending_ranch_creations.dart';
+import 'package:ovimobile/ranches/ranch_change_notices.dart';
 import 'package:ovimobile/ranches/ranch_models.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
+import 'package:ovimobile/ranches/ranch_service_scope.dart';
 import 'package:ovimobile/session/session_controller.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 
 import '../support/fixtures.dart';
 import '../support/ranch_fakes.dart';
@@ -37,6 +47,9 @@ Future<void> createRanchFromAccount(WidgetTester tester) async {
   await tapSubmit(tester);
   expect(find.byType(CreateRanchPage), findsNothing);
 }
+
+/// Título de la confirmación de un alta.
+String createdTitle(String name) => 'Rancho creado. Ahora trabajas en $name.';
 
 const unknownOutcome = RanchCreationFailed(
   message: UserMessage(
@@ -90,6 +103,14 @@ final class _RegistryRanchService implements RanchService {
   }
 }
 
+/// Reloj de prueba que se puede adelantar.
+final class _ManualClock implements MonotonicClock {
+  Duration elapsed = Duration.zero;
+
+  @override
+  MonotonicReading read() => MonotonicReading(elapsed, 'fixture');
+}
+
 void main() {
   testWidgets('sin sesión no se ofrece crear rancho', (tester) async {
     await pumpOviApp(tester, ranchService: FakeRanchService());
@@ -139,45 +160,151 @@ void main() {
       'PERMISO_PRUEBA_A',
     });
     final service = FakeRanchService();
-    await pumpOviApp(tester, session: session, ranchService: service);
+    await pumpOviApp(
+      tester,
+      session: session,
+      ranchService: service,
+      sessionNavigation: ownerAuthorizedSessionNavigation(session),
+    );
     await openAccountTab(tester);
 
     await createRanchFromAccount(tester);
 
+    // Agregar el vínculo cambia la sesión: se bloquea (MOB-006) y la
+    // confirmación espera al desbloqueo.
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+    expect(find.textContaining('Rancho creado'), findsNothing);
+    await unlockTestSession(tester);
+
     expect(service.calls, hasLength(1));
     expect(find.text('Rancho activo: $newRanchName'), findsOneWidget);
-    expect(
-      find.text('Rancho creado. Ahora trabajas en $newRanchName.'),
-      findsOneWidget,
-    );
+    expect(find.text(createdTitle(newRanchName)), findsOneWidget);
     final state = session.state as ActiveSession;
     expect(state.activeRanch?.name, newRanchName);
     expect(state.activeMembership?.profile, 'OWNER');
     expect(state.effectivePermissions, isEmpty);
     expect(state.memberships, hasLength(3));
+    expect(find.text(coincidenceTitle), findsNothing);
+
+    // Al salir del inicio el aviso se descarta y no reaparece.
+    await openAccountTab(tester);
+    expect(find.text(createdTitle(newRanchName)), findsNothing);
     await scrollTo(tester, find.text('Perfil: Dueño · Rancho activo'));
     expect(find.text('Perfil: Dueño · Rancho activo'), findsOneWidget);
-    expect(find.text(coincidenceTitle), findsNothing);
     expect(find.textContaining('rancho-ficticio-nuevo'), findsNothing);
+    await tester.tap(find.text('Inicio'));
+    await tester.pumpAndSettle();
+    expect(find.text(createdTitle(newRanchName)), findsNothing);
   });
 
-  testWidgets('cuenta sin ranchos puede crear el primero', (tester) async {
-    final session = SessionController()
-      ..establish(account: fakeAccount, memberships: const []);
+  testWidgets('sin autorización offline para el rancho nuevo la aplicación '
+      'queda en «Acceso offline no disponible» sin afirmar nada falso', (
+    tester,
+  ) async {
+    final session = twoRanchSession()..selectRanch(ranchOne.id);
     addTearDown(session.dispose);
+    // Dependencia por defecto: el servidor solo autoriza vínculos con
+    // permisos. Así queda el rancho nuevo mientras no exista API-028.
     await pumpOviApp(
       tester,
       session: session,
       ranchService: FakeRanchService(),
     );
     await openAccountTab(tester);
+
+    await createRanchFromAccount(tester);
+
+    // El rancho quedó en los vínculos de la sesión y activo, sin permisos.
+    final state = session.state as ActiveSession;
+    expect(state.memberships.map((m) => m.ranch.id), [
+      ranchOne.id,
+      ranchTwo.id,
+      'rancho-ficticio-nuevo',
+    ]);
+    expect(state.activeRanch?.name, newRanchName);
+    expect(state.activeMembership?.profile, 'OWNER');
+    expect(state.activeMembership?.permissions, isEmpty);
+    expect(state.effectivePermissions, isEmpty);
+
+    // Toda la aplicación queda en la página de MOB-006: sin desbloqueo, sin
+    // contenido del rancho anterior y sin la confirmación del alta.
+    expect(find.text('Acceso offline no disponible'), findsOneWidget);
+    expect(find.text('Desbloquear'), findsNothing);
+    expect(find.text('Cuenta y rancho'), findsNothing);
+    expect(find.textContaining('Rancho activo'), findsNothing);
+    expect(find.textContaining('Rancho creado'), findsNothing);
+    expect(find.textContaining('Ahora trabajas en'), findsNothing);
+    expect(find.text(coincidenceTitle), findsNothing);
+  });
+
+  testWidgets('cuenta sin ranchos puede crear el primero', (tester) async {
+    // En la aplicación completa, MOB-006 no admite una cuenta sin ningún
+    // vínculo autorizado: la puerta muestra «Acceso offline no disponible»
+    // y no se llega a «Crear rancho» mientras no exista API-028.
+    final blocked = SessionController()
+      ..establish(account: fakeAccount, memberships: const []);
+    addTearDown(blocked.dispose);
+    await tester.pumpWidget(
+      OviApp(
+        apiConfig: testConfig,
+        httpClient: healthyClient(),
+        sessionController: blocked,
+        openLocalStore: neverOpensLocalStore,
+        ranchService: FakeRanchService(),
+        sessionNavigation: ownerAuthorizedSessionNavigation(blocked),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Acceso offline no disponible'), findsOneWidget);
+    expect(find.text('Crear rancho'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+
+    // La página «Cuenta y rancho» por sí sola permite crear el primero.
+    final session = SessionController()
+      ..establish(account: fakeAccount, memberships: const []);
+    addTearDown(session.dispose);
+    final notices = RanchChangeNotices(session);
+    addTearDown(notices.dispose);
+    final creations = PendingRanchCreations();
+    addTearDown(creations.dispose);
+    await tester.pumpWidget(
+      SessionScope(
+        controller: session,
+        child: RanchServiceScope(
+          service: FakeRanchService(),
+          child: PendingRanchCreationsScope(
+            creations: creations,
+            child: RanchChangeNoticesScope(
+              notices: notices,
+              child: MaterialApp(
+                locale: oviLocale,
+                supportedLocales: const [oviLocale],
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                home: const Scaffold(body: AccountRanchPage()),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
     expect(
       find.textContaining('Puedes crear tu propio rancho'),
       findsOneWidget,
     );
 
     await createRanchFromAccount(tester);
-    expect(find.text('Rancho activo: $newRanchName'), findsOneWidget);
+    final state = session.state as ActiveSession;
+    expect(state.activeRanch?.name, newRanchName);
+    expect(state.activeMembership?.profile, 'OWNER');
+    expect(state.effectivePermissions, isEmpty);
+    // La confirmación quedó registrada para esta cuenta y este rancho, y se
+    // entrega una sola vez.
+    final notice = notices.take();
+    expect(notice?.accountId, fakeAccount.id);
+    expect(notice?.ranchId, 'rancho-ficticio-nuevo');
+    expect(notice?.title, createdTitle(newRanchName));
+    expect(notices.take(), isNull);
   });
 
   testWidgets('la advertencia de coincidencia no revela el otro rancho', (
@@ -203,7 +330,12 @@ void main() {
         ),
       ],
     );
-    await pumpOviApp(tester, session: session, ranchService: service);
+    await pumpOviApp(
+      tester,
+      session: session,
+      ranchService: service,
+      sessionNavigation: ownerAuthorizedSessionNavigation(session),
+    );
     await openAccountTab(tester);
     await scrollTo(tester, createRanchButton());
     await tester.tap(createRanchButton());
@@ -212,8 +344,15 @@ void main() {
     await enterRanchField(tester, 'UPP (opcional)', _sharedUpp);
     await tapSubmit(tester);
 
+    // La advertencia viaja en el mismo aviso que la confirmación y aparece
+    // al desbloquear.
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+    expect(find.text(coincidenceTitle), findsNothing);
+    await unlockTestSession(tester);
+
     // El servicio sí comparó con el rancho ajeno.
     expect(service.coincidences, 1);
+    expect(find.text(createdTitle(newRanchName)), findsOneWidget);
     expect(find.text(coincidenceTitle), findsOneWidget);
     expect(find.text(coincidenceMessage), findsOneWidget);
     expect(find.byIcon(Icons.warning_amber_outlined), findsOneWidget);
@@ -242,9 +381,11 @@ void main() {
     // El rancho nuevo se creó y quedó activo aunque haya coincidencia.
     expect(find.text('Rancho activo: $newRanchName'), findsOneWidget);
 
-    await tester.tap(find.text('Entendido'));
+    await scrollTo(tester, find.text(ranchChangeNoticeDismissLabel));
+    await tester.tap(find.text(ranchChangeNoticeDismissLabel));
     await tester.pumpAndSettle();
     expect(find.text(coincidenceTitle), findsNothing);
+    expect(find.text(createdTitle(newRanchName)), findsNothing);
   });
 
   testWidgets('un alta sin resultado conocido deja un aviso en «Cuenta y '
@@ -252,12 +393,19 @@ void main() {
     final session = twoRanchSession()..selectRanch(ranchOne.id);
     addTearDown(session.dispose);
     final service = FakeRanchService()..results.add(unknownOutcome);
-    await pumpOviApp(tester, session: session, ranchService: service);
+    await pumpOviApp(
+      tester,
+      session: session,
+      ranchService: service,
+      sessionNavigation: ownerAuthorizedSessionNavigation(session),
+    );
     await openAccountTab(tester);
     expect(find.text(pendingCreationTitle), findsNothing);
 
     await startCreationAndLeave(tester);
 
+    // Sin resultado conocido la sesión no cambia: no hay bloqueo.
+    expect(find.text('Sesión bloqueada'), findsNothing);
     expect(find.text(pendingCreationTitle), findsOneWidget);
     expect(
       find.textContaining('No sabemos si el rancho «$newRanchName» se creó.'),
@@ -280,11 +428,11 @@ void main() {
     expect(service.calls[1].operationId, service.calls[0].operationId);
     expect(service.calls[1].draft.sameContentAs(service.calls[0].draft), true);
     expect(find.byType(CreateRanchPage), findsNothing);
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+    await unlockTestSession(tester);
+    expect(find.text(createdTitle(newRanchName)), findsOneWidget);
+    await openAccountTab(tester);
     expect(find.text(pendingCreationTitle), findsNothing);
-    expect(
-      find.text('Rancho creado. Ahora trabajas en $newRanchName.'),
-      findsOneWidget,
-    );
   });
 
   testWidgets('el alta en duda de una cuenta no aparece con otra y reaparece '
@@ -302,6 +450,10 @@ void main() {
       memberships: [membership(ranchTwo)],
     );
     await tester.pumpAndSettle();
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+    expect(find.textContaining(newRanchName), findsNothing);
+    await unlockTestSession(tester);
+    await openAccountTab(tester);
     expect(find.text(pendingCreationTitle), findsNothing);
     expect(find.textContaining(newRanchName), findsNothing);
 
@@ -325,6 +477,8 @@ void main() {
       memberships: [membership(ranchOne), membership(ranchTwo)],
     );
     await tester.pumpAndSettle();
+    await unlockTestSession(tester);
+    await openAccountTab(tester);
     expect(find.text(pendingCreationTitle), findsOneWidget);
     expect(service.calls, hasLength(1));
   });
@@ -340,7 +494,12 @@ void main() {
       final service = FakeRanchService()
         ..pending = Completer<RanchCreationResult>();
       final waiting = service.pending!;
-      await pumpOviApp(tester, session: session, ranchService: service);
+      await pumpOviApp(
+        tester,
+        session: session,
+        ranchService: service,
+        sessionNavigation: ownerAuthorizedSessionNavigation(session),
+      );
       await openAccountTab(tester);
       await scrollTo(tester, createRanchButton());
       await tester.tap(createRanchButton());
@@ -365,6 +524,14 @@ void main() {
       expect(other.account.id, longAccount.id);
       expect(other.memberships.map((m) => m.ranch.id), [ranchTwo.id]);
       expect(other.activeRanch, ranchTwo);
+      expect(find.text('Sesión bloqueada'), findsOneWidget);
+      expect(find.textContaining(newRanchName), findsNothing);
+      await unlockTestSession(tester);
+      // Ni en el inicio ni en «Cuenta y rancho» aparece nada del alta.
+      expect(find.textContaining('Rancho creado'), findsNothing);
+      expect(find.text(coincidenceTitle), findsNothing);
+      expect(find.textContaining(newRanchName), findsNothing);
+      await openAccountTab(tester);
       expect(find.textContaining('Rancho creado'), findsNothing);
       expect(find.text(pendingCreationTitle), findsNothing);
       expect(find.text(coincidenceTitle), findsNothing);
@@ -376,6 +543,9 @@ void main() {
         memberships: [membership(ranchOne), membership(ranchTwo)],
       );
       await tester.pumpAndSettle();
+      await unlockTestSession(tester);
+      expect(find.textContaining('Rancho creado'), findsNothing);
+      await openAccountTab(tester);
       expect(
         find.text(pendingCreationTitle),
         pendingAfter ? findsOneWidget : findsNothing,
@@ -391,37 +561,115 @@ void main() {
       tester,
       session: session,
       ranchService: FakeRanchService(),
+      sessionNavigation: ownerAuthorizedSessionNavigation(session),
     );
     await openAccountTab(tester);
     await createRanchFromAccount(tester);
+    await unlockTestSession(tester);
+    expect(find.text(createdTitle(newRanchName)), findsOneWidget);
     expect(find.text(coincidenceTitle), findsNothing);
   });
 
   testWidgets('cambiar de rancho anuncia el cambio', (tester) async {
+    final handle = tester.ensureSemantics();
+    final clock = _ManualClock();
+    final session = twoRanchSession()..selectRanch(ranchOne.id);
+    addTearDown(session.dispose);
+    await pumpOviApp(
+      tester,
+      session: session,
+      sessionNavigation: testSessionNavigation(session, clock: clock),
+    );
+    await openAccountTab(tester);
+
+    await tester.tap(find.text('Rancho Ficticio Dos'));
+    await tester.pumpAndSettle();
+    // El cambio bloquea la sesión (MOB-006); el aviso espera al desbloqueo.
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+    expect(find.textContaining('Ahora trabajas en'), findsNothing);
+    await unlockTestSession(tester);
+
+    const announced = 'Ahora trabajas en Rancho Ficticio Dos.';
+    expect(find.text(announced), findsOneWidget);
+    // El aviso es una región viva: se anuncia al aparecer.
+    final liveRegion = find.ancestor(
+      of: find.text(announced),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is Semantics && widget.properties.liveRegion == true,
+      ),
+    );
+    expect(liveRegion, findsWidgets);
+    expect(
+      tester.getSemantics(liveRegion.first).flagsCollection.isLiveRegion,
+      isTrue,
+    );
+    expect(find.text('Rancho activo: Rancho Ficticio Dos'), findsOneWidget);
+    expect((session.state as ActiveSession).effectivePermissions, {
+      'PERMISO_PRUEBA_B',
+    });
+
+    // Se descarta y no reaparece en otra reconstrucción.
+    await tester.tap(find.text(ranchChangeNoticeDismissLabel));
+    await tester.pumpAndSettle();
+    expect(find.text(announced), findsNothing);
+    await openAccountTab(tester);
+    await tester.tap(find.text('Inicio'));
+    await tester.pumpAndSettle();
+    expect(find.text(announced), findsNothing);
+
+    // Tampoco tras un bloqueo posterior sin cambio de sesión.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    clock.elapsed = const Duration(minutes: 5);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+    await unlockTestSession(tester);
+    expect(find.text('Rancho activo: Rancho Ficticio Dos'), findsOneWidget);
+    expect(find.textContaining('Ahora trabajas en'), findsNothing);
+
+    // Tocar el rancho que ya está activo no cambia ni anuncia nada.
+    await openAccountTab(tester);
+    await tester.tap(find.text('Rancho Ficticio Dos'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sesión bloqueada'), findsNothing);
+    expect(find.textContaining('Ahora trabajas en'), findsNothing);
+    handle.dispose();
+  });
+
+  testWidgets('el aviso de cambio de rancho no se muestra a otra cuenta', (
+    tester,
+  ) async {
     final session = twoRanchSession()..selectRanch(ranchOne.id);
     addTearDown(session.dispose);
     await pumpOviApp(tester, session: session);
     await openAccountTab(tester);
 
     await tester.tap(find.text('Rancho Ficticio Dos'));
-    await tester.pump();
-    expect(find.text('Ahora trabajas en Rancho Ficticio Dos.'), findsOneWidget);
-    expect(
-      tester.getSemantics(find.text('Ahora trabajas en Rancho Ficticio Dos.')),
-      isNotNull,
+    await tester.pumpAndSettle();
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+
+    // Antes de desbloquear, la sesión pasa a otra cuenta con el mismo
+    // rancho activo.
+    session.establish(
+      account: longAccount,
+      memberships: [membership(ranchTwo)],
+      activeRanchId: ranchTwo.id,
     );
     await tester.pumpAndSettle();
+    await unlockTestSession(tester);
     expect(find.text('Rancho activo: Rancho Ficticio Dos'), findsOneWidget);
-    expect((session.state as ActiveSession).effectivePermissions, {
-      'PERMISO_PRUEBA_B',
-    });
+    expect(find.textContaining('Ahora trabajas en'), findsNothing);
 
-    // Tocar el rancho que ya está activo no anuncia nada nuevo.
-    ScaffoldMessenger.of(tester.element(find.byType(AccountRanchPage)))
-        .removeCurrentSnackBar();
+    // Al volver la primera cuenta el aviso tampoco reaparece: se descartó.
+    session.establish(
+      account: fakeAccount,
+      memberships: [membership(ranchOne), membership(ranchTwo)],
+      activeRanchId: ranchTwo.id,
+    );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Rancho Ficticio Dos'));
-    await tester.pumpAndSettle();
+    await unlockTestSession(tester);
     expect(find.textContaining('Ahora trabajas en'), findsNothing);
   });
 }

@@ -2,22 +2,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../ranches/create_ranch_page.dart';
 import '../ranches/pending_ranch_creations.dart';
+import '../ranches/ranch_change_notices.dart';
 import '../ranches/ranch_service.dart';
 import '../ranches/ranch_service_scope.dart';
 import '../session/session_controller.dart';
 import '../session/session_models.dart';
 import '../ui/status_views.dart';
 
-/// Título de la advertencia de posible coincidencia con otro rancho.
-const String coincidenceTitle = 'Hay otro rancho con datos parecidos';
-
-/// Texto de la advertencia de coincidencia. No incluye ningún dato del otro
-/// rancho (REGLAS_DE_NEGOCIO 2.4).
-const String coincidenceMessage =
-    'Ya existe otro rancho con la misma UPP o con nombre y ubicación '
-    'parecidos. Tu rancho se creó de todos modos y los dos se mantienen '
-    'separados: no se unen. Revisa que no lo hayas registrado antes. Si '
-    'crees que es un error, avisa a soporte de OviApp.';
+export '../ranches/ranch_change_notices.dart'
+    show coincidenceMessage, coincidenceTitle;
 
 /// Título del aviso de un alta de rancho sin resultado conocido.
 const String pendingCreationTitle =
@@ -82,29 +75,28 @@ class _SessionView extends StatefulWidget {
 }
 
 class _SessionViewState extends State<_SessionView> {
-  /// Nombre del rancho recién creado, para confirmar el alta.
-  String? _createdRanchName;
-
-  /// Si el alta recién hecha vino con advertencia de coincidencia.
-  bool _showCoincidence = false;
+  /// Avisos que sobreviven al bloqueo que sigue a todo cambio de sesión.
+  RanchChangeNotices? get _notices => RanchChangeNoticesScope.maybeOf(context);
 
   void _select(RanchMembership membership) {
-    final wasActive = identical(membership, widget.session.activeMembership);
-    if (!widget.controller.selectRanch(membership.ranch.id) || wasActive) {
+    if (identical(membership, widget.session.activeMembership)) {
       return;
     }
-    setState(() {
-      // El aviso del alta habla del rancho anterior: deja de aplicar.
-      _createdRanchName = null;
-      _showCoincidence = false;
-    });
-    // La barra de contexto ya anuncia el cambio; el aviso lo confirma a la
-    // vista y a lectores de pantalla en esta misma página.
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text('Ahora trabajas en ${membership.ranch.name}.')),
-      );
+    // Cambiar de rancho bloquea la sesión y regresa al inicio (MOB-006): la
+    // confirmación se registra antes del cambio, fuera de esta página, y se
+    // muestra al desbloquear.
+    final notice = RanchChangeNotice(
+      accountId: widget.session.account.id,
+      ranchId: membership.ranch.id,
+      title: 'Ahora trabajas en ${membership.ranch.name}.',
+      message:
+          'Lo que puedes hacer depende de este rancho. Puedes cambiarlo '
+          'cuando quieras en «Cuenta y rancho».',
+    );
+    final notices = _notices?..post(notice);
+    if (!widget.controller.selectRanch(membership.ranch.id)) {
+      notices?.withdraw(notice);
+    }
   }
 
   Future<void> _createRanch(
@@ -115,6 +107,7 @@ class _SessionViewState extends State<_SessionView> {
     // Se captura antes de esperar: el rancho pertenece a esta cuenta aunque
     // la sesión cambie mientras se crea.
     final accountId = widget.session.account.id;
+    final notices = _notices;
     final result = await Navigator.of(context).push<RanchCreated>(
       MaterialPageRoute<RanchCreated>(
         builder: (_) => CreateRanchPage(
@@ -132,6 +125,20 @@ class _SessionViewState extends State<_SessionView> {
       return;
     }
 
+    // Agregar el vínculo cambia la sesión: se bloquea y regresa al inicio
+    // (MOB-006). La confirmación, con la advertencia de coincidencia si la
+    // hubo, se registra antes y se muestra al desbloquear.
+    final notice = RanchChangeNotice(
+      accountId: accountId,
+      ranchId: result.ranch.id,
+      title: 'Rancho creado. Ahora trabajas en ${result.ranch.name}.',
+      message:
+          'Quedaste como dueño responsable. Puedes cambiar de rancho '
+          'cuando quieras en «Cuenta y rancho».',
+      possibleCoincidence: result.possibleCoincidence,
+    );
+    notices?.post(notice);
+
     // Permisos vacíos a propósito: el contrato de `POST ranches/` no
     // devuelve concesiones, y nunca se copian las del rancho anterior
     // (REGLAS_DE_NEGOCIO 2.1). Las concesiones reales llegarán del servidor
@@ -146,11 +153,9 @@ class _SessionViewState extends State<_SessionView> {
       accountId: accountId,
       activate: true,
     );
-    setState(() {
-      _createdRanchName = added ? result.ranch.name : null;
-      _showCoincidence = result.possibleCoincidence;
-    });
     if (!added) {
+      // La sesión no cambió: esta página sigue a la vista y lo avisa aquí.
+      notices?.withdraw(notice);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -169,7 +174,6 @@ class _SessionViewState extends State<_SessionView> {
     final memberships = session.memberships;
     final service = widget.ranchService;
     final creations = widget.creations;
-    final createdName = _createdRanchName;
     final pending = creations?.pendingFor(session.account.id);
 
     return ListView(
@@ -192,35 +196,6 @@ class _SessionViewState extends State<_SessionView> {
               onAction: service == null
                   ? null
                   : () => _createRanch(service, creations!),
-            ),
-          ),
-          const SizedBox(height: 16),
-        ],
-        if (createdName != null) ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: StatusPanel(
-              kind: StatusKind.success,
-              title: 'Rancho creado. Ahora trabajas en $createdName.',
-              message:
-                  'Quedaste como dueño responsable. Puedes cambiar de rancho '
-                  'cuando quieras en la lista de ranchos.',
-              liveRegion: true,
-            ),
-          ),
-          const SizedBox(height: 16),
-        ],
-        if (_showCoincidence) ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: StatusPanel(
-              kind: StatusKind.warning,
-              title: coincidenceTitle,
-              message: coincidenceMessage,
-              liveRegion: true,
-              actionLabel: 'Entendido',
-              actionIcon: Icons.check,
-              onAction: () => setState(() => _showCoincidence = false),
             ),
           ),
           const SizedBox(height: 16),

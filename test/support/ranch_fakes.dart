@@ -7,6 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/ranches/ranch_models.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
+import 'package:ovimobile/session/session_controller.dart';
+import 'package:ovimobile/session/session_navigation_coordinator.dart';
+
+import 'fixtures.dart';
 
 /// Llamada registrada a [FakeRanchService.createRanch].
 typedef RanchCall = ({RanchDraft draft, String operationId});
@@ -152,4 +156,20 @@ RanchDraft draftNamed(String name) => RanchDraft(
   locality: 'Localidad Ficticia',
   locationDescription: 'Camino ficticio de prueba.',
   timezone: 'America/Mexico_City',
+);
+
+/// Protección de sesión cuyo servidor también autoriza offline al dueño de
+/// un rancho recién creado, aunque su vínculo todavía no traiga permisos.
+///
+/// Modela lo que hará API-028 (`POST sync/authorization/` con el rancho
+/// nuevo), que aún no existe. La autorización cubre los vínculos de la
+/// sesión en el momento de leerla, como [testSessionNavigation]. Sin esta
+/// dependencia, el rancho recién creado deja la aplicación en «Acceso
+/// offline no disponible», que es el estado real mientras falte API-028.
+SessionNavigationDependencies ownerAuthorizedSessionNavigation(
+  SessionController session,
+) => testSessionNavigation(
+  session,
+  membershipAllows: (membership, _) =>
+      membership.permissions.isNotEmpty || membership.profile == 'OWNER',
 );

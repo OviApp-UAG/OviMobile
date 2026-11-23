@@ -39,6 +39,10 @@ String localStoreFailureMessage(LocalStoreFailure failure) {
       'Ocurrió un problema al leer lo guardado. '
           '$localStoreNothingDeletedText Cierra OviApp y vuelve a abrirla; si '
           'el aviso sigue, contacta a soporte de OviApp.',
+    CloseUncertain() =>
+      'OviApp no pudo confirmar el cierre de lo guardado. '
+          '$localStoreNothingDeletedText Reinicia el teléfono antes de volver '
+          'a abrir OviApp. Si el aviso sigue, contacta a soporte de OviApp.',
   };
   return '$what $keep';
 }
@@ -61,7 +65,9 @@ class LocalStoreNotice extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: StatusPanel(
         kind: StatusKind.error,
-        title: localStoreFailureTitle,
+        title: state.failure is CloseUncertain
+            ? 'No se pudo confirmar el cierre del almacenamiento local'
+            : localStoreFailureTitle,
         message: localStoreFailureMessage(state.failure),
         liveRegion: true,
       ),

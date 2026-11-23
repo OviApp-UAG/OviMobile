@@ -25,7 +25,7 @@ final class ApiRanchService implements RanchService {
   }) async {
     final result = await _client.post(
       ranchesPath,
-      draft.toJson(operationId: operationId),
+      body: draft.toJson(operationId: operationId),
     );
     return switch (result) {
       ApiSuccess() => _readCreated(result),
