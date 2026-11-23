@@ -1,0 +1,397 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/features/births/birth_capture_page.dart';
+import 'package:ovimobile/features/births/birth_draft.dart';
+import 'package:ovimobile/main_dev.dart' as preview;
+import 'package:ovimobile/session/session_controller.dart';
+import 'package:ovimobile/session/session_models.dart';
+
+import 'birth_draft_test.dart' show mother, pregnancy, scope;
+
+RanchMembership membership(String id) => RanchMembership(
+  ranch: Ranch(id: id, name: id),
+  profile: 'OWNER',
+  permissions: const {'reproduction.capture'},
+  status: MembershipStatus.active,
+);
+
+Future<SessionController> openPreview(
+  WidgetTester tester, {
+  BirthPregnancy origin = pregnancy,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(800, 1600));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final session = SessionController()
+    ..establish(
+      account: const Account(id: 'account', name: 'Cuenta'),
+      memberships: [membership('ranch'), membership('other')],
+      activeRanchId: 'ranch',
+    );
+  addTearDown(session.dispose);
+  await tester.pumpWidget(
+    SessionScope(
+      controller: session,
+      child: MaterialApp(
+        home: BirthCapturePage(
+          scope: scope,
+          mothers: [mother, (scope: scope, id: 'mother-b', label: 'Madre 002')],
+          pregnancies: [origin],
+          breeds: {'PELIBUEY': 'Pelibuey'},
+          colors: {'BLANCO': 'Blanco'},
+        ),
+      ),
+    ),
+  );
+  return session;
+}
+
+Future<void> tapText(WidgetTester tester, String text) async {
+  final target = find.text(text).last;
+  final scrollable = find.byType(Scrollable).first;
+  if (target.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(target, 180, scrollable: scrollable);
+  }
+  await tester.ensureVisible(target);
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+Future<void> enter(WidgetTester tester, String label, String value) async {
+  final input = find.byKey(ValueKey(label));
+  await tester.ensureVisible(input);
+  await tester.enterText(input, value);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    'cambiar entre madres sin gestación limpia los motivos visibles',
+    (tester) async {
+      await openPreview(tester);
+      await tapText(tester, 'Madre');
+      await tapText(tester, 'Madre 001');
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Motivo del registro histórico'),
+        'Registro histórico de A',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Motivo de ausencia de gestación'),
+        'No hay gestación de A',
+      );
+      await tapText(tester, 'Madre 001');
+      await tapText(tester, 'Madre 002');
+      expect(
+        find.textContaining('justificaciones históricas anteriores'),
+        findsOneWidget,
+      );
+      await tapText(tester, 'Confirmar');
+      expect(find.text('Registro histórico de A'), findsNothing);
+      expect(find.text('No hay gestación de A'), findsNothing);
+      await tapText(tester, 'Revisar borrador');
+      expect(find.text('Madre: Madre 002'), findsOneWidget);
+      expect(
+        find.text('Indica el motivo del registro histórico.'),
+        findsOneWidget,
+      );
+      expect(find.text('Justifica la ausencia de gestación.'), findsOneWidget);
+    },
+  );
+
+  testWidgets('revisión distingue errores de faltantes permitidos', (
+    tester,
+  ) async {
+    await openPreview(tester);
+    await tapText(tester, 'Revisar borrador');
+    expect(find.text('Agrega al menos una ficha.'), findsOneWidget);
+    expect(find.text('Sin errores de validación local'), findsNothing);
+    await tapText(tester, 'Volver a editar');
+    await tapText(tester, 'Madre');
+    await tapText(tester, 'Madre 001');
+    await tapText(tester, 'Sin gestación documentada');
+    await tapText(tester, 'Gestación 001');
+    await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+    await enter(tester, 'Cantidad para generar fichas', '1');
+    await tapText(tester, 'Generar fichas');
+    await tapText(tester, 'Editar ficha 1');
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Folio de manejo'),
+      '001',
+    );
+    await tapText(tester, 'Condición al nacimiento');
+    await tapText(tester, 'Viva');
+    await tapText(tester, 'Sexo');
+    await tapText(tester, 'Hembra');
+    await tapText(tester, 'Raza');
+    await tapText(tester, 'Pelibuey');
+    await tapText(tester, 'Color');
+    await tapText(tester, 'Blanco');
+    await enter(tester, 'missing-weight-reason', 'Sin báscula disponible');
+    await tapText(tester, 'Volver al parto');
+    await tapText(tester, 'Revisar borrador');
+    expect(find.text('Sin errores de validación local'), findsOneWidget);
+    expect(
+      find.text('Faltantes: Peso al nacimiento, Evidencia del parto'),
+      findsOneWidget,
+    );
+    expect(find.text('Parto registrado'), findsNothing);
+  });
+
+  testWidgets('revocar permiso cierra diálogo pendiente e invalida captura', (
+    tester,
+  ) async {
+    final session = await openPreview(tester);
+    await enter(tester, 'Cantidad para generar fichas', '1');
+    await tapText(tester, 'Generar fichas');
+    await tapText(tester, 'Cancelar ficha 1');
+    expect(find.byType(AlertDialog), findsOneWidget);
+    session.establish(
+      account: const Account(id: 'account', name: 'Cuenta'),
+      memberships: [
+        RanchMembership(
+          ranch: const Ranch(id: 'ranch', name: 'Rancho'),
+          profile: 'WORKER',
+          permissions: const [],
+          status: MembershipStatus.active,
+        ),
+      ],
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(
+      find.text('El contexto cambió. Abre un borrador nuevo.'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reemplazar sesión y propiedades oculta folio centinela', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final first = SessionController()
+      ..establish(
+        account: const Account(id: 'account', name: 'Cuenta A'),
+        memberships: [membership('ranch')],
+      );
+    final second = SessionController()
+      ..establish(
+        account: const Account(id: 'other', name: 'Cuenta B'),
+        memberships: [membership('other')],
+      );
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+    Widget tree(SessionController controller, BirthScope activeScope) =>
+        SessionScope(
+          controller: controller,
+          child: MaterialApp(
+            home: BirthCapturePage(
+              key: const ValueKey('same-page'),
+              scope: activeScope,
+              mothers: const [],
+              pregnancies: const [],
+              breeds: const {},
+              colors: const {},
+            ),
+          ),
+        );
+    await tester.pumpWidget(tree(first, scope));
+    await enter(tester, 'Cantidad para generar fichas', '1');
+    await tapText(tester, 'Generar fichas');
+    await tapText(tester, 'Editar ficha 1');
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Folio de manejo'),
+      'CENTINELA-A',
+    );
+    await tapText(tester, 'Volver al parto');
+    await tapText(tester, 'Revisar borrador');
+    expect(find.text('Ficha 1 · CENTINELA-A'), findsOneWidget);
+    await tester.pumpWidget(
+      tree(second, (accountId: 'other', ranchId: 'other')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('CENTINELA-A'), findsNothing);
+    expect(find.text('Vista previa'), findsNothing);
+    expect(
+      find.text('El contexto cambió. Abre un borrador nuevo.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('filiación presunta y desconocida no heredan certeza genética', (
+    tester,
+  ) async {
+    const origin = (
+      scope: scope,
+      id: 'verified',
+      motherId: 'mother',
+      label: 'Gestación 001',
+      fatherId: 'sire-a',
+      fatherLabel: 'Semental A',
+      certainty: PaternityCertainty.geneticallyVerified,
+    );
+    await openPreview(tester, origin: origin);
+    await tapText(tester, 'Madre');
+    await tapText(tester, 'Madre 001');
+    await tapText(tester, 'Sin gestación documentada');
+    await tapText(tester, 'Gestación 001');
+    expect(
+      find.textContaining(
+        'Certeza de la sugerencia de origen: Verificada genéticamente',
+      ),
+      findsOneWidget,
+    );
+    await enter(tester, 'Cantidad para generar fichas', '1');
+    await tapText(tester, 'Generar fichas');
+    await tapText(tester, 'Editar ficha 1');
+    await tapText(tester, 'Padre de la gestación');
+    await tapText(tester, 'Presunta');
+    expect(find.text('Padre presunto: Semental A'), findsOneWidget);
+    expect(find.textContaining('Verificada genéticamente'), findsNothing);
+    await tapText(tester, 'Presunta');
+    await tapText(tester, 'Desconocida');
+    expect(find.textContaining('Semental A'), findsNothing);
+    expect(find.text('Motivo de filiación desconocida'), findsOneWidget);
+    await tapText(tester, 'Desconocida');
+    await tapText(tester, 'Padre de la gestación');
+    expect(find.text('Padre de la gestación: Semental A'), findsOneWidget);
+  });
+
+  testWidgets('Atrás vuelve al parto y exige confirmar para descartar', (
+    tester,
+  ) async {
+    preview.main();
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Demostrar registro de parto');
+    await enter(tester, 'Cantidad para generar fichas', '1');
+    await tapText(tester, 'Generar fichas');
+    await tapText(tester, 'Editar ficha 1');
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Folio de manejo'),
+      '001',
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Ficha 1 · 001'), findsOneWidget);
+    await tapText(tester, 'Editar ficha 1');
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Ficha 1 · 001'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Descartar borrador'), findsOneWidget);
+    await tapText(tester, 'Volver');
+    expect(find.text('Ficha 1 · 001'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Confirmar');
+    expect(find.text('Demostrar registro de parto'), findsOneWidget);
+  });
+
+  testWidgets(
+    'la entrada de desarrollo abre y cierra la demostración sin sesión',
+    (tester) async {
+      preview.main();
+      await tester.pumpAndSettle();
+      await tapText(tester, 'Demostrar registro de parto');
+      expect(find.text('Borrador local'), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('Demostrar registro de parto'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('genera, edita, cancela y revisa sin registrar animales', (
+    tester,
+  ) async {
+    await openPreview(tester);
+    expect(find.text('Borrador local'), findsOneWidget);
+    await tapText(tester, 'Madre');
+    await tapText(tester, 'Madre 001');
+    await tapText(tester, 'Sin gestación documentada');
+    await tapText(tester, 'Gestación 001');
+    expect(
+      find.text(
+        'Padre sugerido: Semental A · Certeza de la sugerencia de origen: Documentada',
+      ),
+      findsOneWidget,
+    );
+    await enter(tester, 'Cantidad para generar fichas', '3');
+    await tapText(tester, 'Generar fichas');
+    expect(find.text('Total: 3 · Vivas: 0 · Mortinatas: 0'), findsOneWidget);
+    await tapText(tester, 'Editar ficha 3');
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Folio de manejo'),
+      '003',
+    );
+    await tapText(tester, 'Volver al parto');
+    await tapText(tester, 'Cancelar ficha 2');
+    await tapText(tester, 'Confirmar');
+    expect(find.text('Ficha 2 · 003'), findsOneWidget);
+    expect(find.text('Total: 2 · Vivas: 0 · Mortinatas: 0'), findsOneWidget);
+    await tapText(tester, 'Editar ficha 2');
+    expect(find.text('003'), findsOneWidget);
+    await tapText(tester, 'Volver al parto');
+    await tapText(tester, 'Revisar borrador');
+    expect(find.text('Vista previa'), findsOneWidget);
+    expect(find.text('Gestación: Gestación 001'), findsOneWidget);
+    expect(
+      find.text('Selecciona la condición al nacimiento.'),
+      findsNWidgets(2),
+    );
+    expect(find.text('Parto registrado'), findsNothing);
+    expect(find.text('Crías guardadas'), findsNothing);
+    expect(find.text('Confirmar'), findsNothing);
+  });
+
+  testWidgets(
+    'cambiar origen pide confirmación y conserva la selección al volver',
+    (tester) async {
+      await openPreview(tester);
+      await tapText(tester, 'Madre');
+      await tapText(tester, 'Madre 001');
+      await tapText(tester, 'Sin gestación documentada');
+      await tapText(tester, 'Gestación 001');
+      await enter(tester, 'Cantidad para generar fichas', '1');
+      await tapText(tester, 'Generar fichas');
+      await tapText(tester, 'Madre 001');
+      await tapText(tester, 'Madre 002');
+      expect(find.text('Cambiar origen del parto'), findsOneWidget);
+      await tapText(tester, 'Volver');
+      expect(
+        find.text(
+          'Padre sugerido: Semental A · Certeza de la sugerencia de origen: Documentada',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Madre 002'), findsNothing);
+    },
+  );
+
+  for (final changeAccount in [false, true]) {
+    testWidgets(
+      'invalida el borrador al cambiar ${changeAccount ? 'cuenta' : 'rancho'}',
+      (tester) async {
+        final session = await openPreview(tester);
+        await enter(tester, 'Cantidad para generar fichas', '3');
+        await tapText(tester, 'Generar fichas');
+        await tapText(tester, 'Editar ficha 1');
+        if (changeAccount) {
+          session.establish(
+            account: const Account(id: 'other', name: 'Otra cuenta'),
+            memberships: [membership('ranch')],
+          );
+        } else {
+          session.selectRanch('other');
+          session.selectRanch('ranch');
+        }
+        await tester.pumpAndSettle();
+        expect(
+          find.text('El contexto cambió. Abre un borrador nuevo.'),
+          findsOneWidget,
+        );
+        expect(find.text('Ficha 1'), findsNothing);
+      },
+    );
+  }
+}

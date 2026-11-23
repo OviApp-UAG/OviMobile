@@ -1,0 +1,299 @@
+import 'dart:math';
+
+typedef BirthScope = ({String accountId, String ranchId});
+
+typedef BirthMother = ({BirthScope scope, String id, String label});
+
+enum PaternityType { internal, presumed, unknown }
+
+enum PaternityCertainty {
+  declared('Declarada'),
+  documented('Documentada'),
+  geneticallyVerified('Verificada genéticamente');
+
+  const PaternityCertainty(this.label);
+
+  final String label;
+}
+
+typedef BirthPregnancy = ({
+  BirthScope scope,
+  String id,
+  String motherId,
+  String label,
+  String? fatherId,
+  String? fatherLabel,
+  PaternityCertainty? certainty,
+});
+
+enum BirthCondition { live, stillborn }
+
+enum FolioKind { ordinary, auxiliary }
+
+enum OffspringSex { male, female, undetermined }
+
+final class OffspringDraft {
+  OffspringDraft(this.clientRef, BirthPregnancy? pregnancy) {
+    suggestFather(pregnancy);
+  }
+
+  final String clientRef;
+  String _folio = '';
+  FolioKind _folioKind = FolioKind.ordinary;
+  String? _confirmedAuxiliary;
+  BirthCondition? _condition;
+
+  String get folio => _folio;
+  FolioKind get folioKind => _folioKind;
+  BirthCondition? get condition => _condition;
+
+  set condition(BirthCondition? value) {
+    if (_condition != value) _confirmedAuxiliary = null;
+    _condition = value;
+  }
+
+  set folio(String value) {
+    _folio = value;
+    if (_confirmedAuxiliary != normalizedFolio) _confirmedAuxiliary = null;
+  }
+
+  bool get auxiliaryConfirmed =>
+      _folioKind == FolioKind.auxiliary &&
+      _confirmedAuxiliary == normalizedFolio;
+
+  void proposeAuxiliaryFolio() {
+    if (condition != BirthCondition.stillborn || trimmedFolio.isNotEmpty) {
+      return;
+    }
+    _folioKind = FolioKind.auxiliary;
+    folio = 'AUX-${clientRef.replaceAll('-', '').substring(0, 16)}';
+  }
+
+  void confirmAuxiliaryFolio(bool confirmed) {
+    if (_folioKind != FolioKind.auxiliary ||
+        condition != BirthCondition.stillborn ||
+        trimmedFolio.isEmpty) {
+      return;
+    }
+    _confirmedAuxiliary = confirmed ? normalizedFolio : null;
+  }
+
+  void useOrdinaryFolio() {
+    if (_folioKind != FolioKind.auxiliary) return;
+    folio = '';
+    _folioKind = FolioKind.ordinary;
+  }
+
+  OffspringSex? sex;
+  String? breed;
+  String? color;
+  String weight = '';
+  String missingWeightReason = '';
+  String undeterminedSexReason = '';
+  late PaternityType paternity;
+  String unknownReason = '';
+
+  void suggestFather(BirthPregnancy? pregnancy) {
+    paternity = pregnancy?.fatherId == null
+        ? PaternityType.unknown
+        : PaternityType.internal;
+    unknownReason = '';
+  }
+
+  String get trimmedFolio => folio.trim();
+  String get normalizedFolio => trimmedFolio.toUpperCase();
+  double? get weightKg => double.tryParse(weight.trim().replaceAll(',', '.'));
+
+  List<String> get missing => [
+    if (weight.trim().isEmpty) 'Peso al nacimiento',
+    if (sex == OffspringSex.undetermined) 'Sexo',
+    if (paternity != PaternityType.internal) 'Filiación paterna',
+    'Evidencia del parto',
+  ];
+}
+
+final class BirthDraft {
+  /// Memory and rendering budget of the local demonstration only.
+  static const previewLimit = 100;
+  static const previewLimitMessage =
+      'Esta demostración admite hasta $previewLimit fichas.';
+
+  BirthDraft({
+    required this.scope,
+    required this.responsibleId,
+    String Function()? newReference,
+  }) : _newReference = newReference ?? _uuid;
+
+  final BirthScope scope;
+  final String responsibleId;
+  final String Function() _newReference;
+  final _issued = <String>{};
+  final _offspring = <OffspringDraft>[];
+
+  BirthMother? mother;
+  BirthPregnancy? pregnancy;
+  String date = '';
+  String time = '';
+  String historicalReason = '';
+  String noPregnancyReason = '';
+  bool extraConfirmed = false;
+  String extraReason = '';
+
+  List<OffspringDraft> get offspring => List.unmodifiable(_offspring);
+  int get total => _offspring.length;
+  int get live =>
+      _offspring.where((c) => c.condition == BirthCondition.live).length;
+  int get stillborn =>
+      _offspring.where((c) => c.condition == BirthCondition.stillborn).length;
+
+  static bool allowsPregnancy(BirthMother? mother, BirthPregnancy pregnancy) =>
+      mother != null &&
+      pregnancy.scope == mother.scope &&
+      pregnancy.motherId == mother.id;
+
+  /// Growth preserves existing drafts. Shrinking requires a specific reference.
+  void growTo(int count) {
+    if (count > previewLimit) throw RangeError(previewLimitMessage);
+    if (count <= total) return;
+    if (count > 10 && (!extraConfirmed || !validReason(extraReason))) {
+      throw StateError(
+        'Confirma la cantidad extraordinaria y escribe el motivo.',
+      );
+    }
+    final added = <OffspringDraft>[];
+    for (var index = total; index < count; index++) {
+      final reference = _newReference();
+      if (!_uuidPattern.hasMatch(reference) || !_issued.add(reference)) {
+        throw StateError('No se pudo generar una referencia nueva.');
+      }
+      added.add(OffspringDraft(reference, pregnancy));
+    }
+    _offspring.addAll(added);
+  }
+
+  void cancel(String clientRef) {
+    _offspring.removeWhere((draft) => draft.clientRef == clientRef);
+    if (total <= 10) {
+      extraConfirmed = false;
+      extraReason = '';
+    }
+  }
+
+  void changeOrigin(
+    BirthMother? selectedMother,
+    BirthPregnancy? selectedPregnancy,
+  ) {
+    if (mother == selectedMother && pregnancy == selectedPregnancy) return;
+    mother = selectedMother;
+    pregnancy = selectedPregnancy;
+    noPregnancyReason = '';
+    historicalReason = '';
+    for (final child in _offspring) {
+      child.suggestFather(pregnancy);
+    }
+  }
+
+  static bool validReason(String value) =>
+      value.trim().isNotEmpty && value.trim().length <= 1000;
+
+  List<String> get errors {
+    final parsed = DateTime.tryParse(date.trim());
+    return [
+      if (mother == null || mother!.scope != scope)
+        'Selecciona una madre del rancho activo.',
+      if (pregnancy != null && !allowsPregnancy(mother, pregnancy!))
+        'La gestación debe pertenecer a la madre y al rancho activos.',
+      if (responsibleId.trim().isEmpty) 'Identifica al responsable.',
+      if (parsed == null ||
+          !_datePattern.hasMatch(date.trim()) ||
+          parsed.toIso8601String().split('T').first != date.trim())
+        'Indica una fecha válida (AAAA-MM-DD).',
+      if (time.trim().isNotEmpty && !_timePattern.hasMatch(time.trim()))
+        'Indica la hora con zona (HH:MM:SS±HH:MM o con Z).',
+      if (mother != null && pregnancy == null) ...[
+        if (!validReason(historicalReason))
+          'Indica el motivo del registro histórico.',
+        if (!validReason(noPregnancyReason))
+          'Justifica la ausencia de gestación.',
+      ],
+      if (total == 0) 'Agrega al menos una ficha.',
+      if (total > 10 && (!extraConfirmed || !validReason(extraReason)))
+        'Confirma la cantidad extraordinaria e indica el motivo.',
+    ];
+  }
+
+  Map<String, List<String>> validateOffspring() {
+    final folioCounts = <String, int>{};
+    for (final child in _offspring) {
+      folioCounts.update(
+        child.normalizedFolio,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+    }
+    return {
+      for (final child in _offspring)
+        child.clientRef: _offspringErrors(
+          child,
+          duplicate: (folioCounts[child.normalizedFolio] ?? 0) > 1,
+        ),
+    };
+  }
+
+  List<String> _offspringErrors(
+    OffspringDraft child, {
+    required bool duplicate,
+  }) => [
+    if (!_folioPattern.hasMatch(child.trimmedFolio))
+      'Folio: usa de 1 a 20 letras, dígitos, guiones o guiones bajos.',
+    if (child.trimmedFolio.isNotEmpty && duplicate)
+      'El folio está repetido en el borrador.',
+    if (child.condition == null) 'Selecciona la condición al nacimiento.',
+    if (child.folioKind == FolioKind.auxiliary)
+      if (child.condition != BirthCondition.stillborn)
+        'El folio auxiliar corresponde a un mortinato.'
+      else if (!child.auxiliaryConfirmed)
+        'Confirma el folio auxiliar.',
+    if (child.sex == null) 'Selecciona el sexo o indícalo como indeterminado.',
+    if (child.breed?.trim().isNotEmpty != true) 'Selecciona la raza.',
+    if (child.color?.trim().isNotEmpty != true) 'Selecciona el color.',
+    if (child.paternity == PaternityType.unknown &&
+        !validReason(child.unknownReason))
+      'Justifica la filiación desconocida.',
+    if (child.paternity != PaternityType.unknown &&
+        (pregnancy?.fatherId == null || pregnancy?.certainty == null))
+      'La gestación debe aportar el padre sugerido y su certeza.',
+    if (child.sex == OffspringSex.undetermined &&
+        !validReason(child.undeterminedSexReason))
+      'Justifica el sexo indeterminado.',
+    if (child.weight.trim().isEmpty && !validReason(child.missingWeightReason))
+      'Justifica el peso faltante.',
+    if (child.weight.trim().isNotEmpty &&
+        (!_weightPattern.hasMatch(child.weight.trim()) ||
+            (child.weightKg ?? 0) < 0.01 ||
+            (child.weightKg ?? 0) > 9999.99))
+      'Indica un peso de 0.01 a 9999.99 kg con hasta dos decimales.',
+  ];
+
+  static final _folioPattern = RegExp(r'^[A-Za-z0-9_-]{1,20}$');
+  static final _datePattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+  static final _timePattern = RegExp(
+    r'^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$',
+  );
+  static final _weightPattern = RegExp(r'^\d+(?:[.,]\d{1,2})?$');
+  static final _uuidPattern = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  );
+
+  static String _uuid() {
+    final random = Random.secure();
+    final bytes = List.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+  }
+}
