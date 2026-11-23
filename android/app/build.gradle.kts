@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -30,6 +32,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            val harnessDefine = Base64.getEncoder()
+                .encodeToString("OVI_ANDROID_PERSISTENCE_HARNESS=true".toByteArray(Charsets.UTF_8))
+            val dartDefines = providers.gradleProperty("dart-defines").orNull.orEmpty()
+            if (harnessDefine in dartDefines.split(',')) {
+                applicationIdSuffix = ".persistence"
+            }
+        }
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.

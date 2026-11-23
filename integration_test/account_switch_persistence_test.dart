@@ -1,26 +1,21 @@
-// Prueba en dispositivo (emulador o teléfono Android) de persistencia y
-// cambio de cuenta con las implementaciones REALES: SQLCipher, el almacén
-// seguro del sistema, SessionController y LocalStoreController
-// (MOB-003, REGLAS_DE_NEGOCIO §4, escenario A-22).
-//
-//   flutter test integration_test -d <dispositivo>
-//
-// Usa cuentas y ranchos ficticios con un sufijo único y, al terminar, borra
-// sus archivos y claves. No toca datos de otras cuentas.
-
+// Prueba Android de MOB-003 con SQLCipher y almacén seguro reales.
+// Las cuentas y ranchos son sintéticos. Solo se limpian sus archivos y claves.
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/device_storage.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_controller.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
 import 'package:ovimobile/storage/operation_queue.dart';
+import 'package:ovimobile/storage/storage_admission.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart' as cipher;
 
 const ranchOne = Ranch(
@@ -31,48 +26,112 @@ const ranchTwo = Ranch(
   id: 'rancho-ficticio-cambio-cuenta-2',
   name: 'Rancho Ficticio Dos',
 );
+const _deviceId = 'dispositivo-ficticio-integracion';
+const _permission = 'PERMISO_PRUEBA_A';
 
-QueuedOperation operation(String id, String ranchId, String note) =>
-    QueuedOperation(
-      operationId: id,
-      ranchId: ranchId,
-      deviceId: 'dispositivo-ficticio-integracion',
-      kind: 'PESO_PRUEBA',
-      payload: {'peso_kg': 40.5, 'nota': note},
+LocalStoreAccessContext _context(
+  String account,
+  String ranch,
+  int generation,
+) => (
+  identity: (accountId: account, deviceId: _deviceId),
+  authorizationId: 'autorizacion-ficticia-$account',
+  permission: (
+    ranchId: ranch,
+    section: 'weights',
+    capability: OfflineCapability.consult,
+  ),
+  generation: generation,
+  lockGeneration: generation,
+);
+
+bool _allows(LocalStoreAccessContext context, OfflinePermission permission) =>
+    permission.ranchId == context.permission.ranchId &&
+    (permission.section == 'weights' || permission.section == 'reproduction');
+
+/// Proyecta únicamente el ámbito activo de las sesiones sintéticas del ensayo.
+final class _SessionAccess extends ChangeNotifier
+    implements LocalStoreAccessSource {
+  _SessionAccess(this.session) {
+    session.addListener(_changed);
+  }
+
+  final SessionController session;
+  int _generation = 0;
+
+  void _changed() {
+    _generation++;
+    notifyListeners();
+  }
+
+  @override
+  Listenable get localStoreAccessChanges => this;
+
+  @override
+  LocalStoreAccessDecision? get localStoreAccess {
+    final active = session.state;
+    if (active is! ActiveSession ||
+        active.activeRanch == null ||
+        !active.effectivePermissions.contains(_permission)) {
+      return null;
+    }
+    return (
+      context: _context(active.account.id, active.activeRanch!.id, _generation),
+      remaining: const Duration(minutes: 5),
     );
+  }
+
+  @override
+  bool allowsStorage(
+    LocalStoreAccessContext context,
+    OfflinePermission permission,
+  ) => localStoreAccess?.context == context && _allows(context, permission);
+
+  @override
+  void dispose() {
+    session.removeListener(_changed);
+    super.dispose();
+  }
+}
+
+Future<String> _enqueue(LocalStore store, String ranchId, String note) async {
+  final prepared = await store.queue.prepare(
+    OperationCapture(
+      ranchId: ranchId,
+      deviceId: _deviceId,
+      kind: 'WEIGHT_CREATE',
+      authorizationRef: _context(store.accountId, ranchId, 1).authorizationId,
+      payload: {'peso_kg': 40.5, 'nota': note},
+    ),
+  );
+  await store.queue.enqueue(prepared);
+  return prepared.operationId;
+}
 
 Draft draft(String id, String ranchId, String note) => Draft(
   draftId: id,
   ranchId: ranchId,
-  kind: 'PARTO_PRUEBA',
+  kind: 'BIRTH_CREATE',
   payload: {'nota': note},
 );
 
-/// Fotografía comparable de lo que una cuenta tiene en sus dos ranchos.
-Future<Map<String, Object?>> snapshot(LocalStore store) async {
-  Future<List<Object?>> queueOf(String ranchId) async => [
-    for (final op in await store.queue.pending(ranchId))
-      [op.operationId, op.state.code, op.payload, op.createdAt],
-  ];
-  Future<List<Object?>> draftsOf(String ranchId) async => [
-    for (final d in await store.drafts.list(ranchId))
-      [d.draftId, d.kind, d.payload, d.updatedAt],
-  ];
-  return {
-    'cola1': await queueOf(ranchOne.id),
-    'cola2': await queueOf(ranchTwo.id),
-    'borradores1': await draftsOf(ranchOne.id),
-    'borradores2': await draftsOf(ranchTwo.id),
-    'conteos': await store.queue.pendingCountsByRanch(),
-  };
-}
+Future<Map<String, Object?>> snapshot(LocalStore store, String ranchId) async =>
+    {
+      'cola': [
+        for (final op in await store.queue.pending(ranchId))
+          [op.operationId, op.state.code, op.payload, op.createdAt],
+      ],
+      'borradores': [
+        for (final item in await store.drafts.list(ranchId))
+          [item.draftId, item.kind, item.payload, item.updatedAt],
+      ],
+      'conteos': await store.queue.pendingCountsByRanch(),
+    };
 
-Future<void> expectEmpty(LocalStore store) async {
-  for (final ranch in [ranchOne, ranchTwo]) {
-    expect(await store.queue.pending(ranch.id), isEmpty);
-    expect(await store.queue.pendingCount(ranch.id), 0);
-    expect(await store.drafts.list(ranch.id), isEmpty);
-  }
+Future<void> expectEmpty(LocalStore store, String ranchId) async {
+  expect(await store.queue.pending(ranchId), isEmpty);
+  expect(await store.queue.pendingCount(ranchId), 0);
+  expect(await store.drafts.list(ranchId), isEmpty);
   expect(await store.queue.pendingCountsByRanch(), isEmpty);
 }
 
@@ -80,13 +139,11 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   final suffix = DateTime.now().microsecondsSinceEpoch;
-  String accountId(String letter) =>
-      'cuenta-ficticia-cambio-cuenta-$letter-$suffix';
   final accounts = [
-    for (final l in ['a', 'b', 'c', 'd']) accountId(l),
+    for (final letter in ['a', 'b', 'c', 'd'])
+      'cuenta-ficticia-cambio-cuenta-$letter-$suffix',
   ];
   const secure = FlutterSecureStorage(aOptions: localKeyAndroidOptions);
-
   final factory = deviceLocalStoreFactory();
   final opened = <LocalStore>[];
 
@@ -94,6 +151,29 @@ void main() {
     final store = await factory.open(account);
     opened.add(store);
     return store;
+  }
+
+  Future<void> inRanch(
+    String account,
+    Ranch ranch,
+    Future<void> Function(LocalStore) work,
+  ) async {
+    final store = await open(account);
+    final context = _context(account, ranch.id, 1);
+    store.bindAccess(
+      context,
+      () => !store.isClosed,
+      (permission) => _allows(context, permission),
+      queueMaintenance: (action, scope, section) =>
+          action == QueueMaintenanceAction.recordReceipt &&
+          scope == context &&
+          section == 'weights',
+    );
+    try {
+      await work(store);
+    } finally {
+      await store.close();
+    }
   }
 
   tearDownAll(() async {
@@ -111,99 +191,116 @@ void main() {
   });
 
   testWidgets('A en dos ranchos, B no hereda nada y A recupera todo intacto', (
-    tester,
+    _,
   ) async {
     final a = accounts[0];
     final b = accounts[1];
+    late String aOnly;
+    late String rejected;
+    late String aSecond;
+    late String bOnly;
+    final beforeA = <String, Object?>{};
+    final beforeB = <String, Object?>{};
 
-    // A captura en dos ranchos, con estados distintos, y cierra sesión.
-    final storeA = await open(a);
-    await storeA.queue.enqueue(operation('op-a-1', ranchOne.id, 'A uno'));
-    await storeA.queue.enqueue(operation('op-a-2', ranchOne.id, 'A dos'));
-    await storeA.queue.enqueue(operation('op-a-3', ranchTwo.id, 'A tres'));
-    await storeA.queue.enqueue(operation('op-compartida', ranchTwo.id, 'de A'));
-    await storeA.queue.recordReceipt(
-      ranchOne.id,
-      OperationReceipt(
-        operationId: 'op-a-2',
-        status: ReceiptStatus.rejected,
-        receivedAt: DateTime.utc(2026, 11, 19, 18),
-        errorCode: 'ERROR_FICTICIO',
-        errorMessage: 'Mensaje ficticio.',
-      ),
-    );
-    await storeA.drafts.save(draft('borrador-a-1', ranchOne.id, 'A uno'));
-    await storeA.drafts.save(draft('borrador-a-2', ranchTwo.id, 'A dos'));
-    final beforeA = await snapshot(storeA);
-    expect(beforeA['conteos'], {ranchOne.id: 2, ranchTwo.id: 2});
-    await storeA.close();
-
-    // B abre en el mismo teléfono: no ve nada de A.
-    final storeB = await open(b);
-    await expectEmpty(storeB);
-    expect(await storeB.queue.find(ranchOne.id, 'op-a-1'), isNull);
-    expect(await storeB.queue.find(ranchTwo.id, 'op-compartida'), isNull);
-    expect(await storeB.drafts.find(ranchOne.id, 'borrador-a-1'), isNull);
-    expect(await storeB.queue.receipt(ranchOne.id, 'op-a-2'), isNull);
-
-    // Lo que B escribe queda solo en B, aunque reutilice un identificador.
-    await storeB.queue.enqueue(operation('op-b-1', ranchOne.id, 'B uno'));
-    await storeB.queue.enqueue(operation('op-compartida', ranchTwo.id, 'de B'));
-    await storeB.drafts.save(draft('borrador-b-1', ranchOne.id, 'B uno'));
-    final beforeB = await snapshot(storeB);
-    await storeB.close();
-
-    // A vuelve: todo igual, con los mismos estados; nada de B.
-    final againA = await open(a);
-    expect(await snapshot(againA), beforeA);
-    expect(
-      (await againA.queue.find(ranchOne.id, 'op-a-2'))!.state,
-      OperationState.rejected,
-    );
-    expect(
-      (await againA.queue.receipt(ranchOne.id, 'op-a-2'))!.errorCode,
-      'ERROR_FICTICIO',
-    );
-    expect(
-      (await againA.queue.find(ranchTwo.id, 'op-compartida'))!.payload['nota'],
-      'de A',
-    );
-    expect(await againA.queue.find(ranchOne.id, 'op-b-1'), isNull);
-    expect(await againA.drafts.find(ranchOne.id, 'borrador-b-1'), isNull);
-    await againA.close();
-
-    // B sigue con lo suyo y no puede tocar una operación que solo existe en
-    // A: la respuesta es la misma que para un identificador inexistente.
-    final againB = await open(b);
-    expect(await snapshot(againB), beforeB);
-    await expectLater(
-      againB.queue.recordReceipt(
+    await inRanch(a, ranchOne, (store) async {
+      aOnly = await _enqueue(store, ranchOne.id, 'A uno');
+      rejected = await _enqueue(store, ranchOne.id, 'A dos');
+      await store.queue.recordReceipt(
         ranchOne.id,
         OperationReceipt(
-          operationId: 'op-a-1',
-          status: ReceiptStatus.confirmed,
-          receivedAt: DateTime.utc(2026, 11, 19, 19),
+          operationId: rejected,
+          status: ReceiptStatus.rejected,
+          receivedAt: DateTime.utc(2026, 11, 19, 18),
+          errorCode: 'ERROR_FICTICIO',
+          errorMessage: 'Mensaje ficticio.',
         ),
-      ),
-      throwsA(isA<LocalRecordNotFound>()),
-    );
-    await againB.close();
+      );
+      await store.drafts.save(draft('borrador-a-1', ranchOne.id, 'A uno'));
+      expect(await store.queue.pendingCount(ranchOne.id), 2);
+      await expectLater(
+        store.queue.pending(ranchTwo.id),
+        throwsA(isA<LocalAccessDenied>()),
+      );
+      beforeA[ranchOne.id] = await snapshot(store, ranchOne.id);
+    });
+    await inRanch(a, ranchTwo, (store) async {
+      await _enqueue(store, ranchTwo.id, 'A tres');
+      aSecond = await _enqueue(store, ranchTwo.id, 'de A');
+      await store.drafts.save(draft('borrador-a-2', ranchTwo.id, 'A dos'));
+      expect(await store.queue.pendingCount(ranchTwo.id), 2);
+      beforeA[ranchTwo.id] = await snapshot(store, ranchTwo.id);
+    });
 
-    final checkA = await open(a);
-    expect(await snapshot(checkA), beforeA);
-    expect(await checkA.queue.receipt(ranchOne.id, 'op-a-1'), isNull);
-    await checkA.close();
+    await inRanch(b, ranchOne, (store) async {
+      await expectEmpty(store, ranchOne.id);
+      expect(await store.queue.find(ranchOne.id, aOnly), isNull);
+      expect(await store.drafts.find(ranchOne.id, 'borrador-a-1'), isNull);
+      expect(await store.queue.receipt(ranchOne.id, rejected), isNull);
+      bOnly = await _enqueue(store, ranchOne.id, 'B uno');
+      await store.drafts.save(draft('borrador-b-1', ranchOne.id, 'B uno'));
+      beforeB[ranchOne.id] = await snapshot(store, ranchOne.id);
+    });
+    await inRanch(b, ranchTwo, (store) async {
+      await expectEmpty(store, ranchTwo.id);
+      expect(await store.queue.find(ranchTwo.id, aSecond), isNull);
+      await _enqueue(store, ranchTwo.id, 'de B');
+      beforeB[ranchTwo.id] = await snapshot(store, ranchTwo.id);
+    });
+
+    await inRanch(a, ranchOne, (store) async {
+      expect(await snapshot(store, ranchOne.id), beforeA[ranchOne.id]);
+      expect(
+        (await store.queue.find(ranchOne.id, rejected))!.state,
+        OperationState.rejected,
+      );
+      expect(
+        (await store.queue.receipt(ranchOne.id, rejected))!.errorCode,
+        'ERROR_FICTICIO',
+      );
+      expect(await store.queue.find(ranchOne.id, bOnly), isNull);
+      expect(await store.drafts.find(ranchOne.id, 'borrador-b-1'), isNull);
+    });
+    await inRanch(a, ranchTwo, (store) async {
+      expect(await snapshot(store, ranchTwo.id), beforeA[ranchTwo.id]);
+      expect(
+        (await store.queue.find(ranchTwo.id, aSecond))!.payload['nota'],
+        'de A',
+      );
+    });
+
+    await inRanch(b, ranchOne, (store) async {
+      expect(await snapshot(store, ranchOne.id), beforeB[ranchOne.id]);
+      await expectLater(
+        store.queue.recordReceipt(
+          ranchOne.id,
+          OperationReceipt(
+            operationId: aOnly,
+            status: ReceiptStatus.confirmed,
+            receivedAt: DateTime.utc(2026, 11, 19, 19),
+          ),
+        ),
+        throwsA(isA<LocalRecordNotFound>()),
+      );
+    });
+    await inRanch(b, ranchTwo, (store) async {
+      expect(await snapshot(store, ranchTwo.id), beforeB[ranchTwo.id]);
+    });
+    await inRanch(a, ranchOne, (store) async {
+      expect(await snapshot(store, ranchOne.id), beforeA[ranchOne.id]);
+      expect(await store.queue.receipt(ranchOne.id, aOnly), isNull);
+    });
   });
 
   testWidgets('el mismo flujo con SessionController y LocalStoreController', (
-    tester,
+    _,
   ) async {
     final a = Account(id: accounts[2], name: 'Persona Ficticia C');
     final b = Account(id: accounts[3], name: 'Persona Ficticia D');
     final session = SessionController();
+    final access = _SessionAccess(session);
     final openedFor = <String>[];
     final controller = LocalStoreController(
-      session: session,
+      access: access,
       openStore: (id) async {
         openedFor.add(id);
         return open(id);
@@ -212,6 +309,7 @@ void main() {
     addTearDown(() async {
       controller.dispose();
       await controller.idle;
+      access.dispose();
       session.dispose();
     });
 
@@ -222,82 +320,80 @@ void main() {
           RanchMembership(
             ranch: ranch,
             profile: 'OWNER',
-            permissions: const {'PERMISO_PRUEBA_A'},
+            permissions: const {_permission},
             status: MembershipStatus.active,
           ),
       ],
       activeRanchId: ranchOne.id,
     );
 
-    String activeRanch() => (session.state as ActiveSession).activeRanch!.id;
+    Future<LocalStore> select(Ranch ranch) async {
+      expect(session.selectRanch(ranch.id), isTrue);
+      await controller.idle;
+      return controller.store!;
+    }
 
     expect(controller.state, isA<LocalStoreClosed>());
-
-    // Sesión A → almacenamiento de A.
     establish(a);
     expect(controller.state, isA<LocalStoreOpening>());
     await controller.idle;
-    expect(controller.state, isA<LocalStoreReady>());
     final storeA = controller.store!;
     expect(storeA.accountId, a.id);
-    await storeA.queue.enqueue(
-      operation('op-c-1', activeRanch(), 'C rancho uno'),
-    );
-    await storeA.drafts.save(draft('borrador-c-1', activeRanch(), 'C uno'));
+    await _enqueue(storeA, ranchOne.id, 'C rancho uno');
+    await storeA.drafts.save(draft('borrador-c-1', ranchOne.id, 'C uno'));
+    final beforeAOne = await snapshot(storeA, ranchOne.id);
 
-    // Cambiar de rancho no reabre ni pierde nada.
-    expect(session.selectRanch(ranchTwo.id), isTrue);
-    await controller.idle;
-    expect(controller.store, same(storeA));
-    expect(storeA.isClosed, isFalse);
-    await storeA.queue.enqueue(
-      operation('op-c-2', activeRanch(), 'C rancho dos'),
+    // Cada cambio de ámbito invalida la apertura anterior, sin perder datos.
+    final aTwo = await select(ranchTwo);
+    expect(aTwo, isNot(same(storeA)));
+    expect(storeA.isClosed, isTrue);
+    await expectLater(
+      storeA.queue.pending(ranchOne.id),
+      throwsA(isA<LocalAccessDenied>()),
     );
-    await storeA.drafts.save(draft('borrador-c-2', activeRanch(), 'C dos'));
-    expect(session.selectRanch(ranchOne.id), isTrue);
-    await controller.idle;
-    expect(controller.store, same(storeA));
-    expect(await storeA.queue.pendingCountsByRanch(), {
-      ranchOne.id: 1,
-      ranchTwo.id: 1,
-    });
-    expect(openedFor, [a.id]);
-    final beforeA = await snapshot(storeA);
+    await _enqueue(aTwo, ranchTwo.id, 'C rancho dos');
+    await aTwo.drafts.save(draft('borrador-c-2', ranchTwo.id, 'C dos'));
+    final beforeATwo = await snapshot(aTwo, ranchTwo.id);
+    expect(beforeATwo['conteos'], {ranchTwo.id: 1});
+    final aOne = await select(ranchOne);
+    expect(aTwo.isClosed, isTrue);
+    expect(await snapshot(aOne, ranchOne.id), beforeAOne);
+    expect(beforeAOne['conteos'], {ranchOne.id: 1});
 
-    // Cerrar sesión: deja de exponerse de inmediato y se cierra.
     session.clear();
     expect(controller.state, isA<LocalStoreClosed>());
     expect(controller.store, isNull);
     await controller.idle;
-    expect(storeA.isClosed, isTrue);
+    expect(aOne.isClosed, isTrue);
 
-    // Sesión B → almacenamiento de B, sin nada de A.
     establish(b);
     await controller.idle;
-    final storeB = controller.store!;
-    expect(storeB.accountId, b.id);
-    await expectEmpty(storeB);
-    await storeB.queue.enqueue(operation('op-d-1', ranchOne.id, 'D uno'));
-    await storeB.drafts.save(draft('borrador-d-1', ranchTwo.id, 'D dos'));
-    final beforeB = await snapshot(storeB);
+    final bOne = controller.store!;
+    expect(bOne.accountId, b.id);
+    await expectEmpty(bOne, ranchOne.id);
+    final bOnly = await _enqueue(bOne, ranchOne.id, 'D uno');
+    final beforeBOne = await snapshot(bOne, ranchOne.id);
+    final bTwo = await select(ranchTwo);
+    await expectEmpty(bTwo, ranchTwo.id);
+    await bTwo.drafts.save(draft('borrador-d-1', ranchTwo.id, 'D dos'));
+    final beforeBTwo = await snapshot(bTwo, ranchTwo.id);
 
-    // De B directamente a A (sin cerrar sesión entre medio).
     establish(a);
     expect(controller.state, isA<LocalStoreOpening>());
     expect(controller.store, isNull);
     await controller.idle;
-    expect(storeB.isClosed, isTrue);
+    expect(bTwo.isClosed, isTrue);
     final backA = controller.store!;
     expect(backA.accountId, a.id);
-    expect(backA, isNot(same(storeA)));
-    expect(await snapshot(backA), beforeA);
-    expect(await backA.queue.find(ranchOne.id, 'op-d-1'), isNull);
+    expect(await snapshot(backA, ranchOne.id), beforeAOne);
+    expect(await backA.queue.find(ranchOne.id, bOnly), isNull);
+    expect(await snapshot(await select(ranchTwo), ranchTwo.id), beforeATwo);
 
-    // Y de vuelta a B: sigue con lo suyo.
     establish(b);
     await controller.idle;
-    expect(await snapshot(controller.store!), beforeB);
-    expect(openedFor, [a.id, b.id, a.id, b.id]);
+    expect(await snapshot(controller.store!, ranchOne.id), beforeBOne);
+    expect(await snapshot(await select(ranchTwo), ranchTwo.id), beforeBTwo);
+    expect(openedFor, [a.id, a.id, a.id, b.id, b.id, a.id, a.id, b.id, b.id]);
     expect(controller.state, isA<LocalStoreReady>());
   });
 }

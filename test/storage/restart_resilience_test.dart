@@ -11,7 +11,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
 import 'package:ovimobile/storage/local_store.dart';
-import 'package:ovimobile/storage/local_store_failure.dart';
 import 'package:ovimobile/storage/operation_queue.dart';
 import 'package:path/path.dart' as p;
 
@@ -24,7 +23,7 @@ const draftId = 'borrador-ficticio-reinicio';
 Draft draftAt(int step) => Draft(
   draftId: draftId,
   ranchId: ranch,
-  kind: 'PARTO_PRUEBA',
+  kind: 'BIRTH_CREATE',
   payload: {'paso': step, 'nota': 'borrador ficticio'},
 );
 
@@ -59,6 +58,19 @@ Future<int> rawOperationCount(FakePhone phone) async {
   }
 }
 
+Future<LocalStore> openScope(FakePhone phone) async {
+  final store = await phone.factory().open(account);
+  bindDraftAccess(
+    store,
+    ranch,
+    allows: (permission) =>
+        permission.ranchId == ranch &&
+        (permission.section == 'weights' ||
+            permission.section == 'reproduction'),
+  );
+  return store;
+}
+
 void main() {
   late FakePhone phone;
 
@@ -70,75 +82,75 @@ void main() {
     await phone.dispose();
   });
 
-  group('Mismo operation_id repetido 20 veces (RNF-07)', () {
-    test(
-      'en secuencia: una sola fila y 19 rechazos sin sobrescribir',
-      () async {
-        final store = await phone.factory().open(account);
-        addTearDown(store.close);
+  group('Misma intención repetida 20 veces (RNF-07)', () {
+    test('en secuencia: un UUID, una fila y sin sobrescribir', () async {
+      final store = await openScope(phone);
+      addTearDown(store.close);
+      final intent = await store.queue.registerIntent(ranch, 'WEIGHT_CREATE');
+      final capture = fakeOperation(payload: payloadFor(1));
 
-        var accepted = 0;
-        var duplicates = 0;
-        for (var attempt = 1; attempt <= 20; attempt++) {
-          try {
-            await store.queue.enqueue(
-              fakeOperation(
-                'op-repetida',
-                payload: {'intento': attempt, 'nota': 'dato ficticio'},
-              ),
-            );
-            accepted++;
-          } on DuplicateOperation catch (error) {
-            expect(error.operationId, 'op-repetida');
-            duplicates++;
-          }
-        }
-        expect(accepted, 1);
-        expect(duplicates, 19);
-        expect(await store.queue.pendingCount(ranch), 1);
-        expect(await rawOperationCount(phone), 1);
-        final op = await store.queue.find(ranch, 'op-repetida');
-        expect(op!.payload, {'intento': 1, 'nota': 'dato ficticio'});
-        expect(op.state, OperationState.onDevice);
-      },
-    );
+      final ids = [
+        for (var attempt = 0; attempt < 20; attempt++)
+          await store.queue.promoteIntent(intent, capture),
+      ];
+      expect(ids.toSet(), hasLength(1));
+      await expectLater(
+        store.queue.promoteIntent(
+          intent,
+          fakeOperation(payload: payloadFor(2)),
+        ),
+        throwsA(isA<CaptureIntentConflict>()),
+      );
+      expect(await store.queue.pendingCount(ranch), 1);
+      expect(await rawOperationCount(phone), 1);
+      final operation = await store.queue.find(ranch, ids.first);
+      expect(operation!.payload, payloadFor(1));
+      expect(operation.state, OperationState.onDevice);
+    });
 
-    test('tras cerrar y reabrir, 20 reintentos más se rechazan', () async {
-      final factory = phone.factory();
-      final first = await factory.open(account);
-      await first.queue.enqueue(fakeOperation('op-repetida'));
+    test('tras cerrar y reabrir, 20 reintentos conservan el UUID', () async {
+      final first = await openScope(phone);
+      final intent = await first.queue.registerIntent(ranch, 'WEIGHT_CREATE');
+      final capture = fakeOperation();
+      final id = await first.queue.promoteIntent(intent, capture);
       await first.close();
 
-      final reopened = await factory.open(account);
+      final reopened = await openScope(phone);
       addTearDown(reopened.close);
-      for (var attempt = 1; attempt <= 20; attempt++) {
-        await expectLater(
-          reopened.queue.enqueue(fakeOperation('op-repetida')),
-          throwsA(isA<DuplicateOperation>()),
-        );
+      final recovered = await reopened.queue.findIntent(
+        ranch,
+        'WEIGHT_CREATE',
+        intent,
+      );
+      expect(recovered?.operationId, id);
+      for (var attempt = 0; attempt < 20; attempt++) {
+        expect(await reopened.queue.promoteIntent(intent, capture), id);
       }
       expect(await reopened.queue.pendingCount(ranch), 1);
       expect(await rawOperationCount(phone), 1);
     });
 
-    test('20 intentos simultáneos: uno se guarda y 19 se rechazan', () async {
-      final store = await phone.factory().open(account);
+    test('20 capturas simultáneas con contenido distinto: una gana', () async {
+      final store = await openScope(phone);
       addTearDown(store.close);
+      final intent = await store.queue.registerIntent(ranch, 'WEIGHT_CREATE');
 
       final outcomes = await Future.wait([
         for (var attempt = 1; attempt <= 20; attempt++)
           store.queue
-              .enqueue(
-                fakeOperation(
-                  'op-simultanea',
-                  payload: {'intento': attempt, 'nota': 'dato ficticio'},
-                ),
+              .promoteIntent(
+                intent,
+                fakeOperation(payload: payloadFor(attempt)),
               )
-              .then<Object?>((_) => 'guardada')
+              .then<Object?>((id) => (id: id, attempt: attempt))
               .catchError((Object error) => error),
       ]);
-      expect(outcomes.where((o) => o == 'guardada'), hasLength(1));
-      expect(outcomes.whereType<DuplicateOperation>(), hasLength(19));
+      expect(outcomes.whereType<CaptureIntentConflict>(), hasLength(19));
+      final winner = outcomes.whereType<({String id, int attempt})>().single;
+      expect(
+        (await store.queue.find(ranch, winner.id))!.payload,
+        payloadFor(winner.attempt),
+      );
       expect(await rawOperationCount(phone), 1);
     });
   });
@@ -147,22 +159,24 @@ void main() {
     test(
       'una conexión nueva al mismo archivo ve la cola y el borrador completos',
       () async {
-        final writer = await phone.factory().open(account);
+        final writer = await openScope(phone);
         addTearDown(writer.close); // solo al final; nunca antes de leer
+        final ids = <String>[];
         for (var n = 1; n <= 10; n++) {
           await writer.drafts.save(draftAt(n));
-          await writer.queue.enqueue(
-            fakeOperation('op-$n', payload: payloadFor(n)),
+          ids.add(
+            await enqueueTestOperation(
+              writer.queue,
+              fakeOperation(payload: payloadFor(n)),
+            ),
           );
         }
 
         // Sin cerrar `writer`: otra fábrica abre una conexión nueva.
-        final reader = await phone.factory().open(account);
+        final reader = await openScope(phone);
         addTearDown(reader.close);
         final pending = await reader.queue.pending(ranch);
-        expect(pending.map((o) => o.operationId), [
-          for (var n = 1; n <= 10; n++) 'op-$n',
-        ]);
+        expect(pending.map((o) => o.operationId), ids);
         for (final (i, op) in pending.indexed) {
           expect(op.payload, payloadFor(i + 1));
           expect(op.state, OperationState.onDevice);
@@ -174,24 +188,28 @@ void main() {
     test(
       'la copia del disco tomada sin cerrar conserva todo lo guardado',
       () async {
-        final store = await phone.factory().open(account);
+        final store = await openScope(phone);
         addTearDown(store.close);
+        final ids = <String>[];
         for (var n = 1; n <= 10; n++) {
           await store.drafts.save(draftAt(n));
-          await store.queue.enqueue(
-            fakeOperation('op-$n', payload: payloadFor(n)),
+          ids.add(
+            await enqueueTestOperation(
+              store.queue,
+              fakeOperation(payload: payloadFor(n)),
+            ),
           );
         }
 
         // Lo que hay en disco ahora es lo que sobreviviría a matar el proceso.
         final crashed = await copyDiskOf(phone);
         addTearDown(crashed.dispose);
-        final recovered = await crashed.factory().open(account);
+        final recovered = await openScope(crashed);
         addTearDown(recovered.close);
         final pending = await recovered.queue.pending(ranch);
         expect(pending, hasLength(10));
         for (final (i, op) in pending.indexed) {
-          expect(op.operationId, 'op-${i + 1}');
+          expect(op.operationId, ids[i]);
           expect(op.payload, payloadFor(i + 1));
         }
         expect(
@@ -204,11 +222,15 @@ void main() {
     test(
       'una transacción interrumpida a medias no deja operaciones parciales',
       () async {
-        final store = await phone.factory().open(account);
+        final store = await openScope(phone);
         addTearDown(store.close);
+        final ids = <String>[];
         for (var n = 1; n <= 3; n++) {
-          await store.queue.enqueue(
-            fakeOperation('op-$n', payload: payloadFor(n)),
+          ids.add(
+            await enqueueTestOperation(
+              store.queue,
+              fakeOperation(payload: payloadFor(n)),
+            ),
           );
         }
 
@@ -226,7 +248,7 @@ void main() {
                 'operation_id': 'op-$n',
                 'ranch_id': ranch,
                 'device_id': 'dispositivo-ficticio-1',
-                'kind': 'PESO_PRUEBA',
+                'kind': 'WEIGHT_CREATE',
                 'payload': '{"seq":$n,"relleno":"$relleno"}',
                 'state': 'ON_DEVICE',
                 'created_at': '2026-11-19T12:00:00.000Z',
@@ -241,20 +263,19 @@ void main() {
         addTearDown(crashed.dispose);
 
         // La copia «tras el cierre abrupto» solo tiene lo confirmado.
-        final recovered = await crashed.factory().open(account);
+        final recovered = await openScope(crashed);
         addTearDown(recovered.close);
         expect(
           (await recovered.queue.pending(ranch)).map((o) => o.operationId),
-          ['op-1', 'op-2', 'op-3'],
+          ids,
         );
         expect(await recovered.queue.pendingCount(ranch), 3);
 
         // Y el archivo original, tras la reversión, tampoco.
-        expect((await store.queue.pending(ranch)).map((o) => o.operationId), [
-          'op-1',
-          'op-2',
-          'op-3',
-        ]);
+        expect(
+          (await store.queue.pending(ranch)).map((o) => o.operationId),
+          ids,
+        );
         expect(await rawOperationCount(phone), 3);
       },
     );
