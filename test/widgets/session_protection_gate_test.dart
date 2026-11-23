@@ -60,7 +60,7 @@ void main() {
   );
 
   testWidgets(
-    'never mounts protected content while locked and locks on resume',
+    'waits for initial unlock and retains hidden content on later locks',
     (tester) async {
       await tester.pumpWidget(app(metadata: authorization));
       expect(find.text('Sesión bloqueada'), findsOneWidget);
@@ -74,7 +74,11 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
       expect(find.text('Contenido protegido'), findsNothing);
-      expect(contentDisposals, 1);
+      expect(contentDisposals, 0);
+      expect(
+        find.text('Contenido protegido', skipOffstage: false),
+        findsOneWidget,
+      );
       final buildsWhilePaused = contentBuilds;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       clock.elapsed = const Duration(minutes: 5);

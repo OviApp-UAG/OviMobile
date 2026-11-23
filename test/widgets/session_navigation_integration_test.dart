@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/app.dart';
@@ -231,8 +232,124 @@ void main() {
     expect(checked, [true, false, false]);
   });
 
+  for (final transition in [
+    'same session',
+    'account',
+    'ranch',
+    'new session',
+  ]) {
+    testWidgets('protected form across $transition', (tester) async {
+      establish();
+      BuildContext? formContext;
+      var executions = 0;
+      void runProtectedAction() {
+        if (SessionNavigationScope.allows(formContext!, _consult)) executions++;
+      }
+
+      await tester.pumpWidget(
+        app(
+          read: (identity) async => _grant(
+            identity,
+            permissions: {
+              _consult,
+              (
+                ranchId: ranchTwo.id,
+                section: 'animals',
+                capability: OfflineCapability.consult,
+              ),
+            },
+          ),
+          actions: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (context) {
+                    formContext = context;
+                    return _TestForm(onExecute: runProtectedAction);
+                  },
+                ),
+              ),
+              child: const Text('Abrir formulario'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await unlockTestSession(tester);
+      await tester.tap(find.text('Abrir formulario'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.enterText(find.byType(TextField), 'BORRADOR-A');
+      await tester.pump();
+      final original = formContext!;
+      final actionPosition = tester.getCenter(find.text('Ejecutar consulta'));
+      expect(find.bySemanticsLabel('Ejecutar consulta'), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isTrue);
+      runProtectedAction();
+      expect(executions, 1);
+
+      final gesture = await tester.startGesture(actionPosition);
+      clock.elapsed = const Duration(minutes: 5);
+      await tester.pump(const Duration(minutes: 5));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(original.mounted, isTrue);
+      expect(find.text('Sesión bloqueada'), findsOneWidget);
+      expect(find.text('BORRADOR-A'), findsNothing);
+      expect(find.bySemanticsLabel('Ejecutar consulta'), findsNothing);
+      expect(tester.testTextInput.isVisible, isFalse);
+      final field = tester.widget<EditableText>(
+        find.byType(EditableText, skipOffstage: false),
+      );
+      expect(field.focusNode.hasFocus, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.tapAt(actionPosition);
+      await tester.pumpAndSettle();
+      expect(find.text('Sesión bloqueada'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(original.mounted, isTrue);
+      expect(field.focusNode.hasFocus, isFalse);
+      runProtectedAction();
+      expect(executions, 1);
+
+      if (transition == 'same session') {
+        await unlockTestSession(tester);
+        expect(find.text('BORRADOR-A'), findsOneWidget);
+        expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+        await tester.tap(find.text('Ejecutar consulta'));
+        expect(executions, 2);
+        return;
+      }
+
+      switch (transition) {
+        case 'account':
+          establish(_accountB);
+        case 'ranch':
+          expect(session.selectRanch(ranchTwo.id), isTrue);
+        case 'new session':
+          establish();
+      }
+      await tester.pumpAndSettle();
+      expect(original.mounted, isFalse);
+      await unlockTestSession(tester);
+      if (transition == 'ranch') {
+        expect(find.text('Rancho activo: Rancho Ficticio Dos'), findsOneWidget);
+      }
+      expect(find.text('Abrir formulario'), findsOneWidget);
+      expect(find.text('BORRADOR-A', skipOffstage: false), findsNothing);
+      await tester.tap(find.text('Abrir formulario'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+        isEmpty,
+      );
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+    });
+  }
+
   testWidgets(
-    'background inactivity disposes the protected route and root dialog',
+    'temporary lock hides the protected route and dialog and blocks platform back',
     (tester) async {
       establish();
       BuildContext? routeContext;
@@ -282,23 +399,61 @@ void main() {
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
-      expect(routeContext!.mounted, isFalse);
-      expect(dialogContext!.mounted, isFalse);
+      expect(routeContext!.mounted, isTrue);
+      expect(dialogContext!.mounted, isTrue);
+      expect(find.text('Diálogo protegido'), findsNothing);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       clock.elapsed = const Duration(minutes: 5);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(find.text('Sesión bloqueada'), findsOneWidget);
-      expect(find.text('Diálogo protegido', skipOffstage: false), findsNothing);
+      expect(find.text('Diálogo protegido'), findsNothing);
       expect(SessionNavigationScope.allows(routeContext!, _consult), isFalse);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(dialogContext!.mounted, isTrue);
       await unlockTestSession(tester);
-      expect(find.text('Abrir consulta'), findsOneWidget);
-      expect(find.text('Abrir diálogo', skipOffstage: false), findsNothing);
+      expect(find.text('Diálogo protegido'), findsOneWidget);
+      expect(SessionNavigationScope.allows(routeContext!, _consult), isTrue);
     },
   );
 }
 
-OfflineAuthorizationMetadata _grant(OfflineIdentity identity) {
+class _TestForm extends StatefulWidget {
+  const _TestForm({required this.onExecute});
+
+  final VoidCallback onExecute;
+
+  @override
+  State<_TestForm> createState() => _TestFormState();
+}
+
+class _TestFormState extends State<_TestForm> {
+  bool _selected = false;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Column(
+      children: [
+        const TextField(),
+        Checkbox(
+          value: _selected,
+          onChanged: (value) => setState(() => _selected = value!),
+        ),
+        const Spacer(),
+        TextButton(
+          onPressed: widget.onExecute,
+          child: const Text('Ejecutar consulta'),
+        ),
+      ],
+    ),
+  );
+}
+
+OfflineAuthorizationMetadata _grant(
+  OfflineIdentity identity, {
+  Set<OfflinePermission> permissions = const {_consult},
+}) {
   final reference = DateTime.utc(2026, 11, 19);
   return OfflineAuthorizationMetadata(
     authorization: OfflineAuthorization(
@@ -306,7 +461,7 @@ OfflineAuthorizationMetadata _grant(OfflineIdentity identity) {
       identity: identity,
       serverReferenceAt: reference,
       expiresAt: reference.add(const Duration(days: 7)),
-      permissions: {_consult},
+      permissions: permissions,
     ),
     referenceReading: const MonotonicReading(Duration.zero, 'test'),
   );

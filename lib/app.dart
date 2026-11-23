@@ -90,6 +90,8 @@ class _OviAppState extends State<OviApp> {
   late final LocalStoreController _localStore;
   late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
+  int? _navigatorGeneration;
+  late ProtectedBackGuard _backGuard;
 
   @override
   void initState() {
@@ -140,46 +142,55 @@ class _OviAppState extends State<OviApp> {
           controller: _connection,
           child: ListenableBuilder(
             listenable: _navigation,
-            builder: (context, _) => MaterialApp(
-              key: ValueKey(_navigation.generation),
-              title: 'OviApp',
-              debugShowCheckedModeBanner: false,
-              // La aplicación solo existe en español de México: también las
-              // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
-              // para lectores de pantalla) deben salir en ese idioma.
-              locale: oviLocale,
-              supportedLocales: const [oviLocale],
-              localizationsDelegates: GlobalMaterialLocalizations.delegates,
-              theme: buildOviTheme(),
-              builder: (context, navigator) {
-                if (!_navigation.hasSession) return navigator!;
-                final identity = _navigation.identity;
-                final permission = _navigation.shellPermission;
-                if (identity == null || permission == null) {
-                  return const OfflineAccessBlockedPage(
-                    status: OfflineAccessStatus.unverifiable,
+            builder: (context, _) {
+              final generation = _navigation.generation;
+              if (_navigatorGeneration != generation) {
+                _navigatorGeneration = generation;
+                _backGuard = ProtectedBackGuard();
+              }
+              return MaterialApp(
+                key: ValueKey(generation),
+                navigatorObservers: [_backGuard],
+                title: 'OviApp',
+                debugShowCheckedModeBanner: false,
+                // La aplicación solo existe en español de México: también las
+                // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
+                // para lectores de pantalla) deben salir en ese idioma.
+                locale: oviLocale,
+                supportedLocales: const [oviLocale],
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                theme: buildOviTheme(),
+                builder: (context, navigator) {
+                  if (!_navigation.hasSession) return navigator!;
+                  final identity = _navigation.identity;
+                  final permission = _navigation.shellPermission;
+                  if (identity == null || permission == null) {
+                    return const OfflineAccessBlockedPage(
+                      status: OfflineAccessStatus.unverifiable,
+                    );
+                  }
+                  return SessionProtectionGate(
+                    controller: _navigation.protection,
+                    backGuard: _backGuard,
+                    policy: _navigation.policy,
+                    identity: identity,
+                    permission: permission,
+                    metadata: _navigation.metadata,
+                    contentBuilder: (_) => SessionNavigationScope(
+                      coordinator: _navigation,
+                      child: navigator!,
+                    ),
                   );
-                }
-                return SessionProtectionGate(
-                  controller: _navigation.protection,
-                  policy: _navigation.policy,
-                  identity: identity,
-                  permission: permission,
-                  metadata: _navigation.metadata,
-                  contentBuilder: (_) => SessionNavigationScope(
-                    coordinator: _navigation,
-                    child: navigator!,
-                  ),
-                );
-              },
-              home: AppShell(
-                destinations: widget.welcomeActions == null
-                    ? null
-                    : buildAppDestinations(
-                        welcomeActions: widget.welcomeActions,
-                      ),
-              ),
-            ),
+                },
+                home: AppShell(
+                  destinations: widget.welcomeActions == null
+                      ? null
+                      : buildAppDestinations(
+                          welcomeActions: widget.welcomeActions,
+                        ),
+                ),
+              );
+            },
           ),
         ),
       ),
