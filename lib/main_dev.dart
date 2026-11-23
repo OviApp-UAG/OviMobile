@@ -8,6 +8,10 @@ import 'auth/contact_change_page.dart';
 import 'auth/preview_account_security_services.dart';
 import 'auth/preview_auth_services.dart';
 import 'auth/recovery_page.dart';
+import 'features/births/birth_capture_page.dart';
+import 'features/births/birth_draft.dart';
+import 'session/session_controller.dart';
+import 'session/session_models.dart';
 
 void main({PreviewEvidenceSink? evidenceSink}) {
   runApp(
@@ -53,9 +57,82 @@ class _PreviewActions extends StatelessWidget {
           onPressed: () => _openSecurity(context, changeContact: true),
           child: const Text('Demostrar cambio de contacto'),
         ),
+        TextButton(
+          onPressed: () => _openBirthPreview(context),
+          child: const Text('Demostrar registro de parto'),
+        ),
       ],
     );
   }
+
+  Future<void> _openBirthPreview(BuildContext context) async {
+    final current = SessionScope.of(context).state;
+    final demoSession = current is NoSession ? _birthDemoSession() : null;
+    final session = demoSession?.state ?? current;
+    if (session is! ActiveSession ||
+        session.activeRanch == null ||
+        !session.effectivePermissions.contains('reproduction.capture')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Selecciona un rancho con permiso de captura.'),
+        ),
+      );
+      return;
+    }
+    final scope = (
+      accountId: session.account.id,
+      ranchId: session.activeRanch!.id,
+    );
+    const motherId = 'demo-mother-1';
+    final preview = BirthCapturePage(
+      key: ValueKey(scope),
+      scope: scope,
+      mothers: [
+        (scope: scope, id: motherId, label: 'Madre de ejemplo 001'),
+        (scope: scope, id: 'demo-mother-2', label: 'Madre de ejemplo 002'),
+      ],
+      pregnancies: [
+        (
+          scope: scope,
+          id: 'demo-pregnancy-1',
+          motherId: motherId,
+          label: 'Gestación de ejemplo 001',
+          fatherId: 'demo-sire-a',
+          fatherLabel: 'Semental A',
+          certainty: PaternityCertainty.documented,
+        ),
+      ],
+      breeds: const {'PELIBUEY': 'Pelibuey'},
+      colors: const {'BLANCO': 'Blanco'},
+    );
+    final route = MaterialPageRoute<void>(
+      builder: (_) => demoSession == null
+          ? preview
+          : SessionScope(controller: demoSession, child: preview),
+    );
+    try {
+      await Navigator.of(context).push<void>(route);
+      await route.completed;
+    } finally {
+      demoSession?.dispose();
+    }
+  }
+
+  SessionController _birthDemoSession() => SessionController()
+    ..establish(
+      account: const Account(
+        id: 'demo-birth-account',
+        name: 'Cuenta de ejemplo',
+      ),
+      memberships: [
+        RanchMembership(
+          ranch: const Ranch(id: 'demo-birth-ranch', name: 'Rancho de ejemplo'),
+          profile: 'OWNER',
+          permissions: const {'reproduction.capture'},
+          status: MembershipStatus.active,
+        ),
+      ],
+    );
 
   void _openAuth(BuildContext context, {required bool register}) {
     const services = PreviewAuthServices();
