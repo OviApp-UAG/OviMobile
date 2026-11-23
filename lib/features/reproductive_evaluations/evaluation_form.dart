@@ -73,12 +73,26 @@ final class EvaluationForm {
         parsed.day == parts[2];
   }
 
+  static String? dateError(String date, String? ranchToday) {
+    final value = date.trim();
+    if (!_validDate(value)) {
+      return 'Ingresa una fecha válida con formato AAAA-MM-DD.';
+    }
+    if (ranchToday == null || !_validDate(ranchToday)) {
+      return 'No se pudo determinar el día actual del rancho.';
+    }
+    // Calendar labels are validated, zero-padded ISO dates, not instants.
+    return value.compareTo(ranchToday) > 0
+        ? 'La fecha de una evaluación realizada no puede ser futura.'
+        : null;
+  }
+
   Map<EvaluationField, String> validate(
     EvaluationScope scope,
-    Iterable<ScopedEvaluationProfessional> professionals,
-  ) => {
-    if (!_validDate(date.trim()))
-      EvaluationField.date: 'Ingresa una fecha válida con formato AAAA-MM-DD.',
+    Iterable<ScopedEvaluationProfessional> professionals, {
+    required String? ranchToday,
+  }) => {
+    EvaluationField.date: ?dateError(date, ranchToday),
     if (effectiveTime case final value? when !_timeFormat.hasMatch(value))
       EvaluationField.time: 'Ingresa HH:MM:SS con Z o desplazamiento ±HH:MM.',
     if (!professionalsForScope(

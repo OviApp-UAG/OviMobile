@@ -10,6 +10,11 @@ typedef EvaluationAuthorization = EvaluationAccess Function(
   EvaluationScope scope,
 );
 
+/// Returns today's YYYY-MM-DD in the requested ranch, or null if unavailable.
+/// Local previews inject it. Production integration must resolve the ranch's
+/// calendar day from its authoritative time and zone, not the device locale.
+typedef RanchToday = String? Function(String ranchId);
+
 /// Isolated local preview. The caller supplies an animal scope, fictitious data
 /// and an explicit authorization policy. This page does not persist or send data.
 class EvaluationPreviewPage extends StatelessWidget {
@@ -19,6 +24,7 @@ class EvaluationPreviewPage extends StatelessWidget {
     required this.scope,
     required this.authorization,
     required this.professionals,
+    required this.ranchToday,
     this.examples = const [],
     this.authorizationChanges,
   });
@@ -27,6 +33,7 @@ class EvaluationPreviewPage extends StatelessWidget {
   final EvaluationScope scope;
   final EvaluationAuthorization authorization;
   final List<ScopedEvaluationProfessional> professionals;
+  final RanchToday ranchToday;
   final List<ExampleEvaluation> examples;
   final Listenable? authorizationChanges;
 
@@ -56,6 +63,7 @@ class EvaluationPreviewPage extends StatelessWidget {
           scope: scope,
           examples: examples,
           professionals: professionals,
+          ranchToday: ranchToday,
           canRegister: access == EvaluationAccess.professionalRegistration,
           checkAccess: _access,
         );
@@ -70,6 +78,7 @@ class _Preview extends StatefulWidget {
     required this.scope,
     required this.examples,
     required this.professionals,
+    required this.ranchToday,
     required this.canRegister,
     required this.checkAccess,
   });
@@ -77,6 +86,7 @@ class _Preview extends StatefulWidget {
   final EvaluationScope scope;
   final List<ExampleEvaluation> examples;
   final List<ScopedEvaluationProfessional> professionals;
+  final RanchToday ranchToday;
   final bool canRegister;
   final EvaluationAccess Function() checkAccess;
 
@@ -121,6 +131,7 @@ class _PreviewState extends State<_Preview> {
         _CaptureForm(
           scope: widget.scope,
           professionals: widget.professionals,
+          ranchToday: widget.ranchToday,
           onReview: (form, professional) {
             if (widget.checkAccess() !=
                 EvaluationAccess.professionalRegistration) {
@@ -177,12 +188,14 @@ class _CaptureForm extends StatefulWidget {
   const _CaptureForm({
     required this.scope,
     required this.professionals,
+    required this.ranchToday,
     required this.onReview,
   });
 
   final EvaluationScope scope;
 
   final List<ScopedEvaluationProfessional> professionals;
+  final RanchToday ranchToday;
   final bool Function(EvaluationForm, EvaluationProfessional) onReview;
 
   @override
@@ -227,7 +240,11 @@ class _CaptureFormState extends State<_CaptureForm> {
       protocol: _protocol.text,
       observations: _observations.text,
     );
-    final errors = form.validate(widget.scope, widget.professionals);
+    final errors = form.validate(
+      widget.scope,
+      widget.professionals,
+      ranchToday: widget.ranchToday(widget.scope.ranchId),
+    );
     setState(() {
       _errors = errors;
       _reviewError = null;
@@ -249,10 +266,12 @@ class _CaptureFormState extends State<_CaptureForm> {
     TextEditingController controller, {
     String? hint,
     int lines = 1,
+    ValueChanged<String>? onChanged,
   }) => TextField(
     key: ValueKey(field),
     controller: controller,
     maxLines: lines,
+    onChanged: onChanged,
     decoration: InputDecoration(
       labelText: label,
       hintText: hint,
@@ -269,6 +288,23 @@ class _CaptureFormState extends State<_CaptureForm> {
         'Fecha efectiva',
         _date,
         hint: 'AAAA-MM-DD',
+        onChanged: (value) {
+          if (value.trim().length < 10 &&
+              !_errors.containsKey(EvaluationField.date)) {
+            return;
+          }
+          final error = EvaluationForm.dateError(
+            value,
+            widget.ranchToday(widget.scope.ranchId),
+          );
+          setState(() {
+            if (error == null) {
+              _errors.remove(EvaluationField.date);
+            } else {
+              _errors[EvaluationField.date] = error;
+            }
+          });
+        },
       ),
       _textInput(
         EvaluationField.time,

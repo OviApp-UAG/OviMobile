@@ -33,6 +33,9 @@ const professionals = <ScopedEvaluationProfessional>[
 ];
 const recordButton = 'Registrar evaluación de prueba';
 const reviewButton = 'Agregar al historial de prueba';
+const testRanchToday = '2026-02-11';
+const futureDateError =
+    'La fecha de una evaluación realizada no puede ser futura.';
 
 ExampleEvaluation example(EvaluationScope scope, String observations) =>
     ExampleEvaluation(
@@ -100,10 +103,34 @@ Future<void> fill(
 }
 
 void main() {
+  test('completed evaluations use the ranch calendar day', () {
+    for (final date in ['2026-02-11', '2026-02-10', '2024-02-29']) {
+      expect(
+        EvaluationForm.dateError(date, testRanchToday),
+        isNull,
+        reason: date,
+      );
+    }
+    expect(
+      EvaluationForm.dateError('2026-02-12', testRanchToday),
+      futureDateError,
+    );
+    expect(
+      EvaluationForm.dateError('2026-02-29', testRanchToday),
+      'Ingresa una fecha válida con formato AAAA-MM-DD.',
+    );
+    for (final reference in [null, '2026-02-30']) {
+      expect(
+        EvaluationForm.dateError('2026-02-10', reference),
+        'No se pudo determinar el día actual del rancho.',
+      );
+    }
+  });
+
   test('required inputs, calendar dates, protocol length and authorized professional', () {
     const empty = EvaluationForm(date: '', protocol: ' ', observations: '');
     expect(
-      empty.validate(scope, professionals).keys,
+      empty.validate(scope, professionals, ranchToday: testRanchToday).keys,
       unorderedEquals([
         EvaluationField.date,
         EvaluationField.professional,
@@ -120,7 +147,7 @@ void main() {
       observations: 'Observación',
     );
     expect(
-      invalid.validate(scope, professionals).keys,
+      invalid.validate(scope, professionals, ranchToday: testRanchToday).keys,
       unorderedEquals([
         EvaluationField.date,
         EvaluationField.professional,
@@ -147,7 +174,7 @@ void main() {
       );
       expect(form.effectiveTime, time.isEmpty ? null : time);
       expect(
-        form.validate(scope, professionals).keys,
+        form.validate(scope, professionals, ranchToday: testRanchToday).keys,
         time.isEmpty || time.endsWith('00-06:00') || time == '12:30:00Z'
             ? isEmpty
             : [EvaluationField.time],
@@ -172,7 +199,7 @@ void main() {
       );
       expect(
         form
-            .validate(scope, professionals)
+            .validate(scope, professionals, ranchToday: testRanchToday)
             .containsKey(EvaluationField.observations),
         !valid,
       );
@@ -187,20 +214,40 @@ void main() {
       protocol: 'Referencia ficticia',
       observations: 'Observación',
     );
-    expect(form(professional.id).validate(scope, professionals), isEmpty);
-    expect(form(professionalB.id).validate(otherRanch, professionals), isEmpty);
-    expect(form(professionalB.id).validate(scope, professionals).keys, [
-      EvaluationField.professional,
-    ]);
-    expect(form(professional.id).validate(otherRanch, professionals).keys, [
-      EvaluationField.professional,
-    ]);
-    expect(form(professionalC.id).validate(scope, professionals).keys, [
-      EvaluationField.professional,
-    ]);
-    expect(form(professional.id).validate(scope, const []).keys, [
-      EvaluationField.professional,
-    ]);
+    expect(
+      form(professional.id)
+          .validate(scope, professionals, ranchToday: testRanchToday),
+      isEmpty,
+    );
+    expect(
+      form(professionalB.id)
+          .validate(otherRanch, professionals, ranchToday: testRanchToday),
+      isEmpty,
+    );
+    expect(
+      form(professionalB.id)
+          .validate(scope, professionals, ranchToday: testRanchToday)
+          .keys,
+      [EvaluationField.professional],
+    );
+    expect(
+      form(professional.id)
+          .validate(otherRanch, professionals, ranchToday: testRanchToday)
+          .keys,
+      [EvaluationField.professional],
+    );
+    expect(
+      form(professionalC.id)
+          .validate(scope, professionals, ranchToday: testRanchToday)
+          .keys,
+      [EvaluationField.professional],
+    );
+    expect(
+      form(professional.id)
+          .validate(scope, const [], ranchToday: testRanchToday)
+          .keys,
+      [EvaluationField.professional],
+    );
   });
 
   late SessionController session;
@@ -221,6 +268,7 @@ void main() {
     WidgetTester tester, {
     EvaluationScope current = scope,
     List<ScopedEvaluationProfessional> roster = professionals,
+    RanchToday? ranchToday,
   }) async {
     await tester.binding.setSurfaceSize(const Size(800, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -232,6 +280,7 @@ void main() {
           authorization: (_, _) => authorization.value,
           authorizationChanges: authorization,
           professionals: roster,
+          ranchToday: ranchToday ?? (_) => testRanchToday,
           examples: [
             example(scope, 'Evaluación anterior del animal A'),
             example(otherAnimal, 'Evaluación del animal B'),
@@ -311,6 +360,63 @@ void main() {
             )
             .value,
         EvaluationResult.unfit,
+      );
+    },
+  );
+
+  testWidgets('confirmation revalidates the ranch day and preserves history', (
+    tester,
+  ) async {
+    var ranchToday = '2026-02-11';
+    final requestedRanches = <String>[];
+    await mount(
+      tester,
+      ranchToday: (ranchId) {
+        requestedRanches.add(ranchId);
+        return ranchToday;
+      },
+    );
+    await tapText(tester, recordButton);
+    await fill(tester);
+    expect(find.text(futureDateError), findsNothing);
+
+    // The host corrects its ranch-day reference while the form remains open.
+    ranchToday = '2026-02-10';
+    await tapText(tester, reviewButton);
+    expect(find.text(futureDateError), findsOneWidget);
+    expect(find.text('2026-02-11 · No apta'), findsNothing);
+    expect(
+      find.textContaining('Evaluación anterior del animal A'),
+      findsOneWidget,
+    );
+
+    // When the ranch reaches the effective date, retry without editing it.
+    ranchToday = '2026-02-11';
+    await tapText(tester, reviewButton);
+    expect(find.text('2026-02-11 · No apta'), findsOneWidget);
+    expect(
+      find.textContaining('Evaluación anterior del animal A'),
+      findsOneWidget,
+    );
+    expect(requestedRanches, isNotEmpty);
+    expect(requestedRanches.toSet(), {ranchA.id});
+  });
+
+  testWidgets(
+    'future dates show an error immediately and cannot enter history',
+    (tester) async {
+      await mount(tester);
+      await tapText(tester, recordButton);
+      await fill(tester);
+      await tester.enterText(field(EvaluationField.date), '2026-02-12');
+      await tester.pumpAndSettle();
+      expect(find.text(futureDateError), findsOneWidget);
+      await tapText(tester, reviewButton);
+      expect(find.text(futureDateError), findsOneWidget);
+      expect(find.text('2026-02-12 · No apta'), findsNothing);
+      expect(
+        find.textContaining('Evaluación anterior del animal A'),
+        findsOneWidget,
       );
     },
   );
