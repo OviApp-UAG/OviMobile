@@ -15,12 +15,32 @@ const _accountB = 'cuenta-ficticia-b';
 
 const _unknown = RanchCreationFailed(
   message: UserMessage(title: 'Título ficticio.', action: 'Acción ficticia.'),
-  outcomeUnknown: true,
+  kind: RanchCreationFailureKind.outcomeUnknown,
 );
 
 const _knownFailure = RanchCreationFailed(
   message: UserMessage(title: 'Título ficticio.', action: 'Acción ficticia.'),
-  outcomeUnknown: false,
+  kind: RanchCreationFailureKind.knownRejection,
+);
+
+final _forbidden = RanchCreationFailed(
+  message: describeErrorCode('PERMISSION_DENIED'),
+  kind: RanchCreationFailureKind.knownRejection,
+);
+
+final _notFound = RanchCreationFailed(
+  message: describeErrorCode('NOT_FOUND'),
+  kind: RanchCreationFailureKind.knownRejection,
+);
+
+final _rateLimited = RanchCreationFailed(
+  message: describeErrorCode('RATE_LIMITED'),
+  kind: RanchCreationFailureKind.retryLater,
+);
+
+final _accessExpired = RanchCreationFailed(
+  message: describeErrorCode('AUTHENTICATION_REQUIRED'),
+  kind: RanchCreationFailureKind.retryLater,
 );
 
 /// Servicio que lanza una excepción, como no debería hacerlo.
@@ -30,6 +50,16 @@ final class _ThrowingRanchService implements RanchService {
     RanchDraft draft, {
     required String operationId,
   }) async => throw Exception('fallo ficticio');
+}
+
+/// Servicio con un error de programación: lanza un [Error], no una
+/// [Exception].
+final class _ErrorRanchService implements RanchService {
+  @override
+  Future<RanchCreationResult> createRanch(
+    RanchDraft draft, {
+    required String operationId,
+  }) async => throw UnsupportedError('error ficticio');
 }
 
 void main() {
@@ -110,8 +140,172 @@ void main() {
       );
       expect((result as RanchCreationFailed).outcomeUnknown, isTrue);
       expect(creations.pendingFor(_accountA), isNotNull);
+      expect(creations.pendingFor(_accountA)!.inDoubt, isTrue);
     },
   );
+
+  test('un Error del servicio no deja el alta «enviando»: se conserva en '
+      'duda y se puede reintentar con el mismo identificador', () async {
+    await expectLater(
+      creations.create(
+        _ErrorRanchService(),
+        accountId: _accountA,
+        draft: draftNamed(newRanchName),
+      ),
+      throwsUnsupportedError,
+    );
+    expect(creations.inFlightFor(_accountA), isNull);
+    final pending = creations.pendingFor(_accountA)!;
+    expect(pending.inDoubt, isTrue);
+
+    final service = FakeRanchService();
+    expect(
+      await creations.retry(service, accountId: _accountA),
+      isA<RanchCreated>(),
+    );
+    expect(service.calls.single.operationId, pending.operationId);
+    expect(identical(service.calls.single.draft, pending.draft), isTrue);
+    expect(creations.pendingFor(_accountA), isNull);
+  });
+
+  group('Primer envío (el alta nunca estuvo en duda)', () {
+    for (final (label, result) in [
+      ('401', _accessExpired),
+      ('429', _rateLimited),
+    ]) {
+      test('$label conserva el alta, sin marcarla en duda, y el reintento '
+          'usa el mismo identificador y contenido', () async {
+        final service = FakeRanchService()..results.add(result);
+        await creations.create(
+          service,
+          accountId: _accountA,
+          draft: draftNamed(newRanchName),
+        );
+        final pending = creations.pendingFor(_accountA)!;
+        expect(pending.inDoubt, isFalse);
+        expect(pending.operationId, service.calls.single.operationId);
+
+        await creations.retry(service, accountId: _accountA);
+        expect(service.calls, hasLength(2));
+        expect(service.calls[1].operationId, pending.operationId);
+        expect(identical(service.calls[1].draft, pending.draft), isTrue);
+        expect(creations.pendingFor(_accountA), isNull);
+      });
+    }
+
+    test('403 retira el alta (rechazo conocido)', () async {
+      final service = FakeRanchService()..results.add(_forbidden);
+      await creations.create(
+        service,
+        accountId: _accountA,
+        draft: draftNamed(newRanchName),
+      );
+      expect(creations.pendingFor(_accountA), isNull);
+    });
+
+    test('429 y luego 403: nunca estuvo en duda, así que el 403 la '
+        'retira', () async {
+      final service = FakeRanchService()
+        ..results.addAll([_rateLimited, _forbidden]);
+      await creations.create(
+        service,
+        accountId: _accountA,
+        draft: draftNamed(newRanchName),
+      );
+      await creations.retry(service, accountId: _accountA);
+      expect(creations.pendingFor(_accountA), isNull);
+    });
+  });
+
+  group('Reintento de un alta que ya tuvo un resultado desconocido', () {
+    Future<PendingRanchCreation> sendUnknownFirst(
+      FakeRanchService service,
+    ) async {
+      await creations.create(
+        service,
+        accountId: _accountA,
+        draft: draftNamed(newRanchName),
+      );
+      final pending = creations.pendingFor(_accountA)!;
+      expect(pending.inDoubt, isTrue);
+      return pending;
+    }
+
+    for (final (label, result) in [
+      ('403', _forbidden),
+      ('404', _notFound),
+      ('401', _accessExpired),
+      ('429', _rateLimited),
+      ('otro resultado desconocido', _unknown),
+    ]) {
+      test('$label conserva el alta en duda con el mismo identificador y '
+          'contenido', () async {
+        final service = FakeRanchService()..results.addAll([_unknown, result]);
+        final pending = await sendUnknownFirst(service);
+
+        final answer = await creations.retry(service, accountId: _accountA);
+        expect(answer, same(result));
+        final kept = creations.pendingFor(_accountA)!;
+        expect(kept.inDoubt, isTrue);
+        expect(kept.operationId, pending.operationId);
+        expect(identical(kept.draft, pending.draft), isTrue);
+        expect(kept.firstSentAt, pending.firstSentAt);
+
+        // El siguiente reintento sigue siendo la misma operación.
+        await creations.retry(service, accountId: _accountA);
+        expect(service.calls, hasLength(3));
+        for (final call in service.calls) {
+          expect(call.operationId, pending.operationId);
+          expect(identical(call.draft, pending.draft), isTrue);
+        }
+        expect(creations.pendingFor(_accountA), isNull);
+      });
+    }
+
+    test('la marca de duda no se borra con 429 ni con 403', () async {
+      final service = FakeRanchService()
+        ..results.addAll([_unknown, _rateLimited, _forbidden, _forbidden]);
+      await sendUnknownFirst(service);
+      for (var i = 0; i < 3; i++) {
+        await creations.retry(service, accountId: _accountA);
+        expect(creations.pendingFor(_accountA)!.inDoubt, isTrue);
+      }
+    });
+
+    test('429 en el primer envío y luego tiempo agotado: queda en duda y un '
+        '403 posterior ya no la retira', () async {
+      final service = FakeRanchService()
+        ..results.addAll([_rateLimited, _unknown, _forbidden]);
+      await creations.create(
+        service,
+        accountId: _accountA,
+        draft: draftNamed(newRanchName),
+      );
+      expect(creations.pendingFor(_accountA)!.inDoubt, isFalse);
+      await creations.retry(service, accountId: _accountA);
+      expect(creations.pendingFor(_accountA)!.inDoubt, isTrue);
+      await creations.retry(service, accountId: _accountA);
+      expect(creations.pendingFor(_accountA)!.inDoubt, isTrue);
+    });
+
+    for (final (label, result) in <(String, RanchCreationResult)>[
+      ('201', createdFrom(draftNamed(newRanchName))),
+      ('400 VALIDATION_ERROR', const RanchRejected(fieldMessages: {})),
+      (
+        '409 IDEMPOTENCY_CONFLICT',
+        RanchCreationConflict(
+          message: describeErrorCode('IDEMPOTENCY_CONFLICT'),
+        ),
+      ),
+    ]) {
+      test('$label termina el alta', () async {
+        final service = FakeRanchService()..results.addAll([_unknown, result]);
+        await sendUnknownFirst(service);
+        await creations.retry(service, accountId: _accountA);
+        expect(creations.pendingFor(_accountA), isNull);
+      });
+    }
+  });
 
   test('con un alta en duda no se puede empezar otra; sin ella no se puede '
       'reintentar', () async {

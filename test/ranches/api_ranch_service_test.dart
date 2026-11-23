@@ -9,6 +9,7 @@ import 'package:ovimobile/api/api_result.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/ranches/api_ranch_service.dart';
+import 'package:ovimobile/ranches/pending_ranch_creations.dart';
 import 'package:ovimobile/ranches/ranch_models.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
 
@@ -394,20 +395,22 @@ void main() {
   });
 
   group('Fallos con resultado conocido', () {
-    for (final (status, code) in [
-      (400, 'INVALID_REQUEST'),
-      (401, 'AUTHENTICATION_REQUIRED'),
-      (403, 'PERMISSION_DENIED'),
-      (404, 'NOT_FOUND'),
-      (409, 'VERSION_CONFLICT'),
-      (409, 'STATE_CONFLICT'),
-      (413, 'PAYLOAD_TOO_LARGE'),
-      (429, 'RATE_LIMITED'),
-      (409, 'CODIGO_FUTURO'),
+    for (final (status, code, kind) in [
+      (400, 'INVALID_REQUEST', RanchCreationFailureKind.knownRejection),
+      // El servidor no procesó la solicitud: se repite la misma más tarde.
+      (401, 'AUTHENTICATION_REQUIRED', RanchCreationFailureKind.retryLater),
+      (403, 'PERMISSION_DENIED', RanchCreationFailureKind.knownRejection),
+      (404, 'NOT_FOUND', RanchCreationFailureKind.knownRejection),
+      (409, 'VERSION_CONFLICT', RanchCreationFailureKind.knownRejection),
+      (409, 'STATE_CONFLICT', RanchCreationFailureKind.knownRejection),
+      (413, 'PAYLOAD_TOO_LARGE', RanchCreationFailureKind.knownRejection),
+      (415, 'UNSUPPORTED_MEDIA_TYPE', RanchCreationFailureKind.knownRejection),
+      (429, 'RATE_LIMITED', RanchCreationFailureKind.retryLater),
+      (409, 'CODIGO_FUTURO', RanchCreationFailureKind.knownRejection),
       // Mismo código con otro estado: no es el rechazo de formulario.
-      (409, 'VALIDATION_ERROR'),
+      (409, 'VALIDATION_ERROR', RanchCreationFailureKind.knownRejection),
     ]) {
-      test('$status $code', () async {
+      test('$status $code → ${kind.name}', () async {
         final service = serviceFor(
           (_) => failure(
             status,
@@ -419,6 +422,7 @@ void main() {
           fullDraft(),
           operationId: _operationId,
         ) as RanchCreationFailed;
+        expect(result.kind, kind);
         expect(result.outcomeUnknown, isFalse);
         expect(result.supportReference, _requestId);
         final expected = describeApiFailure(
@@ -546,6 +550,104 @@ void main() {
       ) as RanchCreationFailed;
       expect(result.outcomeUnknown, isTrue);
       expect(result.supportReference, _requestId);
+    });
+  });
+
+  group('Con PendingRanchCreations: tiempo agotado y luego otra respuesta', () {
+    // El primer POST agota el tiempo (el servidor pudo crear el rancho); el
+    // reintento recibe [status]. Ninguna de estas respuestas dice qué pasó
+    // con el primer envío: el alta se conserva y el siguiente reintento
+    // manda exactamente el mismo cuerpo.
+    for (final (status, code) in [
+      (401, 'AUTHENTICATION_REQUIRED'),
+      (403, 'PERMISSION_DENIED'),
+      (404, 'NOT_FOUND'),
+      (409, 'STATE_CONFLICT'),
+      (429, 'RATE_LIMITED'),
+    ]) {
+      test('$status $code conserva el alta en duda', () async {
+        var calls = 0;
+        final service = serviceFor((_) {
+          calls++;
+          return switch (calls) {
+            1 => Completer<http.Response>().future,
+            2 => failure(status, code),
+            _ => success(ranchData(), 201),
+          };
+        }, timeout: const Duration(milliseconds: 20));
+        final creations = PendingRanchCreations();
+        addTearDown(creations.dispose);
+
+        final first = await creations.create(
+          service,
+          accountId: 'cuenta-ficticia',
+          draft: fullDraft(),
+        );
+        expect((first as RanchCreationFailed).outcomeUnknown, isTrue);
+        final pending = creations.pendingFor('cuenta-ficticia')!;
+        expect(pending.inDoubt, isTrue);
+
+        final second = await creations.retry(
+          service,
+          accountId: 'cuenta-ficticia',
+        );
+        expect((second as RanchCreationFailed).outcomeUnknown, isFalse);
+        final kept = creations.pendingFor('cuenta-ficticia')!;
+        expect(kept.operationId, pending.operationId);
+        expect(kept.inDoubt, isTrue);
+
+        final third = await creations.retry(
+          service,
+          accountId: 'cuenta-ficticia',
+        );
+        expect(third, isA<RanchCreated>());
+        expect(creations.pendingFor('cuenta-ficticia'), isNull);
+        expect(requests, hasLength(3));
+        expect(requests[1].bodyBytes, requests[0].bodyBytes);
+        expect(requests[2].bodyBytes, requests[0].bodyBytes);
+        expect(sentBody(requests[2])['operation_id'], pending.operationId);
+      });
+    }
+
+    for (final (status, code) in [
+      (401, 'AUTHENTICATION_REQUIRED'),
+      (429, 'RATE_LIMITED'),
+    ]) {
+      test('$status $code en el primer envío también conserva el alta, sin '
+          'marcarla en duda', () async {
+        var calls = 0;
+        final service = serviceFor((_) {
+          calls++;
+          return calls == 1 ? failure(status, code) : success(ranchData(), 201);
+        });
+        final creations = PendingRanchCreations();
+        addTearDown(creations.dispose);
+
+        await creations.create(
+          service,
+          accountId: 'cuenta-ficticia',
+          draft: fullDraft(),
+        );
+        final pending = creations.pendingFor('cuenta-ficticia')!;
+        expect(pending.inDoubt, isFalse);
+        await creations.retry(service, accountId: 'cuenta-ficticia');
+        expect(requests, hasLength(2));
+        expect(requests[1].bodyBytes, requests[0].bodyBytes);
+        expect(sentBody(requests[1])['operation_id'], pending.operationId);
+        expect(creations.pendingFor('cuenta-ficticia'), isNull);
+      });
+    }
+
+    test('403 en el primer envío retira el alta', () async {
+      final service = serviceFor((_) => failure(403, 'PERMISSION_DENIED'));
+      final creations = PendingRanchCreations();
+      addTearDown(creations.dispose);
+      await creations.create(
+        service,
+        accountId: 'cuenta-ficticia',
+        draft: fullDraft(),
+      );
+      expect(creations.pendingFor('cuenta-ficticia'), isNull);
     });
   });
 

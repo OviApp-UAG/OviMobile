@@ -82,8 +82,20 @@ const unknownFailure = RanchCreationFailed(
     title: 'El servidor de OviApp tardó demasiado en responder.',
     action: 'Intenta de nuevo en unos minutos.',
   ),
-  outcomeUnknown: true,
+  kind: RanchCreationFailureKind.outcomeUnknown,
   supportReference: 'req-ficticia-1',
+);
+
+final rateLimited = RanchCreationFailed(
+  message: describeErrorCode('RATE_LIMITED'),
+  kind: RanchCreationFailureKind.retryLater,
+  supportReference: 'req-ficticia-429',
+);
+
+final accessExpired = RanchCreationFailed(
+  message: describeErrorCode('AUTHENTICATION_REQUIRED'),
+  kind: RanchCreationFailureKind.retryLater,
+  supportReference: 'req-ficticia-401',
 );
 
 final rejectedName = RanchRejected(
@@ -315,30 +327,26 @@ void main() {
     expect(ids.toSet(), hasLength(3));
   });
 
-  testWidgets('un fallo conocido avisa y conserva lo capturado', (
-    tester,
-  ) async {
+  testWidgets('un rechazo conocido en el primer envío (403) avisa, conserva '
+      'lo capturado y deja editar', (tester) async {
+    final denied = describeErrorCode('PERMISSION_DENIED');
     final service = FakeRanchService()
       ..results.add(
-        const RanchCreationFailed(
-          message: UserMessage(
-            title: 'No fue posible comunicarse con el servidor de OviApp.',
-            action: 'Revisa la conexión e intenta de nuevo.',
-          ),
-          outcomeUnknown: false,
+        RanchCreationFailed(
+          message: denied,
+          kind: RanchCreationFailureKind.knownRejection,
         ),
       );
     final harness = await pumpForm(tester, service);
     await fillRequired(tester);
     await tapSubmit(tester);
 
-    expect(
-      find.text('No fue posible comunicarse con el servidor de OviApp.'),
-      findsOneWidget,
-    );
+    expect(find.text(denied.title), findsOneWidget);
     expect(find.textContaining('El rancho no se creó.'), findsOneWidget);
     expect(find.text(newRanchName), findsOneWidget);
     expect(harness.pending, isNull);
+    final nameField = tester.widget<TextField>(ranchField('Nombre del rancho'));
+    expect(nameField.readOnly, isFalse);
   });
 
   testWidgets('resultado desconocido: congela el contenido y reintenta con el '
@@ -463,6 +471,115 @@ void main() {
     );
     expect(service.calls, hasLength(2));
   });
+
+  testWidgets('tiempo agotado y luego 429: sigue congelado, no dice que no '
+      'se creó y el siguiente reintento envía el mismo identificador y '
+      'cuerpo', (tester) async {
+    final service = FakeRanchService()
+      ..results.addAll([unknownFailure, rateLimited]);
+    final harness = await pumpForm(tester, service);
+    await fillRequired(tester);
+    await tapSubmit(tester);
+    await tapSubmit(tester); // «Reintentar el envío» → 429
+
+    expect(service.calls, hasLength(2));
+    expect(harness.pending?.operationId, service.calls[0].operationId);
+    expect(harness.pending?.inDoubt, isTrue);
+    expect(find.text(outcomeUnknownTitle), findsOneWidget);
+    expect(find.textContaining(rateLimited.message.title), findsOneWidget);
+    expect(
+      find.textContaining('sigue sin saberse si el rancho se creó'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('no se creó'), findsNothing);
+    expect(find.text(retrySubmitLabel), findsOneWidget);
+    expectFormLocked(tester);
+
+    await tapSubmit(tester);
+    expect(service.calls, hasLength(3));
+    expect(service.calls[2].operationId, service.calls[0].operationId);
+    expect(service.calls[2].draft.sameContentAs(service.calls[0].draft), true);
+    expect(harness.returned.single, isA<RanchCreated>());
+    expect(harness.pending, isNull);
+  });
+
+  testWidgets('tiempo agotado y luego 403: el alta sigue en duda, muestra el '
+      'mensaje del catálogo y no deja capturar otra', (tester) async {
+    final denied = describeErrorCode('PERMISSION_DENIED');
+    final service = FakeRanchService()
+      ..results.addAll([
+        unknownFailure,
+        RanchCreationFailed(
+          message: denied,
+          kind: RanchCreationFailureKind.knownRejection,
+          supportReference: 'req-ficticia-403',
+        ),
+      ]);
+    final harness = await pumpForm(tester, service);
+    await fillRequired(tester);
+    await tapSubmit(tester);
+    await tapSubmit(tester); // reintento → 403
+
+    expect(harness.pending?.operationId, service.calls[0].operationId);
+    expect(harness.pending?.inDoubt, isTrue);
+    expect(find.text(outcomeUnknownTitle), findsOneWidget);
+    expect(find.textContaining(denied.title), findsOneWidget);
+    expect(find.textContaining(denied.action), findsOneWidget);
+    expect(
+      find.textContaining('sigue sin saberse si el rancho se creó'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('no se creó'), findsNothing);
+    expect(
+      find.text('Referencia para soporte: req-ficticia-403'),
+      findsOneWidget,
+    );
+    expectFormLocked(tester);
+
+    await tapSubmit(tester);
+    expect(service.calls, hasLength(3));
+    expect(service.calls[2].operationId, service.calls[0].operationId);
+    expect(service.calls[2].draft.sameContentAs(service.calls[0].draft), true);
+  });
+
+  for (final (label, failure) in [
+    ('429', rateLimited),
+    ('401', accessExpired),
+  ]) {
+    testWidgets('$label en el primer envío: dice que no se procesó, conserva '
+        'el alta y reintenta la misma', (tester) async {
+      final service = FakeRanchService()..results.add(failure);
+      final harness = await pumpForm(tester, service);
+      await fillRequired(tester);
+      await tapSubmit(tester);
+
+      expect(harness.pending?.operationId, service.calls.single.operationId);
+      expect(harness.pending?.inDoubt, isFalse);
+      expect(find.text(notProcessedTitle), findsOneWidget);
+      expect(find.text(outcomeUnknownTitle), findsNothing);
+      expect(find.textContaining(failure.message.title), findsOneWidget);
+      expect(find.textContaining('se manda el mismo envío'), findsOneWidget);
+      expect(find.textContaining('no se creó'), findsNothing);
+      expectFormLocked(tester);
+
+      // El diálogo de salida no habla de un resultado desconocido.
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('¿Salir sin enviar el rancho?'), findsOneWidget);
+      await tester.tap(find.text('Quedarme'));
+      await tester.pumpAndSettle();
+
+      await tapSubmit(tester);
+      expect(service.calls, hasLength(2));
+      expect(service.calls[1].operationId, service.calls[0].operationId);
+      expect(
+        service.calls[1].draft.sameContentAs(service.calls[0].draft),
+        true,
+      );
+      expect(harness.returned.single, isA<RanchCreated>());
+      expect(harness.pending, isNull);
+    });
+  }
 
   testWidgets('409 IDEMPOTENCY_CONFLICT usa el catálogo y no afirma que el '
       'rancho no se creó', (tester) async {

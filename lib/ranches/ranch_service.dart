@@ -83,25 +83,48 @@ final class RanchCreationConflict extends RanchCreationResult {
   final String? supportReference;
 }
 
+/// Qué dice un [RanchCreationFailed] sobre el envío que lo recibió.
+///
+/// Describe solo esa respuesta. Si el alta ya había tenido antes un
+/// resultado desconocido, quien decide si se retira es
+/// `PendingRanchCreations`, que también toma en cuenta ese historial.
+enum RanchCreationFailureKind {
+  /// No se sabe si el servidor alcanzó a crear el rancho: sin conexión a
+  /// media solicitud, tiempo agotado, 5xx o respuesta fuera de contrato. El
+  /// alta queda «en duda» y solo se reintenta con el mismo `operation_id` y
+  /// el mismo contenido. La interfaz nunca afirma que «no se creó».
+  outcomeUnknown,
+
+  /// El servidor no procesó la solicitud y hay que repetir la misma más
+  /// tarde: `401` (acceso vencido; ADR-002 pide «solicitar acceso sin borrar
+  /// capturas pendientes») o `429` (límite de solicitudes). El alta se
+  /// conserva con el mismo identificador y contenido.
+  retryLater,
+
+  /// Otro 4xx (403, 404, 409 de estado o versión, 413, 415…): rechazo
+  /// conocido de este envío, que no aplicó el cambio. Sobre un alta que
+  /// nunca estuvo en duda, termina; sobre una que sí, no dice qué pasó con
+  /// el primer envío y el alta se conserva en duda.
+  knownRejection,
+}
+
 /// No se pudo crear y no fue por los datos capturados.
 final class RanchCreationFailed extends RanchCreationResult {
   const RanchCreationFailed({
     required this.message,
-    required this.outcomeUnknown,
+    required this.kind,
     this.supportReference,
   });
 
   /// Qué ocurrió y qué hacer, en lenguaje llano.
   final UserMessage message;
 
-  /// `true` cuando no se sabe si el servidor alcanzó a crear el rancho (sin
-  /// conexión a media solicitud, tiempo agotado, 5xx, respuesta no
-  /// reconocida). En ese caso reintentar con el mismo `operation_id` y el
-  /// mismo contenido es seguro; la interfaz no debe afirmar que «no se
-  /// guardó».
-  ///
-  /// `false` es un rechazo conocido: el servidor no aplicó el cambio.
-  final bool outcomeUnknown;
+  /// Qué dice esta respuesta sobre el envío (ver [RanchCreationFailureKind]).
+  final RanchCreationFailureKind kind;
+
+  /// `true` cuando no se sabe si el servidor alcanzó a crear el rancho con
+  /// este envío ([RanchCreationFailureKind.outcomeUnknown]).
+  bool get outcomeUnknown => kind == RanchCreationFailureKind.outcomeUnknown;
 
   /// Identificador de la solicitud para soporte, si lo hay.
   final String? supportReference;

@@ -20,13 +20,15 @@ import '../api/user_messages.dart';
 import 'ranch_models.dart';
 import 'ranch_service.dart';
 
-/// Alta de rancho enviada sin resultado conocido: su identificador, el
-/// contenido congelado y el instante del primer envío.
+/// Alta de rancho enviada sin resultado final: su identificador, el
+/// contenido congelado, el instante del primer envío y si alguna vez tuvo un
+/// resultado desconocido.
 final class PendingRanchCreation {
   const PendingRanchCreation({
     required this.operationId,
     required this.draft,
     required this.firstSentAt,
+    this.inDoubt = false,
   });
 
   /// Identificador de la intención. Todo reintento lo conserva.
@@ -37,15 +39,34 @@ final class PendingRanchCreation {
 
   /// Momento en que empezó el primer envío.
   final DateTime firstSentAt;
+
+  /// `true` desde que algún envío de esta alta tuvo un resultado
+  /// desconocido ([RanchCreationFailureKind.outcomeUnknown]): el servidor
+  /// pudo haber creado el rancho. La marca no se borra mientras el alta
+  /// exista; solo desaparece con ella, al conocerse el resultado final.
+  ///
+  /// `false` mientras todos sus envíos hayan recibido respuestas que dicen
+  /// que el servidor no la procesó (401 o 429).
+  final bool inDoubt;
+
+  /// La misma alta, marcada como en duda.
+  PendingRanchCreation _markedInDoubt() => inDoubt
+      ? this
+      : PendingRanchCreation(
+          operationId: operationId,
+          draft: draft,
+          firstSentAt: firstSentAt,
+          inDoubt: true,
+        );
 }
 
 /// Guarda, por cuenta, a lo sumo un alta de rancho sin resultado conocido y
 /// envía sus reintentos.
 ///
 /// - El alta se registra antes de enviar y solo se retira con un resultado
-///   conocido: creado (201), rechazo conocido (400 de validación u otro 4xx
-///   que no aplicó el cambio) o conflicto de idempotencia (ver
-///   [_settles]).
+///   final: creado (201), rechazo de validación (400), conflicto de
+///   idempotencia (409) o, si nunca estuvo en duda, otro rechazo conocido
+///   (ver [_settles]). 401 y 429 la conservan siempre.
 /// - Mientras exista, no se puede iniciar otra alta en esa cuenta: solo
 ///   reintentar la misma, con el mismo identificador y el mismo contenido.
 /// - El alta de una cuenta nunca se expone a otra. Al cerrar sesión se
@@ -124,43 +145,82 @@ class PendingRanchCreations extends ChangeNotifier {
     String accountId,
     PendingRanchCreation pending,
   ) async {
-    RanchCreationResult result;
+    // Si el servicio lanza (no debería), no se sabe qué pasó: se trata como
+    // resultado desconocido.
+    RanchCreationResult result = _unexpectedFailure;
     try {
       result = await service.createRanch(
         pending.draft,
         operationId: pending.operationId,
       );
     } on Exception {
-      // El servicio no debería lanzar; si lo hace, no se sabe qué pasó.
-      result = const RanchCreationFailed(
-        message: UserMessage(
-          title: 'Ocurrió un problema al enviar los datos.',
-          action: 'Intenta de nuevo.',
-        ),
-        outcomeUnknown: true,
-      );
+      result = _unexpectedFailure;
+    } finally {
+      // Siempre, aunque el servicio lance un [Error]: el alta nunca se queda
+      // «enviando» para siempre y conserva su identificador y contenido.
+      _inFlight.remove(accountId);
+      _record(accountId, pending, result);
+      _notify();
     }
-    _inFlight.remove(accountId);
-    if (_settles(result) && identical(_pending[accountId], pending)) {
-      _pending.remove(accountId);
-    }
-    _notify();
     return result;
   }
 
-  /// Indica si [result] da por terminada el alta en duda.
+  /// Aplica [result] al alta [pending] de [accountId], si sigue siendo la
+  /// registrada para esa cuenta.
+  void _record(
+    String accountId,
+    PendingRanchCreation pending,
+    RanchCreationResult result,
+  ) {
+    final current = _pending[accountId];
+    if (current == null || current.operationId != pending.operationId) {
+      return;
+    }
+    if (_settles(result, wasInDoubt: current.inDoubt)) {
+      _pending.remove(accountId);
+    } else if (result case RanchCreationFailed(outcomeUnknown: true)) {
+      _pending[accountId] = current._markedInDoubt();
+    }
+  }
+
+  /// Indica si [result] da por terminada el alta. [wasInDoubt] dice si
+  /// algún envío anterior de esta alta tuvo un resultado desconocido.
   ///
-  /// - Creado o rechazo conocido: el resultado se sabe.
-  /// - `409 IDEMPOTENCY_CONFLICT` ([RanchCreationConflict]): no dice si el
-  ///   rancho existe, pero el servidor ya fijó para este identificador el
-  ///   resultado del primer envío; reintentar con él daría siempre el mismo
-  ///   409. Se retira, y el aviso pide revisar lo registrado antes de
-  ///   capturar de nuevo.
-  /// - Resultado desconocido: se conserva para reintentar.
-  static bool _settles(RanchCreationResult result) => switch (result) {
+  /// | Respuesta | Nunca en duda | Ya en duda |
+  /// |---|---|---|
+  /// | 201 | termina | termina |
+  /// | 400 `VALIDATION_ERROR`, 409 `IDEMPOTENCY_CONFLICT` | termina | termina |
+  /// | 401, 429 | se conserva | se conserva |
+  /// | otro 4xx | termina | se conserva en duda |
+  /// | 5xx, transporte, tiempo agotado, fuera de contrato | se conserva | se conserva |
+  ///
+  /// - `400 VALIDATION_ERROR` y `409 IDEMPOTENCY_CONFLICT` responden sobre
+  ///   esta operación: el servidor ya fijó su resultado para este
+  ///   identificador y reintentar con él daría siempre lo mismo. El aviso
+  ///   del conflicto pide revisar lo registrado antes de capturar de nuevo.
+  /// - 401 y 429: el servidor no procesó la solicitud; se repite la misma.
+  /// - Otro 4xx sobre un alta en duda (403, 404…) solo dice que este envío
+  ///   no aplicó el cambio; el primero pudo haber creado el rancho. Retirarla
+  ///   permitiría capturar de nuevo con otro identificador y crear dos.
+  static bool _settles(
+    RanchCreationResult result, {
+    required bool wasInDoubt,
+  }) => switch (result) {
     RanchCreated() || RanchRejected() || RanchCreationConflict() => true,
-    RanchCreationFailed(:final outcomeUnknown) => !outcomeUnknown,
+    RanchCreationFailed(:final kind) => switch (kind) {
+      RanchCreationFailureKind.knownRejection => !wasInDoubt,
+      RanchCreationFailureKind.retryLater ||
+      RanchCreationFailureKind.outcomeUnknown => false,
+    },
   };
+
+  static const RanchCreationFailed _unexpectedFailure = RanchCreationFailed(
+    message: UserMessage(
+      title: 'Ocurrió un problema al enviar los datos.',
+      action: 'Intenta de nuevo.',
+    ),
+    kind: RanchCreationFailureKind.outcomeUnknown,
+  );
 
   void _notify() {
     if (!_disposed) {

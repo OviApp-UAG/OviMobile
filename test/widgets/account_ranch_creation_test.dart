@@ -56,7 +56,7 @@ const unknownOutcome = RanchCreationFailed(
     title: 'El servidor de OviApp tardó demasiado en responder.',
     action: 'Intenta de nuevo en unos minutos.',
   ),
-  outcomeUnknown: true,
+  kind: RanchCreationFailureKind.outcomeUnknown,
 );
 
 /// Abre el formulario, envía con resultado desconocido y sale confirmando.
@@ -433,6 +433,161 @@ void main() {
     expect(find.text(createdTitle(newRanchName)), findsOneWidget);
     await openAccountTab(tester);
     expect(find.text(pendingCreationTitle), findsNothing);
+  });
+
+  testWidgets('tiempo agotado y luego 429 al «Reintentar el alta»: el aviso '
+      'sigue, el formulario sigue congelado, no dice que no se creó y el '
+      'siguiente reintento envía el mismo identificador y cuerpo', (
+    tester,
+  ) async {
+    final session = twoRanchSession()..selectRanch(ranchOne.id);
+    addTearDown(session.dispose);
+    final rateLimited = RanchCreationFailed(
+      message: describeErrorCode('RATE_LIMITED'),
+      kind: RanchCreationFailureKind.retryLater,
+    );
+    final service = FakeRanchService()
+      ..results.addAll([unknownOutcome, rateLimited]);
+    await pumpOviApp(
+      tester,
+      session: session,
+      ranchService: service,
+      sessionNavigation: ownerAuthorizedSessionNavigation(session),
+    );
+    await openAccountTab(tester);
+    await startCreationAndLeave(tester);
+
+    // Reintento desde el aviso → 429.
+    await tester.tap(find.text(pendingCreationAction));
+    await tester.pumpAndSettle();
+    await tapSubmit(tester);
+    expect(service.calls, hasLength(2));
+    expect(find.byType(CreateRanchPage), findsOneWidget);
+    expect(find.text(outcomeUnknownTitle), findsOneWidget);
+    expect(find.textContaining(rateLimited.message.title), findsOneWidget);
+    expect(find.textContaining('no se creó'), findsNothing);
+    expect(find.text(retrySubmitLabel), findsOneWidget);
+    expectFormLocked(tester);
+
+    // Al salir, el aviso de «Cuenta y rancho» sigue diciendo que no se sabe.
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('¿Salir sin saber si el rancho se creó?'), findsOneWidget);
+    await tester.tap(find.text('Salir'));
+    await tester.pumpAndSettle();
+    expect(find.text(pendingCreationTitle), findsOneWidget);
+    expect(
+      find.textContaining('No sabemos si el rancho «$newRanchName» se creó.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('no se creó'), findsNothing);
+    expect((session.state as ActiveSession).memberships, hasLength(2));
+
+    // El siguiente reintento es la misma operación.
+    await tester.tap(find.text(pendingCreationAction));
+    await tester.pumpAndSettle();
+    await tapSubmit(tester);
+    expect(service.calls, hasLength(3));
+    for (final call in service.calls.skip(1)) {
+      expect(call.operationId, service.calls[0].operationId);
+      expect(call.draft.sameContentAs(service.calls[0].draft), true);
+    }
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+    await unlockTestSession(tester);
+    expect(find.text(createdTitle(newRanchName)), findsOneWidget);
+  });
+
+  testWidgets('tiempo agotado y luego 403: el alta sigue en duda en «Cuenta y '
+      'rancho» y no se puede capturar otra', (tester) async {
+    final session = twoRanchSession()..selectRanch(ranchOne.id);
+    addTearDown(session.dispose);
+    final denied = describeErrorCode('PERMISSION_DENIED');
+    final service = FakeRanchService()
+      ..results.addAll([
+        unknownOutcome,
+        RanchCreationFailed(
+          message: denied,
+          kind: RanchCreationFailureKind.knownRejection,
+        ),
+      ]);
+    await pumpOviApp(tester, session: session, ranchService: service);
+    await openAccountTab(tester);
+    await startCreationAndLeave(tester);
+
+    await tester.tap(find.text(pendingCreationAction));
+    await tester.pumpAndSettle();
+    await tapSubmit(tester);
+    expect(find.text(outcomeUnknownTitle), findsOneWidget);
+    expect(find.textContaining(denied.title), findsOneWidget);
+    expect(
+      find.textContaining('sigue sin saberse si el rancho se creó'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('no se creó'), findsNothing);
+    expectFormLocked(tester);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Salir'));
+    await tester.pumpAndSettle();
+    expect(find.text(pendingCreationTitle), findsOneWidget);
+
+    // «Crear rancho» vuelve al mismo contenido congelado, no a uno vacío.
+    await scrollTo(tester, createRanchButton());
+    await tester.tap(createRanchButton());
+    await tester.pumpAndSettle();
+    expect(find.text(retrySubmitLabel), findsOneWidget);
+    expect(find.text(newRanchName), findsOneWidget);
+    expectFormLocked(tester);
+  });
+
+  testWidgets('429 en el primer envío: el aviso dice que no se procesó y '
+      'lleva a reintentar el mismo envío', (tester) async {
+    final session = twoRanchSession()..selectRanch(ranchOne.id);
+    addTearDown(session.dispose);
+    final service = FakeRanchService()
+      ..results.add(
+        RanchCreationFailed(
+          message: describeErrorCode('RATE_LIMITED'),
+          kind: RanchCreationFailureKind.retryLater,
+        ),
+      );
+    await pumpOviApp(
+      tester,
+      session: session,
+      ranchService: service,
+      sessionNavigation: ownerAuthorizedSessionNavigation(session),
+    );
+    await openAccountTab(tester);
+    await scrollTo(tester, createRanchButton());
+    await tester.tap(createRanchButton());
+    await tester.pumpAndSettle();
+    await fillRequired(tester);
+    await tapSubmit(tester);
+    expect(find.text(notProcessedTitle), findsOneWidget);
+    expectFormLocked(tester);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Salir'));
+    await tester.pumpAndSettle();
+
+    expect(find.text(pendingNotProcessedTitle), findsOneWidget);
+    expect(find.text(pendingCreationTitle), findsNothing);
+    expect(
+      find.textContaining(
+        'todavía no procesó el alta del rancho '
+        '«$newRanchName»',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('No sabemos'), findsNothing);
+
+    await tester.tap(find.text(pendingCreationAction));
+    await tester.pumpAndSettle();
+    await tapSubmit(tester);
+    expect(service.calls, hasLength(2));
+    expect(service.calls[1].operationId, service.calls[0].operationId);
+    expect(service.calls[1].draft.sameContentAs(service.calls[0].draft), true);
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
   });
 
   testWidgets('el alta en duda de una cuenta no aparece con otra y reaparece '

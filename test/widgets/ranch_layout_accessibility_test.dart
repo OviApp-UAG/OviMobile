@@ -135,7 +135,7 @@ void main() {
                 title: 'El servidor de OviApp tardó demasiado en responder.',
                 action: 'Intenta de nuevo en unos minutos.',
               ),
-              outcomeUnknown: true,
+              kind: RanchCreationFailureKind.outcomeUnknown,
               supportReference: 'req-ficticia-360',
             ),
           );
@@ -185,6 +185,84 @@ void main() {
         await expectAccessibilityGuidelines(tester);
         handle.dispose();
       });
+
+      for (final (label, results, formTitle, accountTitle) in [
+        (
+          'tiempo agotado y luego 403',
+          [
+            const RanchCreationFailed(
+              message: UserMessage(
+                title: 'El servidor de OviApp tardó demasiado en responder.',
+                action: 'Intenta de nuevo en unos minutos.',
+              ),
+              kind: RanchCreationFailureKind.outcomeUnknown,
+            ),
+            RanchCreationFailed(
+              message: describeErrorCode('PERMISSION_DENIED'),
+              kind: RanchCreationFailureKind.knownRejection,
+              supportReference: 'req-ficticia-403',
+            ),
+          ],
+          outcomeUnknownTitle,
+          pendingCreationTitle,
+        ),
+        (
+          '429 en el primer envío',
+          [
+            RanchCreationFailed(
+              message: describeErrorCode('RATE_LIMITED'),
+              kind: RanchCreationFailureKind.retryLater,
+              supportReference: 'req-ficticia-429',
+            ),
+          ],
+          notProcessedTitle,
+          pendingNotProcessedTitle,
+        ),
+      ]) {
+        testWidgets('alta conservada ($label): formulario y aviso sin '
+            'desbordes y con las guías de accesibilidad', (tester) async {
+          setPhoneSurface(tester, scale);
+          final handle = tester.ensureSemantics();
+          final session = longNamesSession();
+          addTearDown(session.dispose);
+          final service = FakeRanchService()..results.addAll(results);
+          await pumpOviApp(
+            tester,
+            client: offlineClient(),
+            session: session,
+            ranchService: service,
+          );
+          await openForm(tester);
+          await fillRequired(tester);
+          for (var i = 0; i < results.length; i++) {
+            await expectReachable(tester, createRanchSubmit());
+            await tester.tap(createRanchSubmit());
+            await tester.pumpAndSettle();
+          }
+
+          expect(tester.takeException(), isNull);
+          expect(find.text(formTitle), findsOneWidget);
+          expect(find.text(retrySubmitLabel), findsOneWidget);
+          await expectReachable(tester, createRanchSubmit());
+          expect(tester.takeException(), isNull);
+          await expectAccessibilityGuidelines(tester);
+
+          await tester.tap(find.byType(BackButton));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          await tester.ensureVisible(find.text('Salir'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Salir'));
+          await tester.pumpAndSettle();
+
+          await scrollTo(tester, find.text(accountTitle));
+          expect(find.text(accountTitle), findsOneWidget);
+          await expectReachable(tester, find.text(pendingCreationAction));
+          expect(tester.takeException(), isNull);
+          await expectAccessibilityGuidelines(tester);
+          handle.dispose();
+        });
+      }
 
       testWidgets('guías de accesibilidad en la página y el formulario', (
         tester,

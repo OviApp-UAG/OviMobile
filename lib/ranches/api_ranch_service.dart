@@ -40,7 +40,7 @@ final class ApiRanchService implements RanchService {
         ),
       ApiNormalizedError() => RanchCreationFailed(
         message: describeApiFailure(result),
-        outcomeUnknown: _isServerError(result.statusCode),
+        kind: _failureKind(result.statusCode),
         supportReference: result.requestId,
       ),
       // Transporte o fuera de contrato: sin respuesta utilizable no se sabe
@@ -48,7 +48,7 @@ final class ApiRanchService implements RanchService {
       // `operation_id` es seguro.
       ApiFailure() => RanchCreationFailed(
         message: describeApiFailure(result),
-        outcomeUnknown: true,
+        kind: RanchCreationFailureKind.outcomeUnknown,
         supportReference: result.requestId,
       ),
     };
@@ -105,7 +105,7 @@ final class ApiRanchService implements RanchService {
     if (ranch == null) {
       return RanchCreationFailed(
         message: _unrecognizedResponse,
-        outcomeUnknown: true,
+        kind: RanchCreationFailureKind.outcomeUnknown,
         supportReference: result.requestId,
       );
     }
@@ -139,14 +139,25 @@ final class ApiRanchService implements RanchService {
     );
   }
 
-  /// Un 5xx no acredita que la escritura se haya revertido: ADR-005 agrupa
-  /// los 5xx con la respuesta perdida y el tiempo agotado («se consulta
-  /// primero el acuse») y ADR-002 prohíbe suponer el resultado. Por eso el
-  /// resultado se trata como desconocido. Los demás 4xx se emiten antes de
-  /// aplicar el cambio, así que el rancho de este envío no se creó; la
-  /// excepción es `409 IDEMPOTENCY_CONFLICT`, que se trata aparte.
-  static bool _isServerError(int statusCode) =>
-      statusCode >= 500 && statusCode < 600;
+  /// Clasifica un error normalizado que no es `400 VALIDATION_ERROR` ni
+  /// `409 IDEMPOTENCY_CONFLICT`.
+  ///
+  /// - 5xx (y cualquier estado fuera de 4xx): no acredita que la escritura se
+  ///   haya revertido. ADR-005 agrupa los 5xx con la respuesta perdida y el
+  ///   tiempo agotado («se consulta primero el acuse») y ADR-002 prohíbe
+  ///   suponer el resultado: resultado desconocido.
+  /// - 401 y 429: el servidor no procesó la solicitud; se repite la misma
+  ///   más tarde o tras recuperar el acceso, sin borrar el alta (ADR-002,
+  ///   ADR-004, ADR-005 «Reintentos»).
+  /// - Demás 4xx: este envío no aplicó el cambio. Solo dice eso: si el alta
+  ///   ya estuvo en duda, no dice qué pasó con el primer envío (lo decide
+  ///   `PendingRanchCreations`).
+  static RanchCreationFailureKind _failureKind(int statusCode) =>
+      switch (statusCode) {
+        401 || 429 => RanchCreationFailureKind.retryLater,
+        >= 400 && < 500 => RanchCreationFailureKind.knownRejection,
+        _ => RanchCreationFailureKind.outcomeUnknown,
+      };
 
   static List<RanchRecord>? _readRanchList(Object? data) {
     if (data is! List<Object?>) {

@@ -16,7 +16,12 @@ export '../ranches/ranch_change_notices.dart'
 const String pendingCreationTitle =
     'Hay un alta de rancho sin resultado conocido';
 
-/// Etiqueta del botón que lleva a reintentar el alta en duda.
+/// Título del aviso de un alta de rancho que el servidor no procesó (401 o
+/// 429) y que nunca tuvo un resultado desconocido.
+const String pendingNotProcessedTitle =
+    'Hay un alta de rancho pendiente de reenviar';
+
+/// Etiqueta del botón que lleva a reintentar el alta conservada.
 const String pendingCreationAction = 'Reintentar el alta';
 
 /// Destino «Cuenta y rancho»: cuenta en uso, selección del rancho activo y
@@ -179,18 +184,24 @@ class _SessionViewState extends State<_SessionView> {
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 16),
       children: [
-        // Aviso persistente mientras un alta de esta cuenta siga en duda.
+        // Aviso persistente mientras se conserve un alta de esta cuenta.
         if (pending != null) ...[
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: StatusPanel(
               kind: StatusKind.warning,
-              title: pendingCreationTitle,
-              message:
-                  'No sabemos si el rancho «${pending.draft.name}» se creó. '
-                  'Reintenta el mismo envío para saberlo: no tienes que '
-                  'capturar los datos otra vez y, si ya se había creado, no '
-                  'se creará otro.',
+              title: pending.inDoubt
+                  ? pendingCreationTitle
+                  : pendingNotProcessedTitle,
+              message: pending.inDoubt
+                  ? 'No sabemos si el rancho «${pending.draft.name}» se creó. '
+                        'Reintenta el mismo envío para saberlo: no tienes que '
+                        'capturar los datos otra vez y, si ya se había creado, '
+                        'no se creará otro.'
+                  : 'El servidor todavía no procesó el alta del rancho '
+                        '«${pending.draft.name}». Reintenta el mismo envío '
+                        'cuando puedas: no tienes que capturar los datos otra '
+                        'vez.',
               actionLabel: service == null ? null : pendingCreationAction,
               actionIcon: Icons.refresh,
               onAction: service == null

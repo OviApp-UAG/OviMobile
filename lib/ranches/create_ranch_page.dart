@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../api/user_messages.dart';
 import '../session/session_controller.dart';
 import '../ui/status_views.dart';
 import 'pending_ranch_creations.dart';
@@ -41,7 +40,11 @@ const String defaultCountry = 'MX';
 /// Título del aviso cuando no se sabe si el rancho se creó.
 const String outcomeUnknownTitle = 'No sabemos si el rancho se creó.';
 
-/// Etiqueta del botón que reenvía el alta en duda.
+/// Título del aviso cuando el servidor no procesó el alta (401 o 429) y
+/// nunca hubo un resultado desconocido.
+const String notProcessedTitle = 'El servidor no procesó el alta del rancho.';
+
+/// Etiqueta del botón que reenvía el alta conservada.
 const String retrySubmitLabel = 'Reintentar el envío';
 
 /// Valor de la lista que pide escribir otra zona horaria.
@@ -53,10 +56,12 @@ const String _otherTimezone = '';
 /// queda como dueño responsable; eso lo asigna el servidor. Crear un rancho
 /// necesita conexión (REGLAS_DE_NEGOCIO 4.1).
 ///
-/// El envío lo registra [creations] antes de salir. Si su resultado no se
-/// conoce, el formulario muestra ese contenido congelado, sin poder
-/// editarlo, y solo ofrece reintentar el mismo envío; así sigue aunque la
-/// persona salga y vuelva. Si la cuenta en sesión deja de ser [accountId],
+/// El envío lo registra [creations] antes de salir. Mientras [creations]
+/// conserve el alta (resultado desconocido, 401 o 429, o cualquier 4xx
+/// sobre un alta que ya estuvo en duda), el formulario muestra ese contenido
+/// congelado, sin poder editarlo, y solo ofrece reintentar el mismo envío;
+/// así sigue aunque la persona salga y vuelva. Nunca dice que el rancho «no
+/// se creó» si el alta estuvo en duda. Si la cuenta en sesión deja de ser [accountId],
 /// la página se cierra y no envía nada.
 ///
 /// Al crearse, cierra la página devolviendo el [RanchCreated].
@@ -135,10 +140,9 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
   Map<RanchField, String> _fieldErrors = const {};
   _Notice? _notice;
 
-  /// Qué ocurrió en el último envío de esta pantalla con resultado
-  /// desconocido, para explicarlo junto al contenido congelado.
-  UserMessage? _unknownMessage;
-  String? _unknownReference;
+  /// Último fallo de esta pantalla que dejó el alta conservada, para
+  /// explicarlo junto al contenido congelado.
+  RanchCreationFailed? _lastFailure;
 
   SessionController? _session;
 
@@ -311,14 +315,24 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
       _submitting = true;
       _notice = null;
       _fieldErrors = const {};
-      _unknownMessage = null;
-      _unknownReference = null;
+      _lastFailure = null;
     });
     await _awaitResult(sending);
   }
 
   Future<void> _awaitResult(Future<RanchCreationResult> sending) async {
-    final result = await sending;
+    final RanchCreationResult result;
+    try {
+      result = await sending;
+    } on Object {
+      // Error de programación del servicio. [PendingRanchCreations] ya
+      // conservó el alta como en duda; la pantalla deja de mostrar «enviando»
+      // y el error sigue su curso para que se reporte.
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+      rethrow;
+    }
     // [PendingRanchCreations] ya actualizó el alta de esta cuenta. Si la
     // pantalla se cerró o la cuenta cambió, aquí no se muestra nada.
     if (!mounted || _closing || !_sessionIsMine) {
@@ -363,20 +377,18 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
           );
         });
         _scrollToTop();
-      case RanchCreationFailed(
-        :final message,
-        outcomeUnknown: true,
-        :final supportReference,
-      ):
-        // El alta sigue en duda: el aviso se arma con el contenido
+      case final RanchCreationFailed failure when _pending != null:
+        // El alta se conserva (resultado desconocido, 401 o 429, o un 4xx
+        // sobre un alta en duda): el aviso se arma con el contenido
         // congelado (ver [_frozenNotice]).
         setState(() {
           _submitting = false;
-          _unknownMessage = message;
-          _unknownReference = supportReference;
+          _lastFailure = failure;
         });
         _scrollToTop();
       case RanchCreationFailed(:final message, :final supportReference):
+        // Rechazo conocido de un alta que nunca estuvo en duda: el servidor
+        // no creó el rancho y los datos se pueden corregir.
         setState(() {
           _submitting = false;
           _notice = _Notice(
@@ -398,20 +410,53 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
     final when =
         '${localizations.formatFullDate(sentAt)}, '
         '${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(sentAt))}';
+    final failure = _lastFailure;
+    final frozenData =
+        'Los datos quedaron fijos tal como se enviaron por primera vez '
+        '($when).';
+    if (!pending.inDoubt) {
+      // Todos los envíos recibieron 401 o 429: el servidor no procesó el
+      // alta. Se repite la misma solicitud, no una nueva.
+      return _Notice(
+        kind: StatusKind.warning,
+        title: notProcessedTitle,
+        message: [
+          if (failure != null) ...[
+            failure.message.title,
+            failure.message.action,
+          ],
+          frozenData,
+          'Cuando puedas, toca «$retrySubmitLabel»: se manda el mismo envío, '
+              'con los mismos datos y el mismo identificador.',
+          'Hasta saber el resultado no puedes cambiar los datos ni crear otro '
+              'rancho.',
+        ].join(' '),
+        supportReference: failure?.supportReference,
+      );
+    }
     return _Notice(
       kind: StatusKind.warning,
       title: outcomeUnknownTitle,
       message: [
-        ?_unknownMessage?.title,
-        'Los datos quedaron fijos tal como se enviaron por primera vez '
-            '($when).',
+        if (failure != null)
+          if (failure.outcomeUnknown)
+            failure.message.title
+          else ...[
+            // 401, 429 u otro 4xx sobre un alta en duda: la respuesta habla
+            // de este reintento, no del primer envío.
+            failure.message.title,
+            failure.message.action,
+            'Esa respuesta no dice qué pasó con el primer envío: sigue sin '
+                'saberse si el rancho se creó.',
+          ],
+        frozenData,
         'Toca «$retrySubmitLabel»: se mandan los mismos datos con el mismo '
             'identificador y, si el rancho ya se había creado, no se creará '
             'otro.',
         'Hasta saber el resultado no puedes cambiar los datos ni crear otro '
             'rancho.',
       ].join(' '),
-      supportReference: _unknownReference,
+      supportReference: failure?.supportReference,
     );
   }
 
@@ -474,14 +519,37 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
       // Mientras se envía no se sale: se perdería saber si se creó.
       return;
     }
-    final frozen = _pending != null;
+    final pending = _pending;
+    final frozen = pending != null;
     if (!frozen && !_hasInput) {
       Navigator.of(context).pop();
       return;
     }
     final leave = await showDialog<bool>(
       context: context,
-      builder: (context) => frozen
+      builder: (context) => frozen && !pending.inDoubt
+          ? AlertDialog(
+              scrollable: true,
+              title: const Text('¿Salir sin enviar el rancho?'),
+              content: const Text(
+                'El servidor todavía no procesó el alta. No tienes que '
+                'capturarla otra vez: al volver a «Crear rancho» con esta '
+                'cuenta podrás reintentar el mismo envío. Si la aplicación se '
+                'cierra por completo antes, ese envío pendiente se pierde y '
+                'tendrás que capturarlo de nuevo.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: const Text('Quedarme'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('Salir'),
+                ),
+              ],
+            )
+          : frozen
           ? AlertDialog(
               // Texto largo: con letra grande debe poder desplazarse.
               scrollable: true,
