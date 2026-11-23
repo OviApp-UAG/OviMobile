@@ -58,19 +58,39 @@ void checkProcessedEvidenceSize(int length) {
   if (length > maxProcessedEvidenceBytes) throw EvidenceProblem.outputTooLarge;
 }
 
+enum EvidenceImageFormat {
+  png('PNG', 'image/png'),
+  jpeg('JPEG', 'image/jpeg');
+
+  const EvidenceImageFormat(this.label, this.contentType);
+  final String label;
+  final String contentType;
+}
+
 /// Immutable snapshot of the exact processed bytes, kept only in memory.
 final class ProcessedEvidenceImage {
-  factory ProcessedEvidenceImage.png(Uint8List bytes) {
+  factory ProcessedEvidenceImage.png(Uint8List bytes) =>
+      ProcessedEvidenceImage._validated(bytes, EvidenceImageFormat.png);
+
+  factory ProcessedEvidenceImage.jpeg(Uint8List bytes) =>
+      ProcessedEvidenceImage._validated(bytes, EvidenceImageFormat.jpeg);
+
+  factory ProcessedEvidenceImage._validated(
+    Uint8List bytes,
+    EvidenceImageFormat format,
+  ) {
     checkProcessedEvidenceSize(bytes.lengthInBytes);
     return ProcessedEvidenceImage._(
       Uint8List.fromList(bytes).asUnmodifiableView(),
+      format,
     );
   }
 
-  ProcessedEvidenceImage._(this.bytes)
+  ProcessedEvidenceImage._(this.bytes, this.format)
     : hash = sha256.convert(bytes).toString();
 
   final Uint8List bytes;
   final String hash;
-  String get contentType => 'image/png';
+  final EvidenceImageFormat format;
+  String get contentType => format.contentType;
 }

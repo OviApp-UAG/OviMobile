@@ -1,5 +1,9 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart' show compute;
+import 'package:image/image.dart' as img;
 
 import 'evidence_models.dart';
 
@@ -7,8 +11,8 @@ abstract interface class EvidenceImageProcessor {
   Future<ProcessedEvidenceImage> process(Uint8List source);
 }
 
-/// Uses the Flutter engine to decode a single still image and encode its
-/// oriented pixels as a new PNG. The source metadata is not copied.
+/// The Flutter engine decodes one still image and applies its orientation.
+/// Every output is encoded from the resulting pixels without source metadata.
 final class FlutterEvidenceImageProcessor implements EvidenceImageProcessor {
   const FlutterEvidenceImageProcessor();
 
@@ -52,11 +56,30 @@ final class FlutterEvidenceImageProcessor implements EvidenceImageProcessor {
     }
 
     try {
-      final png = await decoded.toByteData(format: ui.ImageByteFormat.png);
-      if (png == null) throw EvidenceProblem.processing;
-      return ProcessedEvidenceImage.png(
-        png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+      final png = await _pngWithinLimit(decoded);
+      if (png != null) return ProcessedEvidenceImage.png(png);
+
+      final pixels = await decoded.toByteData(
+        format: ui.ImageByteFormat.rawStraightRgba,
       );
+      if (pixels == null) throw EvidenceProblem.processing;
+      final encoded = await compute(_encodeCompact, (
+        rgba: pixels.buffer.asUint8List(
+          pixels.offsetInBytes,
+          pixels.lengthInBytes,
+        ),
+        width: decoded.width,
+        height: decoded.height,
+      ));
+      return switch (encoded) {
+        (EvidenceImageFormat.jpeg, final bytes) => ProcessedEvidenceImage.jpeg(
+          bytes,
+        ),
+        (EvidenceImageFormat.png, final bytes) => ProcessedEvidenceImage.png(
+          bytes,
+        ),
+        null => throw EvidenceProblem.outputTooLarge,
+      };
     } on EvidenceProblem {
       rethrow;
     } catch (_) {
@@ -64,6 +87,14 @@ final class FlutterEvidenceImageProcessor implements EvidenceImageProcessor {
     } finally {
       decoded.dispose();
     }
+  }
+
+  static Future<Uint8List?> _pngWithinLimit(ui.Image image) async {
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (png == null) throw EvidenceProblem.processing;
+    return png.lengthInBytes <= maxProcessedEvidenceBytes
+        ? png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes)
+        : null;
   }
 
   static void _checkContainer(Uint8List bytes) {
@@ -104,4 +135,49 @@ final class FlutterEvidenceImageProcessor implements EvidenceImageProcessor {
       throw EvidenceProblem.unsupportedFormat;
     }
   }
+}
+
+typedef _PixelFrame = ({Uint8List rgba, int width, int height});
+typedef _EncodedImage = (EvidenceImageFormat, Uint8List);
+
+/// At most two JPEG qualities and one 20% size reduction. Keep chroma detail
+/// and transparency, and leave smaller images at their original dimensions.
+_EncodedImage? _encodeCompact(_PixelFrame frame) {
+  final pixels = img.Image.fromBytes(
+    width: frame.width,
+    height: frame.height,
+    bytes: frame.rgba.buffer,
+    bytesOffset: frame.rgba.offsetInBytes,
+    order: img.ChannelOrder.rgba,
+  );
+  var opaque = true;
+  for (var index = 3; index < frame.rgba.length; index += 4) {
+    if (frame.rgba[index] != 255) {
+      opaque = false;
+      break;
+    }
+  }
+  if (opaque) {
+    for (final quality in [90, 82]) {
+      final jpeg = img.encodeJpg(pixels, quality: quality);
+      if (jpeg.length <= maxProcessedEvidenceBytes) {
+        return (EvidenceImageFormat.jpeg, jpeg);
+      }
+    }
+  }
+
+  // This is a technical floor for automatic reduction, not a general
+  // dimension minimum for accepting the user's original image.
+  if (math.min(frame.width, frame.height) < 960) return null;
+  final reduced = img.copyResize(
+    pixels,
+    width: (frame.width * 0.8).round(),
+    height: (frame.height * 0.8).round(),
+    interpolation: img.Interpolation.average,
+  );
+  final format = opaque ? EvidenceImageFormat.jpeg : EvidenceImageFormat.png;
+  final bytes = opaque
+      ? img.encodeJpg(reduced, quality: 82)
+      : img.encodePng(reduced);
+  return bytes.length <= maxProcessedEvidenceBytes ? (format, bytes) : null;
 }

@@ -113,7 +113,7 @@ class _EvidenceCapturePageState extends State<EvidenceCapturePage> {
       final processed = await widget.processor.process(source);
       if (!_isCurrent(identity)) return;
 
-      // Decode exactly the PNG that was measured and hashed. RawImage avoids
+      // Decode exactly the output that was measured and hashed. RawImage avoids
       // registering private bytes with Flutter's shared ImageProvider cache.
       final codec = await ui.instantiateImageCodec(processed.bytes);
       final ui.Image preview;
@@ -163,8 +163,7 @@ class _EvidenceCapturePageState extends State<EvidenceCapturePage> {
     EvidenceProblem.dimensionsTooLarge =>
       'Las dimensiones son demasiado grandes para procesar la imagen.',
     EvidenceProblem.animated => 'Selecciona una imagen fija.',
-    EvidenceProblem.outputTooLarge =>
-      'La imagen procesada supera 5 MB. Selecciona otra imagen.',
+    EvidenceProblem.outputTooLarge => 'La imagen no cabe en 5 MB sin reducir demasiado el detalle. Toma o selecciona otra fotografía.',
     EvidenceProblem.selection => 'No se pudo seleccionar la imagen.',
     EvidenceProblem.processing => 'No se pudo procesar la imagen.',
   };
@@ -202,7 +201,9 @@ class _EvidenceCapturePageState extends State<EvidenceCapturePage> {
                     ),
                   ),
                 if (_processed case final processed?)
-                  Text('PNG · ${processed.bytes.lengthInBytes} bytes'),
+                  Text(
+                    '${processed.format.label} · ${processed.bytes.lengthInBytes} bytes',
+                  ),
                 FilledButton(
                   onPressed: _workInFlight ? null : _select,
                   child: Text(

@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/features/evidence/evidence_capture_page.dart';
 import 'package:ovimobile/features/evidence/evidence_models.dart';
@@ -76,7 +77,8 @@ class DeferredProcessor implements EvidenceImageProcessor {
 const otherAccount = Account(id: 'account-b', name: 'Cuenta ficticia B');
 
 /// APP1 with TIFF Orientation=6 and a GPS IFD containing GPSLatitudeRef=N.
-Uint8List jpegWithExif() {
+Uint8List jpegWithExif([Uint8List? source]) {
+  final original = source ?? jpeg;
   final payload = <int>[
     ...ascii.encode('Exif\u0000\u0000'),
     73,
@@ -137,13 +139,13 @@ Uint8List jpegWithExif() {
     0,
   ];
   return Uint8List.fromList([
-    ...jpeg.take(2),
+    ...original.take(2),
     255,
     225,
     0,
     payload.length + 2,
     ...payload,
-    ...jpeg.skip(2),
+    ...original.skip(2),
   ]);
 }
 
@@ -163,6 +165,54 @@ Future<ui.Image> decode(Uint8List bytes) async {
   } finally {
     codec.dispose();
   }
+}
+
+Future<Uint8List> pngBytes(ui.Image image) async {
+  final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+  return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+}
+
+img.Image texturedImage(int width, int height, {bool transparent = false}) {
+  final image = img.Image(
+    width: width,
+    height: height,
+    numChannels: transparent ? 4 : 3,
+  );
+  final random = Random(14);
+  for (final pixel in image) {
+    // Colored panels with a high-entropy background make orientation and
+    // detail independently observable without a real photograph.
+    final x = pixel.x;
+    final y = pixel.y;
+    if (x >= width ~/ 8 &&
+        x < width ~/ 4 &&
+        y >= height ~/ 8 &&
+        y < height ~/ 4) {
+      pixel.setRgba(240, 12, 12, 255);
+    } else if (x >= width * 3 ~/ 4 &&
+        x < width * 7 ~/ 8 &&
+        y >= height ~/ 8 &&
+        y < height ~/ 4) {
+      pixel.setRgba(12, 12, 240, 255);
+    } else {
+      pixel.setRgba(
+        random.nextInt(256),
+        random.nextInt(256),
+        random.nextInt(256),
+        transparent ? 128 + random.nextInt(128) : 255,
+      );
+    }
+  }
+  return image;
+}
+
+class TestProcessor implements EvidenceImageProcessor {
+  const TestProcessor(this.convert);
+  final ProcessedEvidenceImage Function(Uint8List) convert;
+
+  @override
+  Future<ProcessedEvidenceImage> process(Uint8List source) async =>
+      convert(source);
 }
 
 void establish(SessionController session, {Account identity = account}) {
@@ -289,36 +339,83 @@ void main() {
   });
 
   test(
-    'a real PNG that still exceeds 5 MB after encoding is rejected',
+    'oversized photographic PNG falls back to oriented, metadata-free JPEG',
     () async {
-      const side = 1450;
-      final random = Random(14);
-      final pixels = Uint8List(side * side * 4);
-      for (var index = 0; index < pixels.length; index += 4) {
-        pixels[index] = random.nextInt(256);
-        pixels[index + 1] = random.nextInt(256);
-        pixels[index + 2] = random.nextInt(256);
-        pixels[index + 3] = 255;
-      }
-      final decoded = Completer<ui.Image>();
-      ui.decodeImageFromPixels(
-        pixels,
-        side,
-        side,
-        ui.PixelFormat.rgba8888,
-        decoded.complete,
+      final source = jpegWithExif(
+        img.encodeJpg(texturedImage(1800, 1250), quality: 94),
       );
-      final image = await decoded.future;
-      addTearDown(image.dispose);
-      final encoded = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-      expect(encoded.lengthInBytes, greaterThan(maxProcessedEvidenceBytes));
+      expect(latin1.decode(source), contains('Exif\u0000\u0000'));
+      final original = await decode(source);
+      expect(
+        (await pngBytes(original)).length,
+        greaterThan(maxProcessedEvidenceBytes),
+      );
+      original.dispose();
+
+      final processed = await processor.process(source);
+      expect(processed.contentType, 'image/jpeg');
+      expect(
+        processed.bytes.length,
+        lessThanOrEqualTo(maxProcessedEvidenceBytes),
+      );
+      expect(processed.bytes.take(3), [0xff, 0xd8, 0xff]);
+      expect(
+        latin1.decode(processed.bytes),
+        isNot(contains('Exif\u0000\u0000')),
+      );
+      expect(processed.hash, sha256.convert(processed.bytes).toString());
+      expect(processed.hash, isNot(sha256.convert(source).toString()));
+      final decoded = img.decodeJpg(processed.bytes)!;
+      expect((decoded.width, decoded.height), (1250, 1800));
+      final top = decoded.getPixel(1020, 330);
+      final bottom = decoded.getPixel(1020, 1460);
+      expect(top.r, greaterThan(200));
+      expect(top.b, lessThan(40));
+      expect(bottom.b, greaterThan(200));
+      expect(bottom.r, lessThan(40));
+    },
+  );
+
+  test(
+    'oversized transparent PNG preserves transparency and proportions',
+    () async {
+      final source = img.encodePng(
+        texturedImage(1550, 1050, transparent: true),
+      );
+      final original = await decode(source);
+      expect(
+        (await pngBytes(original)).length,
+        greaterThan(maxProcessedEvidenceBytes),
+      );
+      original.dispose();
+      final processed = await processor.process(source);
+      expect(processed.contentType, 'image/png');
+      expect(
+        processed.bytes.length,
+        lessThanOrEqualTo(maxProcessedEvidenceBytes),
+      );
+      final decoded = img.decodePng(processed.bytes)!;
+      expect((decoded.width, decoded.height), (1240, 840));
+      expect(decoded.getPixel(10, 10).a, lessThan(255));
+    },
+  );
+
+  test(
+    'rejects a real image that cannot fit within the reduction budget',
+    () async {
+      // Even after 20% reduction this transparent image has too much detail
+      // to fit as a PNG. JPEG would discard transparency.
+      final source = img.encodePng(
+        texturedImage(2350, 1550, transparent: true),
+      );
+      final original = await decode(source);
+      expect(
+        (await pngBytes(original)).length,
+        greaterThan(maxProcessedEvidenceBytes),
+      );
+      original.dispose();
       await expectLater(
-        processor.process(
-          encoded.buffer.asUint8List(
-            encoded.offsetInBytes,
-            encoded.lengthInBytes,
-          ),
-        ),
+        processor.process(source),
         throwsA(EvidenceProblem.outputTooLarge),
       );
     },
@@ -362,6 +459,59 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  testWidgets('preview uses the final JPEG pixels, format, and byte count', (
+    tester,
+  ) async {
+    final session = SessionController();
+    addTearDown(session.dispose);
+    establish(session);
+    final finalImage = ProcessedEvidenceImage.jpeg(jpeg);
+    await mount(
+      tester,
+      session,
+      MemorySource((_) async => png),
+      imageProcessor: TestProcessor((_) => finalImage),
+    );
+    await select(tester);
+    expect(
+      find.text('JPEG · ${finalImage.bytes.length} bytes'),
+      findsOneWidget,
+    );
+    final preview = tester.widget<RawImage>(find.byType(RawImage)).image!;
+    await tester.runAsync(() async {
+      final expected = await decode(finalImage.bytes);
+      try {
+        final shownPixels = (await preview.toByteData())!.buffer.asUint8List();
+        final finalPixels = (await expected.toByteData())!.buffer.asUint8List();
+        expect(shownPixels, orderedEquals(finalPixels));
+      } finally {
+        expected.dispose();
+      }
+    });
+    expect(finalImage.hash, sha256.convert(finalImage.bytes).toString());
+    expect(find.text('Imagen local. Sin envío al servidor.'), findsOneWidget);
+  });
+
+  testWidgets('oversized output asks for another photo', (tester) async {
+    final session = SessionController();
+    addTearDown(session.dispose);
+    establish(session);
+    await mount(
+      tester,
+      session,
+      MemorySource((_) async => png),
+      imageProcessor: TestProcessor(
+        (_) => throw EvidenceProblem.outputTooLarge,
+      ),
+    );
+    await select(tester);
+    expect(
+      find.textContaining('Toma o selecciona otra fotografía'),
+      findsOneWidget,
+    );
+    expect(find.byType(RawImage), findsNothing);
   });
 
   testWidgets('clears previews between resource, ranch and account contexts', (
