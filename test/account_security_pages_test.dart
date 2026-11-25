@@ -54,6 +54,8 @@ void main() {
       _expectAutofillFinishedWithoutSaving(tester);
       await _tap(tester, 'Volver a inicio de sesión');
       expect(find.text('Inicio de sesión'), findsOneWidget);
+      await _tap(tester, 'Registrarme');
+      expect(find.text('Registro'), findsOneWidget);
       expect(find.text('Recuperar cuenta'), findsNothing);
     },
   );

@@ -12,6 +12,8 @@ import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
+import 'package:ovimobile/session/session_navigation_coordinator.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
 
@@ -115,7 +117,66 @@ Future<void> pumpOviApp(
       httpClient: client ?? healthyClient(),
       sessionController: session,
       openLocalStore: openLocalStore ?? neverOpensLocalStore,
+      sessionNavigation: session == null
+          ? null
+          : testSessionNavigation(session),
     ),
   );
   await tester.pumpAndSettle();
+  if (session?.state is ActiveSession) await unlockTestSession(tester);
+}
+
+Future<void> unlockTestSession(WidgetTester tester) async {
+  await tester.tap(find.text('Desbloquear'));
+  await tester.pumpAndSettle();
+}
+
+SessionNavigationDependencies testSessionNavigation(
+  SessionController session,
+) => SessionNavigationDependencies(
+  deviceId: 'test-device',
+  clock: const _FixtureClock(),
+  unlockProvider: const _FixtureUnlock(),
+  membershipAllows: (membership, _) => membership.permissions.isNotEmpty,
+  readAuthorization: (identity) async {
+    final state = session.state;
+    if (state is! ActiveSession || state.account.id != identity.accountId) {
+      return null;
+    }
+    final reference = DateTime.utc(2026, 11, 19);
+    return OfflineAuthorizationMetadata(
+      authorization: OfflineAuthorization(
+        id: 'fixture-grant',
+        identity: identity,
+        serverReferenceAt: reference,
+        expiresAt: reference.add(const Duration(days: 7)),
+        permissions: {
+          for (final membership in state.memberships)
+            (
+              ranchId: membership.ranch.id,
+              section: 'test',
+              capability: OfflineCapability.consult,
+            ),
+        },
+      ),
+      referenceReading: const _FixtureClock().read(),
+    );
+  },
+);
+
+class _FixtureClock implements MonotonicClock {
+  const _FixtureClock();
+
+  @override
+  MonotonicReading read() => const MonotonicReading(Duration.zero, 'fixture');
+}
+
+class _FixtureUnlock implements LocalUnlockProvider {
+  const _FixtureUnlock();
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Future<LocalUnlockResult> unlock() async => LocalUnlockResult.unlocked;
 }

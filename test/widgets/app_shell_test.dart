@@ -5,9 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/api/connection_status.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/navigation/context_bar.dart';
+import 'package:ovimobile/navigation/app_shell.dart';
 import 'package:ovimobile/pages/home_page.dart';
 import 'package:ovimobile/session/session_controller.dart';
 
@@ -77,6 +79,8 @@ void main() {
       );
       await tester.tap(find.text('Rancho Ficticio Dos'));
       await tester.pumpAndSettle();
+      await unlockTestSession(tester);
+      await openAccountTab(tester);
 
       expect(find.text('Rancho activo: Rancho Ficticio Dos'), findsOneWidget);
       expect(find.text('Perfil: Trabajador · Rancho activo'), findsOneWidget);
@@ -86,6 +90,8 @@ void main() {
 
       await tester.tap(find.text('Rancho Ficticio Uno'));
       await tester.pumpAndSettle();
+      await unlockTestSession(tester);
+      await openAccountTab(tester);
       expect(find.text('Rancho activo: Rancho Ficticio Uno'), findsOneWidget);
       expect((session.state as ActiveSession).effectivePermissions, {
         'PERMISO_PRUEBA_A',
@@ -109,7 +115,19 @@ void main() {
       final session = SessionController()
         ..establish(account: fakeAccount, memberships: const []);
       addTearDown(session.dispose);
-      await pumpOviApp(tester, session: session);
+      final connection = ConnectionController.notConfigured(
+        const ApiNotConfigured(),
+      );
+      addTearDown(connection.dispose);
+      await tester.pumpWidget(
+        SessionScope(
+          controller: session,
+          child: ConnectionScope(
+            controller: connection,
+            child: const MaterialApp(home: AppShell()),
+          ),
+        ),
+      );
       expect(find.text(noActiveRanchText), findsOneWidget);
 
       await openAccountTab(tester);
