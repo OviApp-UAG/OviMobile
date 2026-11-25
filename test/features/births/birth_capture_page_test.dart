@@ -2,11 +2,32 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/features/births/birth_capture_page.dart';
 import 'package:ovimobile/features/births/birth_draft.dart';
+import 'package:ovimobile/features/births/birth_recovery.dart';
 import 'package:ovimobile/main_dev.dart' as preview;
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
+import 'package:ovimobile/storage/draft_repository.dart';
 
 import 'birth_draft_test.dart' show mother, pregnancy, scope;
+
+class _MemoryBirthStorage implements BirthDraftStorage {
+  final rows = <String, Draft>{};
+
+  @override
+  String get accountId => scope.accountId;
+
+  @override
+  Future<List<Draft>> list(String ranchId) async =>
+      rows.values.where((row) => row.ranchId == ranchId).toList();
+
+  @override
+  Future<void> save(Draft draft) async => rows[draft.draftId] = draft;
+
+  @override
+  Future<void> discard(String ranchId, String draftId) async {
+    if (rows[draftId]?.ranchId == ranchId) rows.remove(draftId);
+  }
+}
 
 RanchMembership membership(String id) => RanchMembership(
   ranch: Ranch(id: id, name: id),
@@ -18,6 +39,7 @@ RanchMembership membership(String id) => RanchMembership(
 Future<SessionController> openPreview(
   WidgetTester tester, {
   BirthPregnancy origin = pregnancy,
+  BirthDraftStorage? storage,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 1600));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -34,6 +56,7 @@ Future<SessionController> openPreview(
       child: MaterialApp(
         home: BirthCapturePage(
           scope: scope,
+          storage: storage,
           mothers: [mother, (scope: scope, id: 'mother-b', label: 'Madre 002')],
           pregnancies: [origin],
           breeds: {'PELIBUEY': 'Pelibuey'},
@@ -64,6 +87,57 @@ Future<void> enter(WidgetTester tester, String label, String value) async {
 }
 
 void main() {
+  testWidgets(
+    'recupera mediante elección explícita, reserva de nuevo y permite descartar',
+    (tester) async {
+      final storage = _MemoryBirthStorage();
+      await openPreview(tester, storage: storage);
+      await tester.pumpAndSettle();
+      expect(find.text('Borradores de parto'), findsOneWidget);
+      expect(find.text('Generar fichas'), findsNothing);
+      await tapText(tester, 'Nuevo borrador');
+      await tapText(tester, 'Madre');
+      await tapText(tester, 'Madre 001');
+      await enter(tester, 'Cantidad para generar fichas', '1');
+      await tapText(tester, 'Generar fichas');
+      await tapText(tester, 'Editar ficha 1');
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Folio de manejo'),
+        '001',
+      );
+      await tester.pumpAndSettle();
+      final saved = storage.rows.values.single;
+      final ref = (saved.payload['issued'] as List).single;
+
+      // Simulate reopening the flow after its widget is destroyed.
+      await tester.pumpWidget(const SizedBox());
+      final otherEditor = LocalBirthLock.tryAcquire(scope.ranchId, mother.id)!;
+      addTearDown(otherEditor.release);
+      await openPreview(tester, storage: storage);
+      await tester.pumpAndSettle();
+      expect(find.text('Continuar borrador'), findsOneWidget);
+      expect(find.text('Ficha 1 · 001'), findsNothing);
+      await tapText(tester, 'Continuar borrador');
+      expect(find.textContaining('Ya hay una captura abierta'), findsOneWidget);
+      otherEditor.release();
+      await tapText(tester, 'Continuar borrador');
+      expect(find.text('Ficha 1 · 001'), findsOneWidget);
+      expect(find.textContaining('Bloqueo local de madre'), findsOneWidget);
+      expect(
+        (storage.rows.values.single.payload['issued'] as List).single,
+        ref,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await openPreview(tester, storage: storage);
+      await tester.pumpAndSettle();
+      await tapText(tester, 'Descartar');
+      await tapText(tester, 'Confirmar');
+      expect(storage.rows, isEmpty);
+      expect(find.text('Continuar borrador'), findsNothing);
+    },
+  );
+
   testWidgets(
     'cambiar entre madres sin gestación limpia los motivos visibles',
     (tester) async {

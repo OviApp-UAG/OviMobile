@@ -124,6 +124,115 @@ final class BirthDraft {
     String Function()? newReference,
   }) : _newReference = newReference ?? _uuid;
 
+  static String newDraftId() => _uuid();
+
+  /// Internal SQLite snapshot. It contains no server reservation or operation.
+  Map<String, Object?> snapshot() => {
+    'schema': 1,
+    'mother': mother?.id,
+    'pregnancy': pregnancy?.id,
+    'suggestedFather': pregnancy?.fatherId,
+    'certainty': pregnancy?.certainty?.name,
+    'date': date,
+    'time': time,
+    'historicalReason': historicalReason,
+    'noPregnancyReason': noPregnancyReason,
+    'extraConfirmed': extraConfirmed,
+    'extraReason': extraReason,
+    'issued': _issued.toList(),
+    'offspring': [
+      for (final child in _offspring)
+        {
+          'ref': child.clientRef,
+          'folio': child.folio,
+          'folioKind': child.folioKind.name,
+          'auxiliaryConfirmed': child.auxiliaryConfirmed,
+          'condition': child.condition?.name,
+          'sex': child.sex?.name,
+          'breed': child.breed,
+          'color': child.color,
+          'weight': child.weight,
+          'missingWeightReason': child.missingWeightReason,
+          'undeterminedSexReason': child.undeterminedSexReason,
+          'paternity': child.paternity.name,
+          'unknownReason': child.unknownReason,
+        },
+    ],
+  };
+
+  factory BirthDraft.restore({
+    required BirthScope scope,
+    required Map<String, Object?> data,
+    required List<BirthMother> mothers,
+    required List<BirthPregnancy> pregnancies,
+  }) {
+    if (data['schema'] != 1) throw const FormatException('Versión de borrador');
+    final motherId = data['mother'] as String?;
+    final pregnancyId = data['pregnancy'] as String?;
+    final mother = mothers
+        .where((item) => item.scope == scope && item.id == motherId)
+        .firstOrNull;
+    final pregnancy = pregnancies
+        .where(
+          (item) => item.id == pregnancyId && allowsPregnancy(mother, item),
+        )
+        .firstOrNull;
+    if ((motherId != null && mother == null) ||
+        (pregnancyId != null && pregnancy == null)) {
+      throw const FormatException('Origen del borrador no disponible');
+    }
+    if (data['suggestedFather'] != pregnancy?.fatherId ||
+        data['certainty'] != pregnancy?.certainty?.name) {
+      throw const FormatException('Cambió la filiación sugerida de origen');
+    }
+    final draft = BirthDraft(scope: scope, responsibleId: scope.accountId)
+      ..changeOrigin(mother, pregnancy)
+      ..date = data['date'] as String
+      ..time = data['time'] as String
+      ..historicalReason = data['historicalReason'] as String
+      ..noPregnancyReason = data['noPregnancyReason'] as String
+      ..extraConfirmed = data['extraConfirmed'] as bool
+      ..extraReason = data['extraReason'] as String;
+    for (final ref in (data['issued'] as List).cast<String>()) {
+      if (!_uuidPattern.hasMatch(ref) || !draft._issued.add(ref)) {
+        throw const FormatException('Referencia de borrador inválida');
+      }
+    }
+    final children = data['offspring'] as List;
+    if (children.length > previewLimit) {
+      throw const FormatException('Demasiadas fichas');
+    }
+    final restored = <String>{};
+    for (final entry in children.cast<Map<String, Object?>>()) {
+      final ref = entry['ref'] as String;
+      if (!draft._issued.contains(ref) || !restored.add(ref)) {
+        throw const FormatException('Referencia de ficha inválida');
+      }
+      final child = OffspringDraft(ref, pregnancy)
+        .._folioKind = FolioKind.values.byName(entry['folioKind'] as String)
+        ..folio = entry['folio'] as String
+        ..condition = _enumValue(BirthCondition.values, entry['condition'])
+        ..sex = _enumValue(OffspringSex.values, entry['sex'])
+        ..breed = entry['breed'] as String?
+        ..color = entry['color'] as String?
+        ..weight = entry['weight'] as String
+        ..missingWeightReason = entry['missingWeightReason'] as String
+        ..undeterminedSexReason = entry['undeterminedSexReason'] as String
+        ..confirmAuxiliaryFolio(entry['auxiliaryConfirmed'] as bool)
+        ..paternity = PaternityType.values.byName(entry['paternity'] as String)
+        ..unknownReason = entry['unknownReason'] as String;
+      if (pregnancy?.fatherId == null &&
+          child.paternity != PaternityType.unknown) {
+        throw const FormatException('La ficha no tiene padre de origen');
+      }
+      draft._offspring.add(child);
+    }
+    return draft;
+  }
+
+  static T? _enumValue<T extends Enum>(List<T> values, Object? name) =>
+      name == null ? null : values.byName(name as String);
+
   final BirthScope scope;
   final String responsibleId;
   final String Function() _newReference;

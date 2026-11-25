@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_controller.dart';
+import '../../storage/draft_repository.dart';
 import 'birth_draft.dart';
+import 'birth_recovery.dart';
 import 'offspring_form.dart';
 
 /// Inputs supplied by the development composition. MOB-010/API-022 will supply
@@ -14,6 +18,7 @@ class BirthCapturePage extends StatefulWidget {
     required this.pregnancies,
     required this.breeds,
     required this.colors,
+    this.storage,
   });
 
   final BirthScope scope;
@@ -21,6 +26,7 @@ class BirthCapturePage extends StatefulWidget {
   final List<BirthPregnancy> pregnancies;
   final Map<String, String> breeds;
   final Map<String, String> colors;
+  final BirthDraftStorage? storage;
 
   @override
   State<BirthCapturePage> createState() => _BirthCapturePageState();
@@ -39,17 +45,33 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
   OffspringDraft? _editing;
   String _quantity = '';
   String? _quantityError;
+  String _draftId = BirthDraft.newDraftId();
+  late final BirthDraftStorage? _storage;
+  late bool _choosing = _storage != null;
+  bool _loadingDrafts = false;
+  bool _loadedDrafts = false;
+  bool _leaving = false;
+  bool _writeFailed = false;
+  String? _recoveryMessage;
+  List<Draft> _saved = [];
+  LocalBirthLock? _motherLock;
+  LocalBirthLock? _draftLock;
+  Future<void> _writes = Future<void>.value();
+  Draft? _pendingWrite;
 
   @override
   void initState() {
     super.initState();
     _originalScope = widget.scope;
+    _storage = widget.storage;
   }
 
   @override
   void didUpdateWidget(covariant BirthCapturePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.scope != _originalScope) _invalidate();
+    if (widget.scope != _originalScope || widget.storage != _storage) {
+      _invalidate();
+    }
   }
 
   @override
@@ -60,12 +82,18 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       _session?.removeListener(_scopeChanged);
       _session = session..addListener(_scopeChanged);
     }
-    if (!_inScope) _invalidate();
+    if (!_inScope) {
+      _invalidate();
+    } else if (_choosing && !_loadedDrafts) {
+      _loadedDrafts = true;
+      unawaited(_loadDrafts());
+    }
   }
 
   bool get _inScope {
     final state = _session?.state;
     return widget.scope == _originalScope &&
+        (_storage == null || _storage.accountId == _originalScope.accountId) &&
         state is ActiveSession &&
         state.account.id == _originalScope.accountId &&
         state.activeRanch?.id == _originalScope.ranchId &&
@@ -83,6 +111,9 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
     _review = false;
     _quantity = '';
     _quantityError = null;
+    _saved = [];
+    _pendingWrite = null;
+    _releaseLocks(waitForWrites: true);
     _draft = BirthDraft(
       scope: _originalScope,
       responsibleId: _originalScope.accountId,
@@ -102,6 +133,7 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
   @override
   void dispose() {
     _session?.removeListener(_scopeChanged);
+    _releaseLocks(waitForWrites: true);
     _dismissDialog();
     super.dispose();
   }
@@ -121,8 +153,209 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
         )) {
       return;
     }
-    if (!mounted || _invalidated) return;
-    setState(() => _draft.changeOrigin(mother, pregnancy));
+    if (!mounted || _invalidated || !_inScope || _leaving) return;
+    if (mother?.id != _draft.mother?.id) {
+      final lock = mother == null
+          ? null
+          : LocalBirthLock.tryAcquire(_originalScope.ranchId, mother.id);
+      if (mother != null && lock == null) {
+        setState(
+          () => _recoveryMessage =
+              'Ya hay una captura abierta para esta madre en este dispositivo.',
+        );
+        return;
+      }
+      _motherLock?.release();
+      _motherLock = lock;
+    }
+    setState(() {
+      _recoveryMessage = null;
+      _draft.changeOrigin(mother, pregnancy);
+    });
+    _changed();
+  }
+
+  void _releaseLocks({bool waitForWrites = false}) {
+    _motherLock?.release();
+    _motherLock = null;
+    final draftLock = _draftLock;
+    if (draftLock != null) {
+      if (waitForWrites) {
+        unawaited(_writes.whenComplete(draftLock.release));
+      } else {
+        draftLock.release();
+      }
+    }
+    _draftLock = null;
+  }
+
+  Future<void> _loadDrafts() async {
+    _loadingDrafts = true;
+    try {
+      final drafts = await _storage!.list(_originalScope.ranchId);
+      if (!_isCurrent) return;
+      setState(() {
+        _saved = drafts
+            .where((draft) => draft.ranchId == _originalScope.ranchId)
+            .toList();
+        _recoveryMessage = null;
+      });
+    } catch (_) {
+      if (_isCurrent) {
+        setState(
+          () => _recoveryMessage = 'No se pudieron consultar los borradores.',
+        );
+      }
+    } finally {
+      if (_isCurrent) setState(() => _loadingDrafts = false);
+    }
+  }
+
+  bool get _isCurrent => mounted && !_invalidated && _inScope;
+
+  Future<void> _continue(Draft saved) async {
+    if (!_isCurrent || !_choosing || _loadingDrafts) return;
+    final lock = LocalBirthLock.tryAcquire(
+      _originalScope.ranchId,
+      saved.draftId,
+      draft: true,
+    );
+    if (lock == null) {
+      setState(() => _recoveryMessage = 'Este borrador ya está abierto.');
+      return;
+    }
+    setState(() => _loadingDrafts = true);
+    try {
+      final latest = (await _storage!.list(_originalScope.ranchId))
+          .where(
+            (item) =>
+                item.ranchId == _originalScope.ranchId &&
+                item.draftId == saved.draftId,
+          )
+          .firstOrNull;
+      if (!_isCurrent) {
+        lock.release();
+        return;
+      }
+      if (latest == null) {
+        lock.release();
+        await _loadDrafts();
+        return;
+      }
+      final restored = BirthDraft.restore(
+        scope: _originalScope,
+        data: latest.payload,
+        mothers: widget.mothers,
+        pregnancies: widget.pregnancies,
+      );
+      final quantity = latest.payload['quantityInput'] as String? ?? '';
+      if (restored.offspring.any(
+        (child) =>
+            child.breed != null && !widget.breeds.containsKey(child.breed) ||
+            child.color != null && !widget.colors.containsKey(child.color),
+      )) {
+        throw const FormatException('Catálogo de borrador no disponible');
+      }
+      final mother = restored.mother;
+      final motherLock = mother == null
+          ? null
+          : LocalBirthLock.tryAcquire(_originalScope.ranchId, mother.id);
+      if (mother != null && motherLock == null) {
+        lock.release();
+        setState(
+          () => _recoveryMessage =
+              'Ya hay una captura abierta para esta madre en este dispositivo.',
+        );
+        return;
+      }
+      setState(() {
+        _draftLock = lock;
+        _motherLock = motherLock;
+        _draftId = saved.draftId;
+        _draft = restored;
+        _quantity = quantity;
+        _choosing = false;
+        _recoveryMessage = null;
+      });
+    } catch (_) {
+      lock.release();
+      if (_isCurrent) {
+        setState(
+          () => _recoveryMessage =
+              'No se pudo continuar el borrador con los datos vigentes.',
+        );
+      }
+    } finally {
+      if (_isCurrent) setState(() => _loadingDrafts = false);
+    }
+  }
+
+  Future<void> _discard(Draft saved) async {
+    if (!await _ask(
+          'Descartar borrador',
+          'Se eliminará este borrador local.',
+        ) ||
+        !_isCurrent ||
+        _loadingDrafts) {
+      return;
+    }
+    final lock = LocalBirthLock.tryAcquire(
+      _originalScope.ranchId,
+      saved.draftId,
+      draft: true,
+    );
+    if (lock == null) {
+      setState(
+        () => _recoveryMessage = 'Cierra este borrador antes de descartarlo.',
+      );
+      return;
+    }
+    setState(() => _loadingDrafts = true);
+    try {
+      await _storage!.discard(_originalScope.ranchId, saved.draftId);
+      if (_isCurrent) await _loadDrafts();
+    } catch (_) {
+      if (_isCurrent) {
+        setState(() => _recoveryMessage = 'No se pudo descartar el borrador.');
+      }
+    } finally {
+      lock.release();
+      if (_isCurrent) setState(() => _loadingDrafts = false);
+    }
+  }
+
+  void _changed() {
+    final storage = _storage;
+    if (!_isCurrent || storage == null || _choosing) return;
+    _draftLock ??= LocalBirthLock.tryAcquire(
+      _originalScope.ranchId,
+      _draftId,
+      draft: true,
+    );
+    if (_draftLock == null) {
+      setState(() => _writeFailed = true);
+      return;
+    }
+    if (_pendingWrite != null) {
+      _pendingWrite = birthDraftRecord(_draftId, _draft, _quantity);
+      return;
+    }
+    _pendingWrite = birthDraftRecord(_draftId, _draft, _quantity);
+    _writes = _writes.then((_) async {
+      while (_isCurrent && _pendingWrite != null) {
+        final pending = _pendingWrite!;
+        _pendingWrite = null;
+        var failed = false;
+        try {
+          await storage.save(pending);
+        } catch (_) {
+          failed = true;
+        }
+        if (_isCurrent && failed != _writeFailed) {
+          setState(() => _writeFailed = failed);
+        }
+      }
+    });
   }
 
   Future<bool> _ask(String title, String detail) async {
@@ -170,11 +403,22 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       _draft.extraConfirmed;
 
   Future<void> _back() async {
+    if (_leaving) return;
     if (_editing != null) {
       setState(() => _editing = null);
       return;
     }
-    if (!_invalidated &&
+    if (_isCurrent && _storage != null && !_choosing && _hasCapture) {
+      FocusScope.of(context).unfocus();
+      setState(() => _leaving = true);
+      _changed();
+      await _writes;
+      if (!mounted) return;
+      setState(() => _leaving = false);
+      if (_isCurrent && _writeFailed) return;
+    }
+    if (_storage == null &&
+        !_invalidated &&
         _hasCapture &&
         !await _ask(
           'Descartar borrador',
@@ -183,6 +427,7 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       return;
     }
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      _releaseLocks();
       Navigator.of(context).pop();
     }
   }
@@ -206,6 +451,7 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
         _draft.growTo(count);
       }
     });
+    if (_quantityError == null) _changed();
   }
 
   @override
@@ -229,51 +475,129 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
             ? const Center(
                 child: Text('El contexto cambió. Abre un borrador nuevo.'),
               )
-            : ListView(
-                key: ValueKey((
-                  _originalScope,
-                  _editing?.clientRef ?? (_review ? 'review' : 'birth'),
-                )),
-                padding: const EdgeInsets.all(16),
-                children: [
-                  Text(
-                    _review ? 'Vista previa' : 'Borrador local',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const Text(
-                    'Datos de ejemplo. La captura permanece en esta pantalla.',
-                  ),
-                  const SizedBox(height: 16),
-                  if (_editing case final child?) ...[
-                    Text('Ficha ${_draft.offspring.indexOf(child) + 1}'),
-                    OffspringForm(
-                      draft: _draft,
-                      child: child,
-                      breeds: widget.breeds,
-                      colors: widget.colors,
+            : _choosing
+            ? _recoveryPanel()
+            : AbsorbPointer(
+                absorbing: _leaving,
+                child: ListView(
+                  key: ValueKey((
+                    _originalScope,
+                    _editing?.clientRef ?? (_review ? 'review' : 'birth'),
+                  )),
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Text(
+                      _review ? 'Vista previa' : 'Borrador local',
+                      style: Theme.of(context).textTheme.headlineSmall,
                     ),
-                    OutlinedButton(
-                      onPressed: () => setState(() => _editing = null),
-                      child: const Text('Volver al parto'),
+                    Text(
+                      _storage == null
+                          ? 'Datos de ejemplo. La captura permanece en esta pantalla.'
+                          : 'Borrador en este dispositivo. Sin envío al servidor.',
                     ),
-                  ] else ...[
-                    if (_review) ..._summary(validation) else ..._capture(),
-                    ..._fiches(validation),
-                    if (_review)
-                      OutlinedButton(
-                        onPressed: () => setState(() => _review = false),
-                        child: const Text('Volver a editar'),
-                      )
-                    else
-                      FilledButton(
-                        onPressed: () => setState(() => _review = true),
-                        child: const Text('Revisar borrador'),
+                    if (_motherLock != null)
+                      const Text(
+                        'Bloqueo local de madre. Otros dispositivos pueden capturar el mismo parto.',
                       ),
+                    if (_recoveryMessage case final message?) _error(message),
+                    if (_writeFailed)
+                      _error(
+                        'No se pudo guardar el borrador. Salir volverá a intentarlo.',
+                      ),
+                    const SizedBox(height: 16),
+                    if (_editing case final child?) ...[
+                      Text('Ficha ${_draft.offspring.indexOf(child) + 1}'),
+                      OffspringForm(
+                        draft: _draft,
+                        child: child,
+                        breeds: widget.breeds,
+                        colors: widget.colors,
+                        onChanged: _changed,
+                      ),
+                      OutlinedButton(
+                        onPressed: () => setState(() => _editing = null),
+                        child: const Text('Volver al parto'),
+                      ),
+                    ] else ...[
+                      if (_review) ..._summary(validation) else ..._capture(),
+                      ..._fiches(validation),
+                      if (_review)
+                        OutlinedButton(
+                          onPressed: () => setState(() => _review = false),
+                          child: const Text('Volver a editar'),
+                        )
+                      else
+                        FilledButton(
+                          onPressed: () => setState(() => _review = true),
+                          child: const Text('Revisar borrador'),
+                        ),
+                    ],
+                    if (_storage != null && _editing == null)
+                      TextButton(onPressed: _back, child: const Text('Salir')),
                   ],
-                ],
+                ),
               ),
       ),
     );
+  }
+
+  Widget _recoveryPanel() => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      Text(
+        'Borradores de parto',
+        style: Theme.of(context).textTheme.headlineSmall,
+      ),
+      if (_loadingDrafts) const LinearProgressIndicator(),
+      if (_recoveryMessage case final message?) ...[
+        _error(message),
+        TextButton(
+          onPressed: _loadingDrafts
+              ? null
+              : () => setState(() => unawaited(_loadDrafts())),
+          child: const Text('Actualizar borradores'),
+        ),
+      ],
+      for (final draft in _saved)
+        Card(
+          child: ListTile(
+            title: Text(_draftLabel(draft)),
+            subtitle: Wrap(
+              children: [
+                TextButton(
+                  onPressed: _loadingDrafts ? null : () => _continue(draft),
+                  child: const Text('Continuar borrador'),
+                ),
+                TextButton(
+                  onPressed: _loadingDrafts ? null : () => _discard(draft),
+                  child: const Text('Descartar'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      FilledButton(
+        onPressed: _loadingDrafts || _recoveryMessage != null && _saved.isEmpty
+            ? null
+            : () => setState(() {
+                _choosing = false;
+                _recoveryMessage = null;
+              }),
+        child: const Text('Nuevo borrador'),
+      ),
+    ],
+  );
+
+  String _draftLabel(Draft draft) {
+    final mother = widget.mothers
+        .where(
+          (item) =>
+              item.scope == _originalScope &&
+              item.id == draft.payload['mother'],
+        )
+        .firstOrNull;
+    final date = draft.payload['date'];
+    return '${mother?.label ?? 'Madre sin seleccionar'} · ${date is String && date.trim().isNotEmpty ? date : 'Fecha pendiente'}';
   }
 
   List<Widget> _capture() {
@@ -363,7 +687,10 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
           contentPadding: EdgeInsets.zero,
           title: const Text('Confirmo una cantidad mayor de diez'),
           value: _draft.extraConfirmed,
-          onChanged: (value) => setState(() => _draft.extraConfirmed = value!),
+          onChanged: (value) {
+            setState(() => _draft.extraConfirmed = value!);
+            _changed();
+          },
         ),
         _input(
           'Motivo de la cantidad extraordinaria',
@@ -450,6 +777,7 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
                       );
                       if (confirmed && mounted && !_invalidated) {
                         setState(() => _draft.cancel(child.clientRef));
+                        _changed();
                       }
                     },
                     child: Text('Cancelar ficha ${index + 1}'),
@@ -483,6 +811,9 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
     initialValue: initial,
     decoration: InputDecoration(labelText: label, hintText: hint),
     keyboardType: number ? TextInputType.number : null,
-    onChanged: changed,
+    onChanged: (value) {
+      changed(value);
+      _changed();
+    },
   );
 }

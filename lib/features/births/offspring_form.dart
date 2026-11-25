@@ -9,12 +9,14 @@ class OffspringForm extends StatefulWidget {
     required this.child,
     required this.breeds,
     required this.colors,
+    this.onChanged,
   });
 
   final BirthDraft draft;
   final OffspringDraft child;
   final Map<String, String> breeds;
   final Map<String, String> colors;
+  final VoidCallback? onChanged;
 
   @override
   State<OffspringForm> createState() => _OffspringFormState();
@@ -48,7 +50,7 @@ class _OffspringFormState extends State<OffspringForm> {
               child: Text('Mortinata'),
             ),
           ],
-          onChanged: (value) => setState(() => child.condition = value),
+          onChanged: (value) => _update(() => child.condition = value),
         ),
         TextFormField(
           controller: _folio,
@@ -57,13 +59,13 @@ class _OffspringFormState extends State<OffspringForm> {
                 ? 'Folio auxiliar'
                 : 'Folio de manejo',
           ),
-          onChanged: (value) => setState(() => child.folio = value),
+          onChanged: (value) => _update(() => child.folio = value),
         ),
         if (child.condition == BirthCondition.stillborn &&
             child.folioKind == FolioKind.ordinary)
           TextButton(
             onPressed: child.trimmedFolio.isEmpty
-                ? () => setState(() {
+                ? () => _update(() {
                     child.proposeAuxiliaryFolio();
                     _folio.text = child.folio;
                   })
@@ -72,7 +74,7 @@ class _OffspringFormState extends State<OffspringForm> {
           ),
         if (child.folioKind == FolioKind.auxiliary) ...[
           TextButton(
-            onPressed: () => setState(() {
+            onPressed: () => _update(() {
               child.useOrdinaryFolio();
               _folio.clear();
             }),
@@ -86,7 +88,7 @@ class _OffspringFormState extends State<OffspringForm> {
               onChanged: child.trimmedFolio.isEmpty
                   ? null
                   : (value) =>
-                        setState(() => child.confirmAuxiliaryFolio(value!)),
+                        _update(() => child.confirmAuxiliaryFolio(value!)),
             ),
         ],
         DropdownButtonFormField<OffspringSex>(
@@ -100,7 +102,7 @@ class _OffspringFormState extends State<OffspringForm> {
               child: Text('Indeterminado'),
             ),
           ],
-          onChanged: (value) => setState(() => child.sex = value),
+          onChanged: (value) => _update(() => child.sex = value),
         ),
         _catalog(
           'Raza',
@@ -121,7 +123,7 @@ class _OffspringFormState extends State<OffspringForm> {
           decoration: const InputDecoration(
             labelText: 'Peso al nacimiento (kg, opcional)',
           ),
-          onChanged: (value) => setState(() => child.weight = value),
+          onChanged: (value) => _update(() => child.weight = value),
         ),
         if (child.sex == OffspringSex.undetermined)
           TextFormField(
@@ -130,7 +132,8 @@ class _OffspringFormState extends State<OffspringForm> {
             decoration: const InputDecoration(
               labelText: 'Motivo del sexo indeterminado',
             ),
-            onChanged: (value) => child.undeterminedSexReason = value,
+            onChanged: (value) =>
+                _update(() => child.undeterminedSexReason = value),
           ),
         if (child.weight.trim().isEmpty)
           TextFormField(
@@ -139,7 +142,8 @@ class _OffspringFormState extends State<OffspringForm> {
             decoration: const InputDecoration(
               labelText: 'Motivo del peso faltante',
             ),
-            onChanged: (value) => child.missingWeightReason = value,
+            onChanged: (value) =>
+                _update(() => child.missingWeightReason = value),
           ),
         DropdownButtonFormField<PaternityType>(
           initialValue: child.paternity,
@@ -160,7 +164,7 @@ class _OffspringFormState extends State<OffspringForm> {
               child: Text('Desconocida'),
             ),
           ],
-          onChanged: (value) => setState(() => child.paternity = value!),
+          onChanged: (value) => _update(() => child.paternity = value!),
         ),
         if (child.paternity == PaternityType.unknown)
           TextFormField(
@@ -169,7 +173,7 @@ class _OffspringFormState extends State<OffspringForm> {
             decoration: const InputDecoration(
               labelText: 'Motivo de filiación desconocida',
             ),
-            onChanged: (value) => child.unknownReason = value,
+            onChanged: (value) => _update(() => child.unknownReason = value),
           ),
         if (child.paternity == PaternityType.internal)
           Text('Padre de la gestación: ${pregnancy?.fatherLabel}'),
@@ -179,6 +183,11 @@ class _OffspringFormState extends State<OffspringForm> {
         Text('Faltantes: ${child.missing.join(', ')}'),
       ],
     );
+  }
+
+  void _update(VoidCallback change) {
+    setState(change);
+    widget.onChanged?.call();
   }
 
   Widget _catalog(
@@ -193,6 +202,6 @@ class _OffspringFormState extends State<OffspringForm> {
       for (final option in options.entries)
         DropdownMenuItem(value: option.key, child: Text(option.value)),
     ],
-    onChanged: update,
+    onChanged: (value) => _update(() => update(value)),
   );
 }
