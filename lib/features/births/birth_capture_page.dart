@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_controller.dart';
 import '../../storage/draft_repository.dart';
+import '../../session/ranch_day.dart';
 import 'birth_draft.dart';
 import 'birth_recovery.dart';
 import 'birth_reservation.dart';
@@ -20,6 +21,7 @@ class BirthCapturePage extends StatefulWidget {
     required this.pregnancies,
     required this.breeds,
     required this.colors,
+    this.ranchToday,
     this.storage,
     this.reservation,
     this.reservationAccess,
@@ -35,6 +37,7 @@ class BirthCapturePage extends StatefulWidget {
 
   /// Live authority supplied by the authenticated host, including local lock.
   final ValueListenable<bool>? reservationAccess;
+  final RanchToday? ranchToday;
 
   @override
   State<BirthCapturePage> createState() => _BirthCapturePageState();
@@ -62,6 +65,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
   bool _leaving = false;
   bool _writeFailed = false;
   String? _recoveryMessage;
+  String? _reviewMessage;
   List<Draft> _saved = [];
   LocalBirthLock? _motherLock;
   LocalBirthLock? _draftLock;
@@ -560,7 +564,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                     ),
                     Text(
                       _storage == null
-                          ? 'Datos de ejemplo. La captura permanece en esta pantalla.'
+                          ? 'La captura permanece en esta pantalla.'
                           : 'Borrador en este dispositivo. Sin envío al servidor.',
                     ),
                     if (_motherLock != null &&
@@ -571,6 +575,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                     if (_motherLock != null && _reservation != null)
                       ..._reservationNotice(),
                     if (_recoveryMessage case final message?) _error(message),
+                    if (_reviewMessage case final message?) _error(message),
                     if (_writeFailed)
                       _error(
                         'No se pudo guardar el borrador. Salir volverá a intentarlo.',
@@ -599,7 +604,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                         )
                       else
                         FilledButton(
-                          onPressed: () => setState(() => _review = true),
+                          onPressed: _openReview,
                           child: const Text('Revisar borrador'),
                         ),
                     ],
@@ -610,6 +615,17 @@ class _BirthCapturePageState extends State<BirthCapturePage>
               ),
       ),
     );
+  }
+
+  void _openReview() {
+    if (!_isCurrent) return;
+    final available = hasValidRanchDay(
+      widget.ranchToday?.call(_originalScope.ranchId),
+    );
+    setState(() {
+      _reviewMessage = available ? null : missingRanchDayMessage;
+      _review = available;
+    });
   }
 
   List<Widget> _reservationNotice() {
@@ -799,21 +815,25 @@ class _BirthCapturePageState extends State<BirthCapturePage>
 
   int _originRevision = 0;
 
-  List<Widget> _summary(Map<String, List<String>> validation) => [
-    Text('Madre: ${_draft.mother?.label ?? 'Sin seleccionar'}'),
-    Text('Fecha: ${_draft.date.trim()}'),
-    Text(
-      'Hora: ${_draft.time.trim().isEmpty ? 'Desconocida' : _draft.time.trim()}',
-    ),
-    Text(
-      'Gestación: ${_draft.pregnancy?.label ?? 'Sin gestación documentada'}',
-    ),
-    if (_draft.pregnancy case final pregnancy?) Text(_father(pregnancy)),
-    for (final error in _draft.errors) _error(error),
-    if (_draft.errors.isEmpty &&
-        validation.values.every((errors) => errors.isEmpty))
-      const Text('Sin errores de validación local'),
-  ];
+  List<Widget> _summary(Map<String, List<String>> validation) {
+    final errors = _draft.errors(
+      ranchToday: widget.ranchToday?.call(_originalScope.ranchId),
+    );
+    return [
+      Text('Madre: ${_draft.mother?.label ?? 'Sin seleccionar'}'),
+      Text('Fecha: ${_draft.date.trim()}'),
+      Text(
+        'Hora: ${_draft.time.trim().isEmpty ? 'Desconocida' : _draft.time.trim()}',
+      ),
+      Text(
+        'Gestación: ${_draft.pregnancy?.label ?? 'Sin gestación documentada'}',
+      ),
+      if (_draft.pregnancy case final pregnancy?) Text(_father(pregnancy)),
+      for (final error in errors) _error(error),
+      if (errors.isEmpty && validation.values.every((errors) => errors.isEmpty))
+        const Text('Sin errores de validación local'),
+    ];
+  }
 
   List<Widget> _fiches(Map<String, List<String>> validation) => [
     Text(

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/features/births/birth_draft.dart';
 
+const testRanchToday = '2026-11-21';
 const scope = (accountId: 'account', ranchId: 'ranch');
 const mother = (scope: scope, id: 'mother', label: 'Madre 001');
 const pregnancy = (
@@ -23,6 +24,47 @@ BirthDraft fixture({String Function()? newReference}) =>
       ..date = '2026-11-19';
 
 void main() {
+  test('fecha efectiva usa el día del rancho y conserva el borrador', () {
+    final draft = fixture()..growTo(1);
+    final child = draft.offspring.single..folio = '0001';
+    draft.date = testRanchToday;
+    expect(draft.errors(ranchToday: testRanchToday), isEmpty);
+    draft.date = '2026-11-22';
+    expect(
+      draft.errors(ranchToday: testRanchToday),
+      contains('La fecha de un parto ocurrido no puede ser futura.'),
+    );
+    for (final date in ['2026-02-30', '21/11/2026']) {
+      draft.date = date;
+      expect(
+        draft.errors(ranchToday: testRanchToday),
+        contains('Indica una fecha válida (AAAA-MM-DD).'),
+      );
+    }
+    draft.date = testRanchToday;
+    for (final day in [null, '2026-02-30']) {
+      expect(
+        draft.errors(ranchToday: day),
+        contains('No se pudo determinar el día actual del rancho.'),
+      );
+    }
+    draft
+      ..changeOrigin(mother, null)
+      ..date = '2024-02-29';
+    expect(
+      draft.errors(ranchToday: testRanchToday),
+      containsAll([
+        'Indica el motivo del registro histórico.',
+        'Justifica la ausencia de gestación.',
+      ]),
+    );
+    draft
+      ..historicalReason = 'Registro previo documentado'
+      ..noPregnancyReason = 'Sin gestación registrada';
+    expect(draft.errors(ranchToday: testRanchToday), isEmpty);
+    expect(draft.offspring.single, same(child));
+    expect(child.folio, '0001');
+  });
   test('límite técnico antes de emitir referencias o modificar el borrador', () {
     var issued = 0;
     final draft =
@@ -102,7 +144,7 @@ void main() {
       ..unknownReason = 'Padre desconocido de A';
     draft.changeOrigin((scope: scope, id: 'b', label: 'Madre B'), null);
     expect(
-      draft.errors,
+      draft.errors(ranchToday: testRanchToday),
       containsAll([
         'Indica el motivo del registro histórico.',
         'Justifica la ausencia de gestación.',
@@ -136,7 +178,10 @@ void main() {
     for (final child in draft.offspring) {
       draft.cancel(child.clientRef);
     }
-    expect(draft.errors, contains('Agrega al menos una ficha.'));
+    expect(
+      draft.errors(ranchToday: testRanchToday),
+      contains('Agrega al menos una ficha.'),
+    );
   });
 
   test('una referencia cancelada no se puede reutilizar', () {
@@ -156,7 +201,7 @@ void main() {
     draft.extraReason = 'Cantidad observada directamente';
     draft.growTo(11);
     expect(draft.total, 11);
-    expect(draft.errors, isEmpty);
+    expect(draft.errors(ranchToday: testRanchToday), isEmpty);
     draft.cancel(draft.offspring.last.clientRef);
     expect(draft.extraConfirmed, isFalse);
   });
@@ -237,7 +282,7 @@ void main() {
     ]) {
       draft.changeOrigin(mother, other);
       expect(
-        draft.errors,
+        draft.errors(ranchToday: testRanchToday),
         contains(
           'La gestación debe pertenecer a la madre y al rancho activos.',
         ),
@@ -248,7 +293,7 @@ void main() {
       ..date = '2026-02-30'
       ..time = '08:30:00';
     expect(
-      draft.errors,
+      draft.errors(ranchToday: testRanchToday),
       containsAll([
         'Indica una fecha válida (AAAA-MM-DD).',
         'Indica la hora con zona (HH:MM:SS±HH:MM o con Z).',

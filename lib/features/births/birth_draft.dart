@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import '../../session/ranch_day.dart';
+
 typedef BirthScope = ({String accountId, String ranchId});
 
 typedef BirthMother = ({BirthScope scope, String id, String label});
@@ -305,18 +307,19 @@ final class BirthDraft {
   static bool validReason(String value) =>
       value.trim().isNotEmpty && value.trim().length <= 1000;
 
-  List<String> get errors {
-    final parsed = DateTime.tryParse(date.trim());
+  List<String> errors({required String? ranchToday}) {
     return [
       if (mother == null || mother!.scope != scope)
         'Selecciona una madre del rancho activo.',
       if (pregnancy != null && !allowsPregnancy(mother, pregnancy!))
         'La gestación debe pertenecer a la madre y al rancho activos.',
       if (responsibleId.trim().isEmpty) 'Identifica al responsable.',
-      if (parsed == null ||
-          !_datePattern.hasMatch(date.trim()) ||
-          parsed.toIso8601String().split('T').first != date.trim())
-        'Indica una fecha válida (AAAA-MM-DD).',
+      ?occurredDateError(
+        date,
+        ranchToday,
+        invalidMessage: 'Indica una fecha válida (AAAA-MM-DD).',
+        futureMessage: 'La fecha de un parto ocurrido no puede ser futura.',
+      ),
       if (time.trim().isNotEmpty && !_timePattern.hasMatch(time.trim()))
         'Indica la hora con zona (HH:MM:SS±HH:MM o con Z).',
       if (mother != null && pregnancy == null) ...[
@@ -385,7 +388,6 @@ final class BirthDraft {
   ];
 
   static final _folioPattern = RegExp(r'^[A-Za-z0-9_-]{1,20}$');
-  static final _datePattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
   static final _timePattern = RegExp(
     r'^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$',
   );

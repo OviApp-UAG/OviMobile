@@ -3,12 +3,12 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/auth/account_security_services.dart';
+import 'package:ovimobile/auth/auth_page.dart';
 import 'package:ovimobile/auth/auth_services.dart';
 import 'package:ovimobile/auth/contact_change_page.dart';
 import 'package:ovimobile/auth/preview_account_security_services.dart';
 import 'package:ovimobile/auth/recovery_page.dart';
 import 'package:ovimobile/main.dart' as app;
-import 'package:ovimobile/main_dev.dart' as dev;
 
 typedef Preview = PreviewAccountSecurityServices;
 
@@ -26,10 +26,12 @@ void main() {
     'Recovery validates, shows a generic response and returns to login',
     (tester) async {
       late String code;
-      dev.main(evidenceSink: (_, _, value) => code = value);
-      await tester.pumpAndSettle();
-      await _tap(tester, 'Iniciar sesión');
-      await _tap(tester, 'Recuperar cuenta');
+      await _openSecurityPage(
+        tester,
+        RecoveryPage(
+          service: Preview(onEvidence: (_, _, value) => code = value),
+        ),
+      );
       expect(find.byType(RecoveryPage), findsOneWidget);
       await _tap(tester, 'Solicitar recuperación');
       expect(find.textContaining('Escribe un correo válido'), findsOneWidget);
@@ -52,11 +54,8 @@ void main() {
       _expectAutofillFinishedWithoutSaving(tester);
       await _tap(tester, 'Volver a inicio de sesión');
       expect(find.text('Inicio de sesión'), findsOneWidget);
-      // `tester.pageBack()` busca el botón por su etiqueta en inglés
-      // («Back»); la aplicación está en español de México («Atrás»).
-      await tester.tap(find.byType(BackButton));
-      await tester.pumpAndSettle();
       await _tap(tester, 'Registrarme');
+      expect(find.text('Registro'), findsOneWidget);
       expect(find.text('Recuperar cuenta'), findsNothing);
     },
   );
@@ -98,9 +97,12 @@ void main() {
       'Contact walkthrough validates and confirms ${field.toLowerCase()}',
       (tester) async {
         late String code;
-        dev.main(evidenceSink: (_, _, value) => code = value);
-        await tester.pumpAndSettle();
-        await _tap(tester, 'Demostrar cambio de contacto');
+        await _openSecurityPage(
+          tester,
+          ContactChangePage(
+            service: Preview(onEvidence: (_, _, value) => code = value),
+          ),
+        );
         expect(find.byType(ContactChangePage), findsOneWidget);
         await _enter(tester, 'contact-password', Preview.examplePassword);
         await _enter(tester, 'contact-factor', 'incorrecto');
@@ -122,7 +124,7 @@ void main() {
         await _tap(tester, 'Confirmar cambio simulado', waitsForPreview: true);
         expect(find.textContaining('Cambio simulado.'), findsOneWidget);
         await _tap(tester, 'Volver a la demostración');
-        expect(find.text('Demostrar cambio de contacto'), findsOneWidget);
+        expect(find.text('Inicio de sesión'), findsOneWidget);
       },
     );
   }
@@ -279,6 +281,17 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+Future<void> _openSecurityPage(WidgetTester tester, Widget page) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: const AuthPage.signIn(),
+      initialRoute: '/seguridad',
+      routes: {'/seguridad': (_) => page},
+    ),
+  );
+  await tester.pumpAndSettle();
 }
 
 void _expectPasswordAutofill(WidgetTester tester, String key, String hint) {

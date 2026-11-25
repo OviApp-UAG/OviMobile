@@ -3,7 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/features/births/birth_capture_page.dart';
 import 'package:ovimobile/features/births/birth_draft.dart';
 import 'package:ovimobile/features/births/birth_recovery.dart';
-import 'package:ovimobile/main_dev.dart' as preview;
+import 'package:ovimobile/main_dev.dart' as app_entry;
+import 'package:ovimobile/session/ranch_day.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
@@ -40,6 +41,8 @@ Future<SessionController> openPreview(
   WidgetTester tester, {
   BirthPregnancy origin = pregnancy,
   BirthDraftStorage? storage,
+  bool viaRoute = false,
+  RanchToday? ranchToday = _testRanchToday,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 1600));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -50,23 +53,38 @@ Future<SessionController> openPreview(
       activeRanchId: 'ranch',
     );
   addTearDown(session.dispose);
+  final form = BirthCapturePage(
+    storage: storage,
+    scope: scope,
+    ranchToday: ranchToday,
+    mothers: [mother, (scope: scope, id: 'mother-b', label: 'Madre 002')],
+    pregnancies: [origin],
+    breeds: {'PELIBUEY': 'Pelibuey'},
+    colors: {'BLANCO': 'Blanco'},
+  );
   await tester.pumpWidget(
     SessionScope(
       controller: session,
       child: MaterialApp(
-        home: BirthCapturePage(
-          scope: scope,
-          storage: storage,
-          mothers: [mother, (scope: scope, id: 'mother-b', label: 'Madre 002')],
-          pregnancies: [origin],
-          breeds: {'PELIBUEY': 'Pelibuey'},
-          colors: {'BLANCO': 'Blanco'},
-        ),
+        home: viaRoute
+            ? Scaffold(
+                body: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => Navigator.of(
+                      context,
+                    ).push<void>(MaterialPageRoute<void>(builder: (_) => form)),
+                    child: const Text('Abrir formulario de prueba'),
+                  ),
+                ),
+              )
+            : form,
       ),
     ),
   );
   return session;
 }
+
+String _testRanchToday(String _) => '2026-11-21';
 
 Future<void> tapText(WidgetTester tester, String text) async {
   final target = find.text(text).last;
@@ -98,6 +116,7 @@ void main() {
       await tapText(tester, 'Nuevo borrador');
       await tapText(tester, 'Madre');
       await tapText(tester, 'Madre 001');
+      await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-22');
       await enter(tester, 'Cantidad para generar fichas', '1');
       await tapText(tester, 'Generar fichas');
       await tapText(tester, 'Editar ficha 1');
@@ -127,6 +146,20 @@ void main() {
         (storage.rows.values.single.payload['issued'] as List).single,
         ref,
       );
+      await tapText(tester, 'Revisar borrador');
+      expect(
+        find.text('La fecha de un parto ocurrido no puede ser futura.'),
+        findsOneWidget,
+      );
+      expect(find.text('Sin errores de validación local'), findsNothing);
+      await tapText(tester, 'Volver a editar');
+      await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+      expect(find.text('Ficha 1 · 001'), findsOneWidget);
+      expect(
+        (storage.rows.values.single.payload['issued'] as List).single,
+        ref,
+      );
+      expect(storage.rows.values.single.payload['date'], '2026-11-21');
 
       await tester.pumpWidget(const SizedBox());
       await openPreview(tester, storage: storage);
@@ -135,6 +168,18 @@ void main() {
       await tapText(tester, 'Confirmar');
       expect(storage.rows, isEmpty);
       expect(find.text('Continuar borrador'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'sin día del rancho se conserva la captura y se bloquea la revisión',
+    (tester) async {
+      await openPreview(tester, ranchToday: null);
+      await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+      await tapText(tester, 'Revisar borrador');
+      expect(find.text(missingRanchDayMessage), findsOneWidget);
+      expect(find.text('Vista previa'), findsNothing);
+      expect(find.text('2026-11-21'), findsOneWidget);
     },
   );
 
@@ -183,7 +228,7 @@ void main() {
     await tapText(tester, 'Madre 001');
     await tapText(tester, 'Sin gestación documentada');
     await tapText(tester, 'Gestación 001');
-    await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+    await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-22');
     await enter(tester, 'Cantidad para generar fichas', '1');
     await tapText(tester, 'Generar fichas');
     await tapText(tester, 'Editar ficha 1');
@@ -202,6 +247,37 @@ void main() {
     await enter(tester, 'missing-weight-reason', 'Sin báscula disponible');
     await tapText(tester, 'Volver al parto');
     await tapText(tester, 'Revisar borrador');
+    expect(
+      find.text('La fecha de un parto ocurrido no puede ser futura.'),
+      findsOneWidget,
+    );
+    expect(find.text('Sin errores de validación local'), findsNothing);
+    final reference = tester
+        .widget<Card>(
+          find.ancestor(
+            of: find.text('Ficha 1 · 001'),
+            matching: find.byType(Card),
+          ),
+        )
+        .key;
+    await tapText(tester, 'Volver a editar');
+    await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+    await tapText(tester, 'Revisar borrador');
+    expect(
+      find.text('La fecha de un parto ocurrido no puede ser futura.'),
+      findsNothing,
+    );
+    expect(
+      tester
+          .widget<Card>(
+            find.ancestor(
+              of: find.text('Ficha 1 · 001'),
+              matching: find.byType(Card),
+            ),
+          )
+          .key,
+      reference,
+    );
     expect(find.text('Sin errores de validación local'), findsOneWidget);
     expect(
       find.text('Faltantes: Peso al nacimiento, Evidencia del parto'),
@@ -334,9 +410,8 @@ void main() {
   testWidgets('Atrás vuelve al parto y exige confirmar para descartar', (
     tester,
   ) async {
-    preview.main();
-    await tester.pumpAndSettle();
-    await tapText(tester, 'Demostrar registro de parto');
+    await openPreview(tester, viaRoute: true);
+    await tapText(tester, 'Abrir formulario de prueba');
     await enter(tester, 'Cantidad para generar fichas', '1');
     await tapText(tester, 'Generar fichas');
     await tapText(tester, 'Editar ficha 1');
@@ -359,19 +434,17 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await tapText(tester, 'Confirmar');
-    expect(find.text('Demostrar registro de parto'), findsOneWidget);
+    expect(find.text('Abrir formulario de prueba'), findsOneWidget);
   });
 
   testWidgets(
-    'la entrada de desarrollo abre y cierra la demostración sin sesión',
+    'la entrada delegada exige inicio de sesión y no expone el modo demo',
     (tester) async {
-      preview.main();
+      app_entry.main();
       await tester.pumpAndSettle();
-      await tapText(tester, 'Demostrar registro de parto');
-      expect(find.text('Borrador local'), findsOneWidget);
-      await tester.tap(find.byType(BackButton));
-      await tester.pumpAndSettle();
-      expect(find.text('Demostrar registro de parto'), findsOneWidget);
+      expect(find.text('Inicio de sesión'), findsOneWidget);
+      expect(find.textContaining('Demostrar'), findsNothing);
+      expect(find.byType(BirthCapturePage), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

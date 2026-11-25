@@ -13,8 +13,10 @@ class AccountRanchPage extends StatelessWidget {
     final controller = SessionScope.of(context);
     return switch (controller.state) {
       NoSession() => ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
         children: const [
+          SectionHeading('Tu cuenta', large: true),
+          SizedBox(height: 12),
           StatusPanel(
             kind: StatusKind.info,
             title: 'Todavía no hay una sesión iniciada.',
@@ -41,52 +43,54 @@ class _SessionView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
     final memberships = session.memberships;
     return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 16),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
       children: [
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: SectionHeading('Cuenta'),
-        ),
-        const SizedBox(height: 8),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(session.account.name, style: textTheme.bodyLarge),
-        ),
-        const SizedBox(height: 24),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: SectionHeading('Ranchos'),
-        ),
-        const SizedBox(height: 8),
+        const SectionHeading('Tu cuenta', large: true),
+        const SizedBox(height: 4),
+        Text(session.account.name, style: theme.textTheme.bodyLarge),
+        const SizedBox(height: 20),
+        const SectionHeading('Tus ranchos', large: true),
+        const SizedBox(height: 12),
         if (memberships.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: StatusPanel(
-              kind: StatusKind.empty,
-              title: 'Esta cuenta no tiene ranchos disponibles.',
-              message:
-                  'Cuando aceptes una invitación a un rancho, aparecerá '
-                  'aquí para que lo elijas.',
-            ),
+          const StatusPanel(
+            kind: StatusKind.empty,
+            title: 'Esta cuenta no tiene ranchos disponibles.',
+            message:
+                'Cuando aceptes una invitación a un rancho, aparecerá '
+                'aquí para que lo elijas.',
           )
         else ...[
           if (session.activeMembership == null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              padding: const EdgeInsets.only(bottom: 12),
               child: Text(
                 'Elige el rancho con el que vas a trabajar.',
-                style: textTheme.bodyMedium,
+                style: theme.textTheme.bodyLarge,
               ),
             ),
-          for (final membership in memberships)
-            _RanchTile(
-              membership: membership,
-              isActive: identical(membership, session.activeMembership),
-              onTap: () => onSelect(membership.ranch.id),
+          Material(
+            color: theme.colorScheme.surface,
+            shape: RoundedRectangleBorder(
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+              borderRadius: BorderRadius.circular(12),
             ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (final (index, membership) in memberships.indexed) ...[
+                  if (index > 0) const Divider(height: 1),
+                  _RanchTile(
+                    membership: membership,
+                    isActive: identical(membership, session.activeMembership),
+                    onTap: () => onSelect(membership.ranch.id),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ],
       ],
     );
@@ -110,7 +114,11 @@ class _RanchTile extends StatelessWidget {
     final profile = 'Perfil: ${profileLabel(membership.profile)}';
     return ListTile(
       selected: isActive,
-      minTileHeight: 56,
+      minTileHeight: 64,
+      minVerticalPadding: 10,
+      selectedTileColor: colors.primaryContainer,
+      selectedColor: colors.onPrimaryContainer,
+      titleTextStyle: Theme.of(context).textTheme.titleMedium,
       leading: ExcludeSemantics(
         child: Icon(
           isActive ? Icons.check_circle : Icons.radio_button_unchecked,

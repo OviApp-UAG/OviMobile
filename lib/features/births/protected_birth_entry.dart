@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../session/ranch_day.dart';
 import '../../session/session_controller.dart';
 import '../../session/session_navigation_coordinator.dart';
 import '../../session/session_protection_ports.dart';
@@ -9,7 +10,6 @@ import 'birth_draft.dart';
 import 'birth_recovery.dart';
 
 /// Entry for a host that supplies its authorized mother and pregnancy catalog.
-/// The synthetic preview does not use this entry.
 class ProtectedBirthEntry extends StatelessWidget {
   const ProtectedBirthEntry({
     super.key,
@@ -17,12 +17,14 @@ class ProtectedBirthEntry extends StatelessWidget {
     required this.pregnancies,
     required this.breeds,
     required this.colors,
+    this.ranchToday,
   });
 
   final List<BirthMother> mothers;
   final List<BirthPregnancy> pregnancies;
   final Map<String, String> breeds;
   final Map<String, String> colors;
+  final RanchToday? ranchToday;
 
   @override
   Widget build(BuildContext context) {
@@ -63,6 +65,7 @@ class ProtectedBirthEntry extends StatelessWidget {
                     pregnancies: pregnancies,
                     breeds: breeds,
                     colors: colors,
+                    ranchToday: ranchToday,
                   ),
                 ),
               );

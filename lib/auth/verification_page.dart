@@ -25,7 +25,7 @@ class VerificationPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'Simulación. No se envían mensajes. Consulta el código de prueba en el README.',
+                'Solicita un código para verificar tu correo y otro para verificar tu teléfono.',
               ),
               const SizedBox(height: 16),
               _ContactForm(
@@ -92,7 +92,7 @@ class _ContactFormState extends State<_ContactForm> {
         _code.clear();
       }
       _message = sent
-          ? 'Código de prueba disponible.'
+          ? 'Código solicitado. Revisa tu ${widget.channel == ContactChannel.email ? 'correo' : 'teléfono'}.'
           : 'No pudimos solicitar el código. Revisa tu conexión y reintenta.';
     });
   }
@@ -149,11 +149,7 @@ class _ContactFormState extends State<_ContactForm> {
           Text(widget.contact),
           Semantics(
             liveRegion: true,
-            child: Text(
-              _verified
-                  ? 'Verificado en la simulación'
-                  : 'Pendiente de verificar',
-            ),
+            child: Text(_verified ? 'Verificado' : 'Pendiente de verificar'),
           ),
           if (_sent && !_verified)
             TextFormField(

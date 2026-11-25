@@ -30,38 +30,56 @@ class _AppShellState extends State<AppShell> {
       appBar: AppBar(title: const Text('OviApp')),
       body: SafeArea(
         bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const ContextBar(),
-            // Si el almacenamiento local falló, el aviso queda visible en
-            // todos los destinos. Ocupa a lo sumo la mitad del espacio y se
-            // desplaza si el texto crece.
-            if (LocalStoreScope.maybeOf(context)?.state is LocalStoreFailed)
-              const Flexible(
-                child: SingleChildScrollView(child: LocalStoreNotice()),
-              ),
-            Expanded(
-              child: KeyedSubtree(
-                key: ValueKey(current.label),
-                child: Builder(builder: current.builder),
-              ),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const ContextBar(),
+                // El aviso queda visible en todos los destinos y se
+                // desplaza si el texto crece.
+                if (LocalStoreScope.maybeOf(context)?.state is LocalStoreFailed)
+                  const Flexible(
+                    child: SingleChildScrollView(child: LocalStoreNotice()),
+                  ),
+                Expanded(
+                  child: KeyedSubtree(
+                    key: ValueKey(current.label),
+                    child: Builder(builder: current.builder),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: index,
-        onDestinationSelected: (value) =>
-            setState(() => _selectedIndex = value),
-        destinations: [
-          for (final destination in destinations)
-            NavigationDestination(
-              icon: Icon(destination.icon),
-              selectedIcon: Icon(destination.selectedIcon),
-              label: destination.label,
+      bottomNavigationBar: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
             ),
-        ],
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: NavigationBar(
+            selectedIndex: index,
+            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+            onDestinationSelected: (value) =>
+                setState(() => _selectedIndex = value),
+            destinations: [
+              for (final destination in destinations)
+                NavigationDestination(
+                  icon: Icon(destination.icon),
+                  selectedIcon: Icon(destination.selectedIcon),
+                  label: destination.label,
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
