@@ -52,6 +52,13 @@ class ApiClient {
     return _send<ApiResult>(request, _readJson, (error) => error);
   }
 
+  /// Sends a single DELETE through the common ADR-001/002 reader.
+  Future<ApiResult> delete(String relativePath) async {
+    final request = http.Request('DELETE', _resolveRequest(relativePath))
+      ..followRedirects = false;
+    return _send<ApiResult>(request, _readJson, (error) => error);
+  }
+
   /// Entrega el cuerpo 2xx sin decodificar texto o JSON ni verificar el hash.
   /// Son los bytes expuestos por el cliente HTTP, tras su descompresión
   /// transparente si la aplica. Un cliente personalizado debe entregar el

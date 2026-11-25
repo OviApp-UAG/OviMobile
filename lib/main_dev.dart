@@ -10,11 +10,8 @@ import 'auth/preview_auth_services.dart';
 import 'auth/recovery_page.dart';
 import 'features/births/birth_capture_page.dart';
 import 'features/births/birth_draft.dart';
-import 'features/births/birth_recovery.dart';
 import 'session/session_controller.dart';
 import 'session/session_models.dart';
-import 'storage/device_storage.dart';
-import 'storage/local_store.dart';
 
 void main({PreviewEvidenceSink? evidenceSink}) {
   runApp(
@@ -64,22 +61,13 @@ class _PreviewActions extends StatelessWidget {
           onPressed: () => _openBirthPreview(context),
           child: const Text('Demostrar registro de parto'),
         ),
-        TextButton(
-          onPressed: () => _openBirthPreview(context, recoverDrafts: true),
-          child: const Text('Demostrar recuperación de borradores'),
-        ),
       ],
     );
   }
 
-  Future<void> _openBirthPreview(
-    BuildContext context, {
-    bool recoverDrafts = false,
-  }) async {
+  Future<void> _openBirthPreview(BuildContext context) async {
     final current = SessionScope.of(context).state;
-    final demoSession = current is NoSession || recoverDrafts
-        ? _birthDemoSession()
-        : null;
+    final demoSession = current is NoSession ? _birthDemoSession() : null;
     final session = demoSession?.state ?? current;
     if (session is! ActiveSession ||
         session.activeRanch == null ||
@@ -95,21 +83,10 @@ class _PreviewActions extends StatelessWidget {
       accountId: session.account.id,
       ranchId: session.activeRanch!.id,
     );
-    LocalStore? demoStore;
-    final storage = recoverDrafts
-        ? Future<BirthDraftStorage>.sync(() async {
-            final opened = await deviceLocalStoreFactory().open(
-              scope.accountId,
-            );
-            demoStore = opened;
-            return AccountBirthDraftStorage(opened);
-          })
-        : null;
     const motherId = 'demo-mother-1';
-    Widget preview(BirthDraftStorage? drafts) => BirthCapturePage(
+    final preview = BirthCapturePage(
       key: ValueKey(scope),
       scope: scope,
-      storage: drafts,
       mothers: [
         (scope: scope, id: motherId, label: 'Madre de ejemplo 001'),
         (scope: scope, id: 'demo-mother-2', label: 'Madre de ejemplo 002'),
@@ -129,43 +106,15 @@ class _PreviewActions extends StatelessWidget {
       colors: const {'BLANCO': 'Blanco'},
     );
     final route = MaterialPageRoute<void>(
-      builder: (_) {
-        final page = storage == null
-            ? preview(null)
-            : FutureBuilder<BirthDraftStorage>(
-                future: storage,
-                builder: (context, snapshot) {
-                  if (snapshot.hasData) return preview(snapshot.requireData);
-                  return Scaffold(
-                    appBar: AppBar(title: const Text('Borradores de prueba')),
-                    body: Center(
-                      child: snapshot.hasError
-                          ? const Text(
-                              'No se pudo abrir el almacenamiento de prueba.',
-                            )
-                          : const CircularProgressIndicator(),
-                    ),
-                  );
-                },
-              );
-        return demoSession == null
-            ? page
-            : SessionScope(controller: demoSession, child: page);
-      },
+      builder: (_) => demoSession == null
+          ? preview
+          : SessionScope(controller: demoSession, child: preview),
     );
     try {
       await Navigator.of(context).push<void>(route);
       await route.completed;
     } finally {
       demoSession?.dispose();
-      if (storage != null) {
-        try {
-          await storage;
-          await demoStore?.close();
-        } catch (_) {
-          // The demo owner cannot recover unavailable device storage here.
-        }
-      }
     }
   }
 

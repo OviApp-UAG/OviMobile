@@ -150,7 +150,8 @@ final class DraftRepository {
   }
 
   static void _requireKind(Object? kind, bool Function(String) allows) {
-    final section = draftSections[kind];
+    final section =
+        draftSections[kind == 'birth-draft' ? 'BIRTH_CREATE' : kind];
     if (section == null || !allows(section)) throw const LocalAccessDenied();
   }
 
@@ -160,6 +161,9 @@ final class DraftRepository {
         if (allows(entry.value)) entry.key,
     ];
     if (kinds.isEmpty) throw const LocalAccessDenied();
+    // Legacy MOB-016 rows are readable under the same reproduction grant.
+    // This alias is private to drafts and never enters the operation queue.
+    if (kinds.contains('BIRTH_CREATE')) kinds.add('birth-draft');
     return kinds;
   }
 

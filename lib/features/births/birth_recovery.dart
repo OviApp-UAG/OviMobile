@@ -1,8 +1,12 @@
 import '../../storage/draft_repository.dart';
 import '../../storage/local_store.dart';
+import '../../storage/local_store_controller.dart';
+import '../../storage/local_store_failure.dart';
 import 'birth_draft.dart';
 
-const _kind = 'birth-draft';
+const _kind = 'BIRTH_CREATE';
+bool _isBirth(Draft draft) =>
+    draft.kind == _kind || draft.kind == 'birth-draft';
 
 abstract interface class BirthDraftStorage {
   String get accountId;
@@ -13,25 +17,44 @@ abstract interface class BirthDraftStorage {
 
 /// Uses the encrypted database already opened for the acting account.
 final class AccountBirthDraftStorage implements BirthDraftStorage {
-  const AccountBirthDraftStorage(this._store);
-  final LocalStore _store;
+  AccountBirthDraftStorage(LocalStore store)
+    : accountId = store.accountId,
+      _readStore = (() => store);
+
+  AccountBirthDraftStorage.protected(
+    LocalStoreController controller,
+    this.accountId,
+  ) : _readStore = (() => controller.store);
+
+  final LocalStore? Function() _readStore;
 
   @override
-  String get accountId => _store.accountId;
+  final String accountId;
+
+  LocalStore get _store {
+    final store = _readStore();
+    if (store == null || store.accountId != accountId) {
+      throw const LocalAccessDenied();
+    }
+    return store;
+  }
 
   @override
   Future<List<Draft>> list(String ranchId) async =>
-      (await _store.drafts.list(ranchId))
-          .where((draft) => draft.kind == _kind)
-          .toList();
+      (await _store.drafts.list(ranchId)).where(_isBirth).toList();
 
   @override
-  Future<void> save(Draft draft) => _store.drafts.save(draft);
+  Future<void> save(Draft draft) async {
+    if (draft.kind != _kind) throw const LocalAccessDenied();
+    await _store.drafts.save(draft);
+  }
 
   @override
   Future<void> discard(String ranchId, String draftId) async {
     final draft = await _store.drafts.find(ranchId, draftId);
-    if (draft?.kind == _kind) await _store.drafts.delete(ranchId, draftId);
+    if (draft != null && _isBirth(draft)) {
+      await _store.drafts.delete(ranchId, draftId);
+    }
   }
 }
 

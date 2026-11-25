@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_controller.dart';
 import '../../storage/draft_repository.dart';
 import 'birth_draft.dart';
 import 'birth_recovery.dart';
+import 'birth_reservation.dart';
 import 'offspring_form.dart';
 
 /// Inputs supplied by the development composition. MOB-010/API-022 will supply
@@ -19,7 +21,9 @@ class BirthCapturePage extends StatefulWidget {
     required this.breeds,
     required this.colors,
     this.storage,
-  });
+    this.reservation,
+    this.reservationAccess,
+  }) : assert(reservation == null || reservationAccess != null);
 
   final BirthScope scope;
   final List<BirthMother> mothers;
@@ -27,12 +31,17 @@ class BirthCapturePage extends StatefulWidget {
   final Map<String, String> breeds;
   final Map<String, String> colors;
   final BirthDraftStorage? storage;
+  final MotherReservation? reservation;
+
+  /// Live authority supplied by the authenticated host, including local lock.
+  final ValueListenable<bool>? reservationAccess;
 
   @override
   State<BirthCapturePage> createState() => _BirthCapturePageState();
 }
 
-class _BirthCapturePageState extends State<BirthCapturePage> {
+class _BirthCapturePageState extends State<BirthCapturePage>
+    with WidgetsBindingObserver {
   late var _draft = BirthDraft(
     scope: widget.scope,
     responsibleId: widget.scope.accountId,
@@ -58,18 +67,31 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
   LocalBirthLock? _draftLock;
   Future<void> _writes = Future<void>.value();
   Draft? _pendingWrite;
+  late final MotherReservation? _reservation = widget.reservation;
+  late final ValueListenable<bool>? _reservationAccess =
+      widget.reservationAccess;
+  bool _foreground = true;
 
   @override
   void initState() {
     super.initState();
     _originalScope = widget.scope;
     _storage = widget.storage;
+    WidgetsBinding.instance.addObserver(this);
+    _foreground =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _reservation?.addListener(_reservationChanged);
+    _reservationAccess?.addListener(_reservationAccessChanged);
   }
 
   @override
   void didUpdateWidget(covariant BirthCapturePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.scope != _originalScope || widget.storage != _storage) {
+    if (widget.scope != _originalScope ||
+        widget.storage != _storage ||
+        widget.reservation != _reservation ||
+        widget.reservationAccess != _reservationAccess) {
       _invalidate();
     }
   }
@@ -104,6 +126,41 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
     if (!_inScope && !_invalidated) setState(_invalidate);
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _reservationAccessChanged();
+  }
+
+  void _reservationChanged() {
+    if (_isCurrent) setState(() {});
+  }
+
+  void _reservationAccessChanged() {
+    if (!_foreground || _reservationAccess?.value != true || !_isCurrent) {
+      _reservation?.stop(release: false);
+      _reservationChanged();
+    } else {
+      _reserveMother();
+    }
+  }
+
+  void _reserveMother() {
+    final mother = _draft.mother;
+    if (_reservation == null) return;
+    if (mother == null ||
+        !_isCurrent ||
+        !_foreground ||
+        _reservationAccess?.value != true) {
+      _reservation.stop(
+        release: _isCurrent && _reservationAccess?.value == true,
+      );
+      _reservationChanged();
+    } else {
+      unawaited(_reservation.acquire(_originalScope.ranchId, mother.id));
+    }
+  }
+
   void _invalidate() {
     if (_invalidated) return;
     _invalidated = true;
@@ -113,6 +170,7 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
     _quantityError = null;
     _saved = [];
     _pendingWrite = null;
+    _reservation?.stop(release: false);
     _releaseLocks(waitForWrites: true);
     _draft = BirthDraft(
       scope: _originalScope,
@@ -132,6 +190,10 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _reservationAccess?.removeListener(_reservationAccessChanged);
+    _reservation?.removeListener(_reservationChanged);
+    _reservation?.stop(release: false);
     _session?.removeListener(_scopeChanged);
     _releaseLocks(waitForWrites: true);
     _dismissDialog();
@@ -154,7 +216,8 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       return;
     }
     if (!mounted || _invalidated || !_inScope || _leaving) return;
-    if (mother?.id != _draft.mother?.id) {
+    final motherChanged = mother?.id != _draft.mother?.id;
+    if (motherChanged) {
       final lock = mother == null
           ? null
           : LocalBirthLock.tryAcquire(_originalScope.ranchId, mother.id);
@@ -172,6 +235,7 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       _recoveryMessage = null;
       _draft.changeOrigin(mother, pregnancy);
     });
+    if (motherChanged) _reserveMother();
     _changed();
   }
 
@@ -277,6 +341,7 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
         _choosing = false;
         _recoveryMessage = null;
       });
+      _reserveMother();
     } catch (_) {
       lock.release();
       if (_isCurrent) {
@@ -427,6 +492,9 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       return;
     }
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      _reservation?.stop(
+        release: _isCurrent && _reservationAccess?.value == true,
+      );
       _releaseLocks();
       Navigator.of(context).pop();
     }
@@ -495,10 +563,13 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
                           ? 'Datos de ejemplo. La captura permanece en esta pantalla.'
                           : 'Borrador en este dispositivo. Sin envío al servidor.',
                     ),
-                    if (_motherLock != null)
+                    if (_motherLock != null &&
+                        _reservation?.status != MotherReservationStatus.held)
                       const Text(
                         'Bloqueo local de madre. Otros dispositivos pueden capturar el mismo parto.',
                       ),
+                    if (_motherLock != null && _reservation != null)
+                      ..._reservationNotice(),
                     if (_recoveryMessage case final message?) _error(message),
                     if (_writeFailed)
                       _error(
@@ -539,6 +610,29 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
               ),
       ),
     );
+  }
+
+  List<Widget> _reservationNotice() {
+    final status = _reservation!.status;
+    return [
+      Text(switch (status) {
+        MotherReservationStatus.held => 'Reserva central de la madre vigente.',
+        MotherReservationStatus.checking => 'Comprobando la reserva central…',
+        MotherReservationStatus.conflict =>
+          'Otra captura tiene una reserva vigente. Revisa antes de continuar.',
+        MotherReservationStatus.expired =>
+          'La reserva central venció. Vuelve a comprobarla.',
+        MotherReservationStatus.offline => 'Sin respuesta de la reserva central. Revalida al recuperar la conexión.',
+        _ => 'Reserva central sin verificar.',
+      }),
+      if (_reservationAccess?.value == true &&
+          status != MotherReservationStatus.held &&
+          status != MotherReservationStatus.checking)
+        TextButton(
+          onPressed: _reserveMother,
+          child: const Text('Comprobar reserva'),
+        ),
+    ];
   }
 
   Widget _recoveryPanel() => ListView(

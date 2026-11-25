@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
+import 'package:ovimobile/features/births/protected_birth_entry.dart';
 import 'package:ovimobile/pages/home_page.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
@@ -14,6 +15,7 @@ import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_controller.dart';
 
 import '../support/fixtures.dart';
+import '../support/storage_fakes.dart';
 
 const _accountB = Account(id: 'account-b', name: 'Cuenta B');
 const _consult = (
@@ -71,6 +73,58 @@ void main() {
           )
         : null,
   );
+
+  testWidgets('authorized birth entry opens the protected persistent editor', (
+    tester,
+  ) async {
+    final phone = (await tester.runAsync(FakePhone.create))!;
+    addTearDown(phone.dispose);
+    final opened = (await tester.runAsync(
+      () => phone.factory().open(fakeAccount.id),
+    ))!;
+    session.establish(
+      account: fakeAccount,
+      memberships: [
+        membership(
+          ranchOne,
+          permissions: {'PERMISO_PRUEBA_A', 'reproduction.capture'},
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      app(
+        actions: const ProtectedBirthEntry(
+          mothers: [],
+          pregnancies: [],
+          breeds: {},
+          colors: {},
+        ),
+        openLocalStore: (_) async => opened,
+        read: (identity) async => _grant(
+          identity,
+          permissions: {
+            for (final capability in OfflineCapability.values)
+              (
+                ranchId: ranchOne.id,
+                section: 'reproduction',
+                capability: capability,
+              ),
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await unlockTestSession(tester);
+    final entry = find.widgetWithText(FilledButton, 'Borradores de parto');
+    expect(tester.widget<FilledButton>(entry).onPressed, isNotNull);
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Nuevo borrador'), findsOneWidget);
+    expect(find.text('Generar fichas'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'public welcome remains available and a session alone stays blocked',
