@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_controller.dart';
+import '../../session/ranch_day.dart';
 import 'birth_draft.dart';
 import 'offspring_form.dart';
 
@@ -14,6 +15,7 @@ class BirthCapturePage extends StatefulWidget {
     required this.pregnancies,
     required this.breeds,
     required this.colors,
+    this.ranchToday,
   });
 
   final BirthScope scope;
@@ -21,6 +23,7 @@ class BirthCapturePage extends StatefulWidget {
   final List<BirthPregnancy> pregnancies;
   final Map<String, String> breeds;
   final Map<String, String> colors;
+  final RanchToday? ranchToday;
 
   @override
   State<BirthCapturePage> createState() => _BirthCapturePageState();
@@ -378,21 +381,25 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
 
   int _originRevision = 0;
 
-  List<Widget> _summary(Map<String, List<String>> validation) => [
-    Text('Madre: ${_draft.mother?.label ?? 'Sin seleccionar'}'),
-    Text('Fecha: ${_draft.date.trim()}'),
-    Text(
-      'Hora: ${_draft.time.trim().isEmpty ? 'Desconocida' : _draft.time.trim()}',
-    ),
-    Text(
-      'Gestación: ${_draft.pregnancy?.label ?? 'Sin gestación documentada'}',
-    ),
-    if (_draft.pregnancy case final pregnancy?) Text(_father(pregnancy)),
-    for (final error in _draft.errors) _error(error),
-    if (_draft.errors.isEmpty &&
-        validation.values.every((errors) => errors.isEmpty))
-      const Text('Sin errores de validación local'),
-  ];
+  List<Widget> _summary(Map<String, List<String>> validation) {
+    final errors = _draft.errors(
+      ranchToday: widget.ranchToday?.call(_originalScope.ranchId),
+    );
+    return [
+      Text('Madre: ${_draft.mother?.label ?? 'Sin seleccionar'}'),
+      Text('Fecha: ${_draft.date.trim()}'),
+      Text(
+        'Hora: ${_draft.time.trim().isEmpty ? 'Desconocida' : _draft.time.trim()}',
+      ),
+      Text(
+        'Gestación: ${_draft.pregnancy?.label ?? 'Sin gestación documentada'}',
+      ),
+      if (_draft.pregnancy case final pregnancy?) Text(_father(pregnancy)),
+      for (final error in errors) _error(error),
+      if (errors.isEmpty && validation.values.every((errors) => errors.isEmpty))
+        const Text('Sin errores de validación local'),
+    ];
+  }
 
   List<Widget> _fiches(Map<String, List<String>> validation) => [
     Text(

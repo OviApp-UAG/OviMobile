@@ -34,6 +34,7 @@ Future<SessionController> openPreview(
       child: MaterialApp(
         home: BirthCapturePage(
           scope: scope,
+          ranchToday: (_) => '2026-11-21',
           mothers: [mother, (scope: scope, id: 'mother-b', label: 'Madre 002')],
           pregnancies: [origin],
           breeds: {'PELIBUEY': 'Pelibuey'},
@@ -109,7 +110,7 @@ void main() {
     await tapText(tester, 'Madre 001');
     await tapText(tester, 'Sin gestación documentada');
     await tapText(tester, 'Gestación 001');
-    await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+    await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-22');
     await enter(tester, 'Cantidad para generar fichas', '1');
     await tapText(tester, 'Generar fichas');
     await tapText(tester, 'Editar ficha 1');
@@ -128,6 +129,37 @@ void main() {
     await enter(tester, 'missing-weight-reason', 'Sin báscula disponible');
     await tapText(tester, 'Volver al parto');
     await tapText(tester, 'Revisar borrador');
+    expect(
+      find.text('La fecha de un parto ocurrido no puede ser futura.'),
+      findsOneWidget,
+    );
+    expect(find.text('Sin errores de validación local'), findsNothing);
+    final reference = tester
+        .widget<Card>(
+          find.ancestor(
+            of: find.text('Ficha 1 · 001'),
+            matching: find.byType(Card),
+          ),
+        )
+        .key;
+    await tapText(tester, 'Volver a editar');
+    await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+    await tapText(tester, 'Revisar borrador');
+    expect(
+      find.text('La fecha de un parto ocurrido no puede ser futura.'),
+      findsNothing,
+    );
+    expect(
+      tester
+          .widget<Card>(
+            find.ancestor(
+              of: find.text('Ficha 1 · 001'),
+              matching: find.byType(Card),
+            ),
+          )
+          .key,
+      reference,
+    );
     expect(find.text('Sin errores de validación local'), findsOneWidget);
     expect(
       find.text('Faltantes: Peso al nacimiento, Evidencia del parto'),

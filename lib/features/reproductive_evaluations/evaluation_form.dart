@@ -1,3 +1,5 @@
+import '../../session/ranch_day.dart';
+
 typedef EvaluationScope = ({String accountId, String ranchId, String animalId});
 
 typedef EvaluationProfessional = ({String id, String name});
@@ -58,34 +60,18 @@ final class EvaluationForm {
 
   String? get effectiveTime => time.trim().isEmpty ? null : time.trim();
 
-  static final _dateFormat = RegExp(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
   static final _timeFormat = RegExp(
     r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$',
   );
 
-  static bool _validDate(String value) {
-    if (!_dateFormat.hasMatch(value)) return false;
-    final parts = value.split('-').map(int.parse).toList();
-    final parsed = DateTime.utc(parts[0], parts[1], parts[2]);
-    return parts[0] > 0 &&
-        parsed.year == parts[0] &&
-        parsed.month == parts[1] &&
-        parsed.day == parts[2];
-  }
-
-  static String? dateError(String date, String? ranchToday) {
-    final value = date.trim();
-    if (!_validDate(value)) {
-      return 'Ingresa una fecha válida con formato AAAA-MM-DD.';
-    }
-    if (ranchToday == null || !_validDate(ranchToday)) {
-      return 'No se pudo determinar el día actual del rancho.';
-    }
-    // Calendar labels are validated, zero-padded ISO dates, not instants.
-    return value.compareTo(ranchToday) > 0
-        ? 'La fecha de una evaluación realizada no puede ser futura.'
-        : null;
-  }
+  static String? dateError(String date, String? ranchToday) =>
+      occurredDateError(
+        date,
+        ranchToday,
+        invalidMessage: 'Ingresa una fecha válida con formato AAAA-MM-DD.',
+        futureMessage:
+            'La fecha de una evaluación realizada no puede ser futura.',
+      );
 
   Map<EvaluationField, String> validate(
     EvaluationScope scope,

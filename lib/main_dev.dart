@@ -87,6 +87,7 @@ class _PreviewActions extends StatelessWidget {
     final preview = BirthCapturePage(
       key: ValueKey(scope),
       scope: scope,
+      ranchToday: (_) => '2026-11-25', // Synthetic day for this preview only.
       mothers: [
         (scope: scope, id: motherId, label: 'Madre de ejemplo 001'),
         (scope: scope, id: 'demo-mother-2', label: 'Madre de ejemplo 002'),
