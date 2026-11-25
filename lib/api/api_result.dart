@@ -12,6 +12,70 @@ sealed class ApiResult {
   ///
   /// Sirve para soporte; no acredita que una operación se haya guardado.
   String? get requestId;
+
+  /// Metadata from the envelope, without a decision about local state.
+  ApiReceiptMetadata get receipt => const ApiReceiptAbsent();
+}
+
+sealed class ApiReceiptMetadata {
+  const ApiReceiptMetadata();
+}
+
+final class ApiReceiptAbsent extends ApiReceiptMetadata {
+  const ApiReceiptAbsent();
+}
+
+final class ApiReceiptMalformed extends ApiReceiptMetadata {
+  const ApiReceiptMalformed();
+}
+
+enum ApiReceiptStatus {
+  confirmed('CONFIRMED'),
+  evidencePending('EVIDENCE_PENDING'),
+  underReview('UNDER_REVIEW'),
+  conflict('CONFLICT'),
+  rejected('REJECTED');
+
+  const ApiReceiptStatus(this.code);
+  final String code;
+}
+
+final class ApiReceipt extends ApiReceiptMetadata {
+  const ApiReceipt({
+    required this.operationId,
+    required this.status,
+    required this.receivedAt,
+    required this.resourceId,
+    required this.resourceVersion,
+  });
+
+  final String operationId;
+  final ApiReceiptStatus status;
+  final DateTime receivedAt;
+  final String? resourceId;
+  final int? resourceVersion;
+}
+
+sealed class ApiBytesResult {
+  const ApiBytesResult();
+  String? get requestId;
+}
+
+/// Successful HTTP response before validation of content, coverage or hash.
+final class ApiBytesResponse extends ApiBytesResult {
+  ApiBytesResponse({
+    required this.statusCode,
+    required List<int> bytes,
+    required Map<String, String> headers,
+    required this.requestId,
+  }) : bytes = List.unmodifiable(bytes),
+       headers = Map.unmodifiable(headers);
+
+  final int statusCode;
+  final List<int> bytes;
+  final Map<String, String> headers;
+  @override
+  final String? requestId;
 }
 
 /// Respuesta exitosa del contrato (`success: true`) o `204 No Content`.
@@ -21,6 +85,7 @@ final class ApiSuccess extends ApiResult {
     required this.data,
     required this.hasBody,
     required this.requestId,
+    this.receipt = const ApiReceiptAbsent(),
   });
 
   final int statusCode;
@@ -33,10 +98,12 @@ final class ApiSuccess extends ApiResult {
 
   @override
   final String? requestId;
+  @override
+  final ApiReceiptMetadata receipt;
 }
 
 /// Cualquier resultado que no es éxito.
-sealed class ApiFailure extends ApiResult {
+sealed class ApiFailure extends ApiResult implements ApiBytesResult {
   const ApiFailure();
 }
 
@@ -62,6 +129,7 @@ final class ApiNormalizedError extends ApiFailure {
     required this.message,
     required this.details,
     required this.requestId,
+    this.receipt = const ApiReceiptAbsent(),
   });
 
   final int statusCode;
@@ -73,6 +141,8 @@ final class ApiNormalizedError extends ApiFailure {
 
   @override
   final String requestId;
+  @override
+  final ApiReceiptMetadata receipt;
 }
 
 enum ApiTransportProblem {

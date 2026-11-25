@@ -6,11 +6,41 @@
 import 'dart:io';
 
 import 'package:ovimobile/storage/local_store.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/migrations.dart';
 import 'package:ovimobile/storage/operation_queue.dart';
 import 'package:ovimobile/storage/schema.dart';
+import 'package:ovimobile/storage/storage_admission.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void bindDraftAccess(
+  LocalStore store,
+  String ranchId, {
+  bool Function()? current,
+  bool Function(OfflinePermission)? allows,
+  QueueMaintenanceAuthorizer? queueMaintenance,
+}) {
+  store.bindAccess(
+    (
+      identity: (
+        accountId: store.accountId,
+        deviceId: 'dispositivo-ficticio-1',
+      ),
+      authorizationId: 'autorizacion-ficticia-1',
+      permission: (
+        ranchId: ranchId,
+        section: 'reproduction',
+        capability: OfflineCapability.consult,
+      ),
+      generation: 1,
+      lockGeneration: 1,
+    ),
+    current ?? () => true,
+    allows ?? (_) => true,
+    queueMaintenance: queueMaintenance,
+  );
+}
 
 /// Almacén de claves en memoria. Puede simular fallos del sistema.
 final class InMemoryKeyStore implements LocalKeyStore {
@@ -124,20 +154,29 @@ DateTime Function() fixedClock() {
 }
 
 /// Operación de prueba con datos claramente ficticios.
-QueuedOperation fakeOperation(
-  String operationId, {
+OperationCapture fakeOperation({
   String ranchId = 'rancho-ficticio-1',
-  String kind = 'PESO_PRUEBA',
+  String kind = 'WEIGHT_CREATE',
+  String deviceId = 'dispositivo-ficticio-1',
+  String? authorizationRef = 'autorizacion-ficticia-1',
   Map<String, Object?>? payload,
-}) => QueuedOperation(
-  operationId: operationId,
+}) => OperationCapture(
   ranchId: ranchId,
-  deviceId: 'dispositivo-ficticio-1',
+  deviceId: deviceId,
   kind: kind,
   resourceId: 'animal-ficticio-1',
   baseVersion: 3,
   effectiveDate: '2026-11-18',
-  authorizationRef: 'autorizacion-ficticia-1',
+  authorizationRef: authorizationRef,
   captureContext: const {'declared_at': '2026-11-18T15:00:00Z'},
   payload: payload ?? const {'peso_kg': 41.5, 'nota': 'dato ficticio'},
 );
+
+Future<String> enqueueTestOperation(
+  OperationQueue queue,
+  OperationCapture capture,
+) async {
+  final prepared = await queue.prepare(capture);
+  await queue.enqueue(prepared);
+  return prepared.operationId;
+}

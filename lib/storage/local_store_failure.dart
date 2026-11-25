@@ -5,6 +5,14 @@
 /// Sus textos son para el equipo; la interfaz usa sus propios mensajes.
 library;
 
+/// No hay acceso vigente a esta apertura local.
+final class LocalAccessDenied implements Exception {
+  const LocalAccessDenied();
+
+  @override
+  String toString() => 'El acceso al almacenamiento local no está autorizado.';
+}
+
 sealed class LocalStoreFailure implements Exception {
   const LocalStoreFailure(this.description);
 
@@ -65,6 +73,16 @@ final class OpenFailed extends LocalStoreFailure {
     : super('No se pudo abrir el almacenamiento local.');
 
   final Object? cause;
+}
+
+/// El adaptador no pudo confirmar el cierre. No se conserva su mensaje,
+/// que podría contener rutas, SQL u otros datos privados.
+final class CloseUncertain extends LocalStoreFailure {
+  CloseUncertain(Object cause)
+    : causeType = cause.runtimeType,
+      super('No se pudo confirmar el cierre del almacenamiento local.');
+
+  final Type causeType;
 }
 
 /// Una operación con el mismo `operation_id` ya está en la cola.
