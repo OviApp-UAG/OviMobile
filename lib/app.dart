@@ -7,6 +7,9 @@ import 'api/api_client.dart';
 import 'api/connection_status.dart';
 import 'auth/auth_page.dart';
 import 'config/api_config.dart';
+import 'features/animals/animal_service.dart';
+import 'features/animals/api_animal_service.dart';
+import 'features/animals/pending_animal_registrations.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
 import 'ranches/api_ranch_service.dart';
@@ -43,6 +46,7 @@ class OviApp extends StatefulWidget {
     this.requireSignIn = true,
     this.openLocalStore,
     this.ranchService,
+    this.animalService,
     this.sessionNavigation,
     this.destinations,
   });
@@ -69,6 +73,11 @@ class OviApp extends StatefulWidget {
   /// interfaz no ofrece «Crear rancho».
   final RanchService? ranchService;
 
+  /// Servicio para consultar y registrar animales. Si no se proporciona y la
+  /// API está configurada, se usa OviAPI; sin API configurada no hay
+  /// servicio y «Animales» lo explica.
+  final AnimalService? animalService;
+
   /// Unset in production until API-028 and the native clock and unlock
   /// adapters are available. Without them only unauthenticated navigation runs.
   final SessionNavigationDependencies? sessionNavigation;
@@ -93,6 +102,13 @@ class _OviAppState extends State<OviApp> {
   /// [MaterialApp] porque todo cambio de sesión reinicia el navegador.
   late final RanchChangeNotices _ranchChangeNotices;
   RanchService? _apiRanchService;
+
+  /// Altas de animales sin resultado conocido, por cuenta y rancho. Viven
+  /// fuera del [MaterialApp] porque todo cambio de sesión reinicia el
+  /// navegador (MOB-006).
+  final PendingAnimalRegistrations _pendingAnimalRegistrations =
+      PendingAnimalRegistrations();
+  AnimalService? _apiAnimalService;
   late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
@@ -121,6 +137,7 @@ class _OviAppState extends State<OviApp> {
       // sin token porque el inicio de sesión real todavía no existe; cuando
       // exista, el cliente recibirá su `accessTokenProvider`.
       _apiRanchService = ApiRanchService(apiClient);
+      _apiAnimalService = ApiAnimalService(apiClient);
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {
@@ -133,6 +150,7 @@ class _OviAppState extends State<OviApp> {
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
     _pendingRanchCreations.dispose();
+    _pendingAnimalRegistrations.dispose();
     _ranchChangeNotices.dispose();
     _navigation.dispose();
     if (widget.sessionController == null) {
@@ -157,54 +175,60 @@ class _OviAppState extends State<OviApp> {
               creations: _pendingRanchCreations,
               child: RanchChangeNoticesScope(
                 notices: _ranchChangeNotices,
-                child: ListenableBuilder(
-                  listenable: _navigation,
-                  builder: (context, _) {
-                    final generation = _navigation.generation;
-                    if (_navigatorGeneration != generation) {
-                      _navigatorGeneration = generation;
-                      _backGuard = ProtectedBackGuard();
-                    }
-                    return MaterialApp(
-                      key: ValueKey(generation),
-                      navigatorObservers: [_backGuard],
-                      title: 'OviApp',
-                      debugShowCheckedModeBanner: false,
-                      // La aplicación solo existe en español de México: también las
-                      // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
-                      // para lectores de pantalla) deben salir en ese idioma.
-                      locale: oviLocale,
-                      supportedLocales: const [oviLocale],
-                      localizationsDelegates:
-                          GlobalMaterialLocalizations.delegates,
-                      theme: buildOviTheme(),
-                      builder: (context, navigator) {
-                        if (!_navigation.hasSession) return navigator!;
-                        final identity = _navigation.identity;
-                        final permission = _navigation.shellPermission;
-                        if (identity == null || permission == null) {
-                          return const OfflineAccessBlockedPage(
-                            status: OfflineAccessStatus.unverifiable,
-                          );
+                child: AnimalServiceScope(
+                  service: widget.animalService ?? _apiAnimalService,
+                  child: PendingAnimalRegistrationsScope(
+                    registrations: _pendingAnimalRegistrations,
+                    child: ListenableBuilder(
+                      listenable: _navigation,
+                      builder: (context, _) {
+                        final generation = _navigation.generation;
+                        if (_navigatorGeneration != generation) {
+                          _navigatorGeneration = generation;
+                          _backGuard = ProtectedBackGuard();
                         }
-                        return SessionProtectionGate(
-                          controller: _navigation.protection,
-                          backGuard: _backGuard,
-                          policy: _navigation.policy,
-                          identity: identity,
-                          permission: permission,
-                          metadata: _navigation.metadata,
-                          contentBuilder: (_) => SessionNavigationScope(
-                            coordinator: _navigation,
-                            child: navigator!,
-                          ),
+                        return MaterialApp(
+                          key: ValueKey(generation),
+                          navigatorObservers: [_backGuard],
+                          title: 'OviApp',
+                          debugShowCheckedModeBanner: false,
+                          // La aplicación solo existe en español de México: también las
+                          // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
+                          // para lectores de pantalla) deben salir en ese idioma.
+                          locale: oviLocale,
+                          supportedLocales: const [oviLocale],
+                          localizationsDelegates:
+                              GlobalMaterialLocalizations.delegates,
+                          theme: buildOviTheme(),
+                          builder: (context, navigator) {
+                            if (!_navigation.hasSession) return navigator!;
+                            final identity = _navigation.identity;
+                            final permission = _navigation.shellPermission;
+                            if (identity == null || permission == null) {
+                              return const OfflineAccessBlockedPage(
+                                status: OfflineAccessStatus.unverifiable,
+                              );
+                            }
+                            return SessionProtectionGate(
+                              controller: _navigation.protection,
+                              backGuard: _backGuard,
+                              policy: _navigation.policy,
+                              identity: identity,
+                              permission: permission,
+                              metadata: _navigation.metadata,
+                              contentBuilder: (_) => SessionNavigationScope(
+                                coordinator: _navigation,
+                                child: navigator!,
+                              ),
+                            );
+                          },
+                          home: widget.requireSignIn && !_navigation.hasSession
+                              ? const AuthPage.signIn()
+                              : AppShell(destinations: widget.destinations),
                         );
                       },
-                      home: widget.requireSignIn && !_navigation.hasSession
-                          ? const AuthPage.signIn()
-                          : AppShell(destinations: widget.destinations),
-                    );
-                  },
+                    ),
+                  ),
                 ),
               ),
             ),

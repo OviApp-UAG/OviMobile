@@ -5,7 +5,7 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 ## Qué incluye
 
 - Inicio de sesión y registro con el logo de OviApp, validación de campos y control para mostrar u ocultar la contraseña.
-- Navegación del área operativa con dos secciones: **Inicio** y **Cuenta y rancho**. Se muestra cuando hay una sesión activa.
+- Navegación del área operativa con tres secciones: **Inicio**, **Animales** y **Cuenta y rancho**. Se muestra cuando hay una sesión activa. Los destinos se declaran en una lista (`lib/navigation/destinations.dart`).
 - Barra de contexto visible en todas las secciones del área operativa, con el rancho activo y la cuenta. Si no hay rancho activo muestra «Sin rancho activo». Los nombres largos se recortan a dos líneas y el lector de pantalla recibe el texto completo.
 - Contexto de cuenta y rancho (`SessionController`): solo se puede activar un rancho de los vínculos activos de la cuenta y los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho no se arrastran los anteriores (reglas de negocio 2.1 y ADR-004).
 - Cliente de OviAPI con lector común del contrato (ADR-001 y ADR-002). Distingue éxito, error normalizado, error de transporte (sin red o tiempo agotado) y respuesta fuera de contrato (HTML, JSON no reconocido, cuerpo ausente, o encabezado `X-Request-ID` ausente o distinto de `meta.request_id`). Conserva `request_id`, tolera campos nuevos y nunca decide por el texto de `message`.
@@ -16,6 +16,7 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 - Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
+- Consulta y alta de animales comprados, donados o por regularización (RF-05, RF-15; MOB-010): inventario en línea del rancho activo, búsqueda por folio exacto, ficha con folio, identidad de campo, edad con su precisión y calidad del registro, y alta con faltantes declarados. Ver «Animales (MOB-010)»: OviAPI todavía no expone esas rutas.
 
 Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
 
@@ -27,7 +28,7 @@ Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, 
 - Descarga real de paquetes de consulta (ADR-007): existe dónde guardarlos y cómo activarlos, pero no se descargan.
 - Autorización offline de 7 días, contraste de reloj y bloqueo por vencimiento (4.3).
 - Bloqueo local con PIN o biometría y recuperación de borradores en pantalla.
-- Captura de animales, partos, pesos y demás eventos.
+- Captura de partos, pesos y demás eventos. Del alta y la consulta de animales (MOB-010) siguen sin implementarse: el alta sin conexión por la cola local, la consulta de la copia offline, la fotografía de la ficha, el alta por un perfil distinto del dueño, los progenitores externos o presuntos, los identificadores físicos, la genealogía, el historial y completar faltantes (ver «Límites de esta entrega» de MOB-010).
 
 ## Ranchos
 
@@ -81,6 +82,64 @@ Con sesión y con un servicio de ranchos disponible aparece «Crear rancho» (`l
 - **En producción no se llega a estas pantallas.** `lib/main.dart` no pasa dependencias de protección de sesión (`sessionNavigation` es `null` hasta que existan API-028 y los adaptadores nativos de reloj y desbloqueo), así que la puerta de MOB-006 bloquea toda sesión. Por la misma razón, una cuenta sin ningún vínculo autorizado no puede llegar a «Crear rancho» para dar de alta su primer rancho; la página lo permite por sí sola y así se prueba, pero en la aplicación completa depende de lo que defina API-028.
 - `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
 - No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
+
+## Animales (MOB-010)
+
+Destino «Animales» (`lib/features/animals/`). Implementa la parte móvil en línea de RF-05 y RF-15 contra `CONTRATOS_API.md` 1.6.5 y 1.6.3:
+
+| Ruta | Uso |
+|---|---|
+| `GET /api/v1/ranches/{ranch_id}/animals/?page=&page_size=&ordering=folio[&folio=]` | Lista paginada (ADR-003) ordenada por folio; filtro de folio exacto; búsqueda de un progenitor del rancho |
+| `GET /api/v1/ranches/{ranch_id}/animals/{animal_id}/` | Ficha |
+| `POST /api/v1/ranches/{ranch_id}/animals/` | Alta: `AnimalCompra` + `motivo_ingreso` + `operation_id` (ADR-005) |
+| `GET /api/v1/catalogs/?kind=BREED` y `?kind=COLOR` | Razas y colores |
+
+**Lista.** Explica cada estado sin tratarlo como error: sin sesión, sin rancho activo, vínculo sin `animals.view`, servidor sin configurar, cargando, error con «Reintentar» y referencia de soporte, vacío y lista. Cada renglón muestra el folio destacado, sexo, raza y la calidad del registro con icono y texto. Muestra el total filtrado del servidor; «Cargar más» pide la página siguiente solo a petición, y una respuesta de una consulta anterior (por ejemplo, la que llega tarde tras cambiar el filtro de folio) se descarta y no pisa lo visible. Un doble toque en «Registrar animal», «Reintentar» o una ficha abre una sola página. La búsqueda es por folio exacto, sin distinguir mayúsculas ni espacios de borde.
+
+**Ficha.** Folio al frente; sexo, raza, color e ingreso; edad con su precisión: con nacimiento exacto, la fecha y la edad calculada; con estimación, «Edad aproximada», su fecha de estimación y la edad aproximada a hoy, nunca una fecha de nacimiento derivada; sin dato, «Nacimiento sin registrar». Los campos que el servidor omite por permiso (`etapa`, `fecha_nacimiento`, `edad_estimada`, `corral_id`; 1.6.1: «se omiten», no se vuelven `null`) se distinguen de `null`: la ficha dice que no están disponibles con los permisos del perfil y no afirma «sin registrar» ni «sin calcular»; un animal sin ellos no invalida la página. Calidad del registro, alerta «Pendiente de evidencia» (A-12: estado `EVIDENCE_PENDING`, faltante pendiente de `evidence_ids` o `evidence_ids` vacío, el mismo criterio en ficha y lista, también en una ficha provisional) y faltantes pendientes con campo, motivo y fecha de registro. Padres cuando el servidor los incluye: «Desconocido» se muestra como tal, distinto de un externo (A-28). Estado de inventario, etapa (marcada «estimada» si no hay nacimiento exacto) y gestación; un código que esta versión no reconoce se muestra como «no reconocido», nunca como un estado conocido. Ninguna pantalla muestra identificadores internos (UUID); solo la referencia de soporte en los avisos de error.
+
+**Catálogos.** La app no tiene ninguna lista fija de códigos de raza o color: el contrato publica las etiquetas iniciales (reglas 5.1), no los códigos. Para capturar solo se ofrecen las entradas activas y vigentes ese día (`valid_from` ≤ hoy y, si existe, `valid_until` ≥ hoy); para mostrar, la etiqueta del catálogo (también la de una entrada inactiva) o «Código no reconocido: …». `AnimalCatalog.toOptionMap()` entrega el mapa código → etiqueta que espera la captura de partos (MOB-015). El sexo es el enum fijo del contrato con las etiquetas de 5.1.
+
+**Alta** («Registrar animal»):
+
+- Solo se ofrece al **dueño** del rancho activo con `animals.create` (ver límites). La persona confirma explícitamente que es la propietaria; sin esa confirmación no se envía. Con `animals.create` y otro perfil, la pantalla lo explica y no ofrece el alta.
+- Obligatorios, sin nada preseleccionado: folio, sexo, raza, color, motivo de ingreso (compra, donación o regularización), fecha de ingreso, qué se sabe del nacimiento, del peso, de la madre y del padre, y la confirmación del propietario.
+- Folio: se recortan los bordes; de 1 a 20 letras, dígitos, guion o guion bajo; se conserva tal cual (ceros y mayúsculas) y se compara sin distinguir mayúsculas. Usa el mismo mensaje que la captura de partos.
+- Sexo «No determinado» solo como provisional, con motivo; genera un faltante `sexo`.
+- Nacimiento: fecha exacta (no futura ni posterior al ingreso), edad aproximada (años ≥ 0, meses 0–11 y fecha de estimación) o «No se conoce» con motivo (faltante `fecha_nacimiento`). Nunca las dos alternativas.
+- Peso actual: kilogramos de 0.01 a 9,999.99 con hasta dos decimales (punto o coma al capturar, número JSON con punto al enviar) y su fecha, o «No se pudo pesar» con motivo (faltante `peso_actual_kg`). Sin peso no se envía fecha de peso.
+- Madre y padre: «Desconocido» (objeto Progenitor `UNKNOWN` explícito con motivo, nunca un UUID vacío ni un externo inventado), «Animal de este rancho» (se busca por folio exacto en el rancho activo; se rechaza una madre registrada como macho o un padre como hembra; certeza declarada o documentada) o «Sin capturar por ahora» con motivo (se omite y genera faltante `madre`/`padre`).
+- Motivos de 10 a 1,000 caracteres Unicode. Fechas `AAAA-MM-DD` existentes y no posteriores a la fecha del dispositivo.
+- Antes de enviar, «Antes de registrar» dice que se enviará sin fotografía, qué faltantes se declararon y que la calidad final la calcula el servidor; no anticipa cuál será.
+- Los errores se muestran en cada dato, el aviso general es región viva y el foco va al primer dato con problema. Al salir con datos capturados se pide confirmación.
+
+**Resultados del alta** (`ApiAnimalService`):
+
+- `201` con un Animal válido cuyo folio coincide (normalizado) con el enviado: registrado. La lista se actualiza y el aviso dice la calidad que calculó el servidor y qué queda pendiente, con «Ver ficha». Si trae `meta.receipt`, debe ser de esta operación y de este animal.
+- `202` con acuse `UNDER_REVIEW` de esta operación: «quedó en revisión», sin afirmar que se registró.
+- `409 ANIMAL_FOLIO_CONFLICT`: el formulario sigue editable y el folio dice «Ese folio ya está ocupado en este rancho. Elige otro.», sin datos de la otra ficha (A-04).
+- `400 VALIDATION_ERROR`: cada `details[].field` se asigna a su dato (incluidos `madre.*`, `padre.*` y `faltantes[i]`, que va al motivo del faltante `i`) solo si ese dato está en pantalla con la opción elegida; el resto, incluida una ruta de un dato oculto (por ejemplo `peso_actual_kg` con «No se pudo pesar»), va al aviso general sin perder el mensaje.
+- `409 IDEMPOTENCY_CONFLICT`: se conserva el primer resultado (ADR-005). El formulario queda en solo lectura con el mensaje del catálogo y su única acción es «Volver a la lista» para revisar si el animal ya aparece; ese contenido no se vuelve a enviar.
+- `401` y `429`: el servidor no procesó la solicitud. El alta se conserva congelada con el mismo `operation_id` y se reintenta la misma más tarde o tras recuperar el acceso, sin borrar la captura.
+- Otros 4xx (403, 404, 409 de estado o versión, 413, 415…): rechazo conocido **solo en un primer envío** que nunca estuvo en duda; el formulario vuelve a ser editable. Sobre un alta que ya tuvo un resultado desconocido no dicen qué pasó con aquel envío: el alta se conserva en duda.
+- Sin conexión, tiempo agotado, 5xx, `202` sin acuse válido o cualquier respuesta fuera de contrato: **resultado desconocido**; el alta queda marcada «en duda» y la marca no se borra hasta que un resultado la termine.
+
+**Altas en duda** (`PendingAnimalRegistrations`, fuera del `MaterialApp`, por cuenta y rancho): el alta se registra antes de enviarse con su `operation_id`, su borrador congelado y la hora del primer envío. Mientras se conserva, el formulario queda en solo lectura con una única acción, «Reintentar el envío», que manda el mismo identificador y el mismo contenido; «Animales» muestra un aviso por cada alta conservada del rancho activo, con «Reintentar». Los textos dicen lo que se sabe: «No sabemos si el animal se registró» si estuvo en duda (con el mensaje del catálogo de la última respuesta y la aclaración de que sigue sin saberse), o que el envío no se procesó (401/429 en un alta que nunca estuvo en duda); nunca «El animal no se registró» sobre un alta en duda. Se retira solo con un resultado que la termina, según la tabla de `PendingAnimalRegistrations.settles` (201/202, 400, 409 de folio o de idempotencia; otro 4xx solo si nunca estuvo en duda). Si el servicio falla con un `Error` de programación, el alta no se queda «Enviando»: queda en duda y el error se informa. Mientras haya un alta en duda o en curso con un folio (normalizado) en un rancho, esa cuenta no puede empezar otra con ese folio en ese rancho; con otro folio, o con el mismo folio en otro rancho, sí. Nunca se muestra ni se reintenta desde otra cuenta u otro rancho, y sobrevive al bloqueo y reinicio del navegador y al cierre de sesión.
+
+### Límites de esta entrega
+
+- **No está integrada con un servidor.** OviAPI no implementa todavía API-015 ni API-016. `ApiAnimalService` se probó contra el contrato con respuestas simuladas, no contra OviAPI: no hay integración probada, y una interfaz con datos simulados no sustituye la integración aceptada. Como la aplicación arranca en la pantalla de acceso y el inicio de sesión todavía no está integrado, hoy «Animales» no es alcanzable en la aplicación: solo lo recorren las pruebas de widgets. Además, en producción la puerta de protección de sesión de MOB-006 bloquea toda sesión mientras no existan API-028 y los adaptadores nativos (ver «Ranchos»).
+- **Alta solo en línea.** El alta sin conexión por la cola local (`ANIMAL_CREATE` en `sync/operations/`, reglas 4.1) no se implementa: la lista de tipos de la cola es de otro módulo y nada envía la cola todavía (MOB-020).
+- **Consulta solo en línea.** No se lee la copia offline descargada (MOB-019).
+- **Fotografía.** La app aún no puede subir archivos (faltan API-020 y el envío de MOB-014), así que el alta se envía sin `evidence_ids` y la calidad final la calcula el servidor. La fotografía se adjuntará a la misma ficha cuando la aplicación pueda enviar fotos; esta versión no lo hace ni lo promete como función disponible. No se simula la selección de una foto.
+- **Propietario: hueco del contrato que debe decidir el equipo.** `propietario_id` debe ser un dueño o custodio válido del rancho, pero `GET R/members/` solo lo puede listar el dueño. Por eso el alta solo se ofrece al dueño, que se confirma a sí mismo como propietario; un trabajador con `animals.create` no puede registrar desde esta versión.
+- **Progenitores externos o presuntos** (`EXTERNAL`/`PRESUMED`) no se ofrecen: dependen de las referencias externas de genealogía (MOB-012/API-018). Tampoco la certeza «verificada genéticamente», que requiere evidencia.
+- **Zona horaria.** «Hoy», para rechazar fechas futuras, es la fecha del dispositivo; la zona del rancho la aplica el servidor.
+- **Identificadores físicos.** `GET A/identifiers/` no se muestra: el contrato no define la forma de cada identificador en la respuesta.
+- **No incluido:** genealogía de tres generaciones (MOB-012), historial, corrección de folio, completar faltantes (`A/completions/`), filtros distintos del folio, consultar el acuse de un alta en duda (`GET sync/operations/{operation_id}/`) y abrir la ficha de un progenitor desde la ficha.
+- **Un alta en duda rechazada de forma permanente no tiene salida.** Si un alta en duda recibe 403 o 404 en cada reintento (por ejemplo, se retiró el permiso o el rancho dejó de ser consultable), se conserva en duda con su aviso y «Reintentar» seguirá recibiendo el mismo rechazo. La salida correcta es consultar el acuse `GET sync/operations/{operation_id}/`, que esta versión no implementa; mientras tanto el aviso se pierde solo al cerrar la aplicación (ver el punto siguiente).
+- **El alta en duda vive en memoria.** Si el proceso de la aplicación termina, se pierde; guardarla de forma durable requiere coordinar el esquema local de MOB-006. En ese caso hay que buscar el folio en la lista antes de capturarlo de nuevo.
+- **Ambigüedades del contrato resueltas sin inventar campos:** forma de `data` en `GET catalogs/` (se lee como lista de elementos; si un elemento trae `kind`, debe coincidir); tipo de `valid_from`/`valid_until` (se acepta fecha o instante); contenido de un `202` (se exige el acuse `UNDER_REVIEW`); rutas de los faltantes (`sexo`, `fecha_nacimiento`, `peso_actual_kg`, `madre`, `padre`); `etapa` nula cuando el servidor no la puede calcular; certeza de un progenitor `UNKNOWN` (se envía `DECLARED`); y la fotografía faltante, que no se declara como faltante sino que se deja al estado «Pendiente de evidencia».
 
 ## Almacenamiento local
 
@@ -289,7 +348,7 @@ Pasa si `GET /api/v1/health/` responde con el envoltorio de ADR-001 y falla si e
 
 ### Pantalla de 360 px y escalado de texto
 
-La compatibilidad con pantallas pequeñas y texto grande (RNF-01 y RNF-09) se comprueba de forma repetible con **pruebas de widgets**, además del ensayo en emulador descrito arriba. `test/widgets/layout_accessibility_test.dart` fija una superficie de 360 × 640 px lógicos y, para escalas de texto 1.0, 1.3 y 2.0, sin sesión y con sesión de nombres largos, en ambos destinos:
+La compatibilidad con pantallas pequeñas y texto grande (RNF-01 y RNF-09) se comprueba de forma repetible con **pruebas de widgets**, además del ensayo en emulador descrito arriba. `test/widgets/layout_accessibility_test.dart` fija una superficie de 360 × 640 px lógicos y, para escalas de texto 1.0, 1.3 y 2.0, sin sesión y con sesión de nombres largos, en «Inicio» y «Cuenta y rancho»:
 
 - verifica que no haya excepciones de diseño, como desbordes de `RenderFlex`;
 - verifica que la navegación, «Reintentar» y la selección de rancho sigan alcanzables y se puedan tocar, desplazando el contenido cuando haga falta;
@@ -300,6 +359,8 @@ Para repetir solo esas pruebas:
 ```powershell
 flutter test test/widgets/layout_accessibility_test.dart
 ```
+
+`test/widgets/animal_layout_accessibility_test.dart` aplica las mismas comprobaciones a «Animales»: la lista con un alta en duda, el formulario «Registrar animal» con todos sus errores y la ficha con faltantes y edad aproximada, a 360 × 640 y escalas 1.0, 1.3 y 2.0.
 
 La barra de navegación y la barra de título de Material limitan por diseño el crecimiento de sus etiquetas con escalas grandes; el contenido de cada sección sí crece y se desplaza.
 
@@ -323,17 +384,25 @@ lib/ranches/                    Alta de ranchos: modelos y validación, puerto
                                 RanchService, conexión con OviAPI, formulario,
                                 altas sin resultado conocido por cuenta y
                                 avisos de un solo uso del cambio de rancho
+lib/features/animals/           Animales (MOB-010): validación, modelos y
+                                catálogos, borrador del alta, puerto
+                                AnimalService, conexión con OviAPI, altas en
+                                duda, lista, ficha y alta
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
 lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
 test/support/fixtures.dart      Datos sintéticos y utilidades de prueba
 test/support/storage_fakes.dart Dobles del almacenamiento (SQLite sin cifrar)
+test/support/animal_fakes.dart  Doble del servicio de animales y datos sintéticos
 test/config/                    Pruebas de configuración
 test/api/                       Pruebas del cliente y del lector del contrato
 test/session/                   Pruebas del contexto de cuenta y rancho
 test/ranches/                   Pruebas de los modelos de rancho, de la
                                 conexión con OviAPI (respuestas simuladas),
                                 de las altas en duda y de los avisos
+test/features/animals/          Pruebas de validación, modelos, borrador,
+                                conexión con OviAPI (respuestas simuladas) y
+                                altas en duda de MOB-010
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos

@@ -74,6 +74,12 @@ UserMessage describeErrorCode(String code) {
           'Los datos nuevos no se guardaron. Revisa lo que quedó registrado '
           'del primer envío antes de intentar de nuevo.',
     ),
+    // ADR-002: el folio normalizado ya está ocupado en el rancho. No se
+    // revela nada de la otra ficha.
+    'ANIMAL_FOLIO_CONFLICT' => const UserMessage(
+      title: 'Ese folio ya está ocupado en este rancho.',
+      action: 'Elige otro folio. El animal no se registró.',
+    ),
     _ => const UserMessage(
       title: 'El servidor de OviApp no pudo completar la solicitud.',
       action: 'Intenta de nuevo más tarde. Si continúa, avisa a soporte.',

@@ -1,0 +1,320 @@
+/// Implementación de [AnimalService] contra OviAPI (`CONTRATOS_API.md`
+/// 1.6.3, 1.6.5, ADR-001, ADR-002, ADR-003 y ADR-005).
+library;
+
+import '../../api/api_client.dart';
+import '../../api/api_result.dart';
+import '../../api/user_messages.dart';
+import 'animal_catalogs.dart';
+import 'animal_draft.dart';
+import 'animal_fields.dart';
+import 'animal_models.dart';
+import 'animal_service.dart';
+
+/// Ruta de catálogos, relativa a `/api/v1/`.
+const String catalogsPath = 'catalogs/';
+
+/// Ruta de animales del rancho [ranchId], relativa a `/api/v1/`.
+String animalsPath(String ranchId) =>
+    'ranches/${Uri.encodeComponent(ranchId)}/animals/';
+
+/// Consulta y registra animales con [ApiClient]. No reintenta por su cuenta.
+final class ApiAnimalService implements AnimalService {
+  ApiAnimalService(this._client);
+
+  final ApiClient _client;
+
+  @override
+  Future<AnimalCatalogResult> loadCatalog(CatalogKind kind) async {
+    final result = await _client.get('$catalogsPath?kind=${kind.code}');
+    switch (result) {
+      case ApiSuccess(statusCode: 200, :final data):
+        final catalog = AnimalCatalog.tryParse(data, kind);
+        if (catalog == null) {
+          return AnimalCatalogFailed(
+            message: _unrecognizedResponse,
+            supportReference: result.requestId,
+          );
+        }
+        return AnimalCatalogLoaded(catalog);
+      case ApiSuccess():
+        return AnimalCatalogFailed(
+          message: _unrecognizedResponse,
+          supportReference: result.requestId,
+        );
+      case ApiFailure():
+        return AnimalCatalogFailed(
+          message: describeApiFailure(result),
+          supportReference: result.requestId,
+        );
+    }
+  }
+
+  @override
+  Future<AnimalListResult> listAnimals({
+    required String ranchId,
+    int page = 1,
+    int pageSize = animalPageSize,
+    String? folio,
+  }) async {
+    if (page < 1 || pageSize < 1 || pageSize > maxAnimalPageSize) {
+      throw ArgumentError(
+        'page debe ser ≥ 1 y pageSize de 1 a $maxAnimalPageSize (ADR-003).',
+      );
+    }
+    final filter = folio == null ? null : trimFolio(folio);
+    if (filter != null && !folioPattern.hasMatch(filter)) {
+      // ADR-003: un filtro vacío no se envía; uno mal formado no se pide.
+      throw ArgumentError('El folio del filtro no cumple el formato.');
+    }
+    final query = [
+      'page=$page',
+      'page_size=$pageSize',
+      'ordering=folio',
+      if (filter != null) 'folio=${Uri.encodeQueryComponent(filter)}',
+    ].join('&');
+    final result = await _client.get('${animalsPath(ranchId)}?$query');
+    switch (result) {
+      case ApiSuccess(statusCode: 200, :final data, :final meta):
+        final pagination = AnimalPagination.tryParse(meta['pagination']);
+        final animals = _readList(data);
+        if (pagination == null ||
+            animals == null ||
+            pagination.page != page ||
+            pagination.pageSize != pageSize ||
+            animals.length > pageSize ||
+            (pagination.hasNext && animals.length != pageSize) ||
+            (filter != null &&
+                animals.any(
+                  (animal) =>
+                      normalizeFolio(animal.folio) != normalizeFolio(filter),
+                ))) {
+          return AnimalListFailed(
+            message: _unrecognizedResponse,
+            supportReference: result.requestId,
+          );
+        }
+        return AnimalListLoaded(animals: animals, pagination: pagination);
+      case ApiSuccess():
+        return AnimalListFailed(
+          message: _unrecognizedResponse,
+          supportReference: result.requestId,
+        );
+      case ApiNormalizedError(statusCode: 404, code: 'NOT_FOUND') when page > 1:
+        return AnimalListFailed(
+          message: describeApiFailure(result),
+          supportReference: result.requestId,
+          pageNotFound: true,
+        );
+      case ApiFailure():
+        return AnimalListFailed(
+          message: describeApiFailure(result),
+          supportReference: result.requestId,
+        );
+    }
+  }
+
+  @override
+  Future<AnimalDetailResult> fetchAnimal({
+    required String ranchId,
+    required String animalId,
+  }) async {
+    final result = await _client.get(
+      '${animalsPath(ranchId)}${Uri.encodeComponent(animalId)}/',
+    );
+    switch (result) {
+      case ApiSuccess(statusCode: 200, :final data):
+        final animal = AnimalRecord.tryParse(data);
+        if (animal == null ||
+            animal.id.toLowerCase() != animalId.toLowerCase()) {
+          return AnimalDetailFailed(
+            message: _unrecognizedResponse,
+            supportReference: result.requestId,
+          );
+        }
+        return AnimalDetailLoaded(animal);
+      case ApiSuccess():
+        return AnimalDetailFailed(
+          message: _unrecognizedResponse,
+          supportReference: result.requestId,
+        );
+      case ApiFailure():
+        return AnimalDetailFailed(
+          message: describeApiFailure(result),
+          supportReference: result.requestId,
+        );
+    }
+  }
+
+  @override
+  Future<AnimalRegistrationResult> registerAnimal({
+    required String ranchId,
+    required AnimalRegistrationDraft draft,
+    required String operationId,
+    required String responsibleId,
+  }) async {
+    final result = await _client.post(
+      animalsPath(ranchId),
+      body: draft.toJson(
+        operationId: operationId,
+        responsibleId: responsibleId,
+      ),
+    );
+    return switch (result) {
+      ApiSuccess(statusCode: 201) => _readCreated(result, draft, operationId),
+      ApiSuccess(statusCode: 202) => _readUnderReview(
+        result,
+        draft,
+        operationId,
+      ),
+      ApiSuccess() => _unknown(result.requestId),
+      ApiNormalizedError(statusCode: 409, code: 'ANIMAL_FOLIO_CONFLICT') =>
+        AnimalRegistrationRejected(
+          fieldMessages: const {AnimalFormField.folio: folioTakenMessage},
+          folioConflict: true,
+          supportReference: result.requestId,
+        ),
+      ApiNormalizedError(statusCode: 400, code: 'VALIDATION_ERROR') =>
+        _readRejected(result, draft),
+      // ADR-005: el primer envío con este identificador conserva su
+      // resultado, que pudo ser un alta. No es un rechazo conocido.
+      ApiNormalizedError(statusCode: 409, code: 'IDEMPOTENCY_CONFLICT') =>
+        AnimalRegistrationConflict(
+          message: describeApiFailure(result),
+          supportReference: result.requestId,
+        ),
+      // Un 5xx no acredita que el alta se haya revertido (ADR-002/005).
+      ApiNormalizedError(:final statusCode)
+          when statusCode >= 500 && statusCode < 600 =>
+        AnimalRegistrationFailed(
+          message: describeApiFailure(result),
+          kind: AnimalRegistrationFailureKind.outcomeUnknown,
+          supportReference: result.requestId,
+        ),
+      // 401 y 429: el servidor no procesó la solicitud; se reintenta la
+      // misma sin borrar la captura (CONTRATOS_API.md, 401 y 429).
+      ApiNormalizedError(statusCode: 401 || 429) => AnimalRegistrationFailed(
+        message: describeApiFailure(result),
+        kind: AnimalRegistrationFailureKind.notProcessed,
+        supportReference: result.requestId,
+      ),
+      // Los demás 4xx (403, 404, 409 de estado…) rechazan esta solicitud.
+      // No dicen nada de un envío anterior con el mismo identificador.
+      ApiNormalizedError(:final statusCode)
+          when statusCode >= 400 && statusCode < 500 =>
+        AnimalRegistrationFailed(
+          message: describeApiFailure(result),
+          kind: AnimalRegistrationFailureKind.knownRejection,
+          supportReference: result.requestId,
+        ),
+      // Transporte, fuera de contrato u otro estado: no se sabe si se
+      // registró.
+      ApiFailure() => AnimalRegistrationFailed(
+        message: describeApiFailure(result),
+        kind: AnimalRegistrationFailureKind.outcomeUnknown,
+        supportReference: result.requestId,
+      ),
+    };
+  }
+
+  /// `201 Animal`. El Animal debe cumplir el contrato y su folio debe ser el
+  /// enviado (comparado normalizado). Si viene un acuse, debe ser de esta
+  /// operación y de este animal.
+  AnimalRegistrationResult _readCreated(
+    ApiSuccess result,
+    AnimalRegistrationDraft draft,
+    String operationId,
+  ) {
+    final animal = AnimalRecord.tryParse(result.data);
+    if (animal == null ||
+        normalizeFolio(animal.folio) != draft.normalizedFolio ||
+        !_receiptMatches(result.receipt, operationId, animal.id)) {
+      return _unknown(result.requestId);
+    }
+    return AnimalRegistered(animal: animal, supportReference: result.requestId);
+  }
+
+  /// `202`: el contrato de esta ruta no define `data`; el estado lo da el
+  /// acuse de ADR-005, que debe ser `UNDER_REVIEW` y de esta operación.
+  AnimalRegistrationResult _readUnderReview(
+    ApiSuccess result,
+    AnimalRegistrationDraft draft,
+    String operationId,
+  ) {
+    final receipt = result.receipt;
+    if (receipt is! ApiReceipt ||
+        receipt.status != ApiReceiptStatus.underReview ||
+        receipt.operationId.toLowerCase() != operationId.toLowerCase()) {
+      return _unknown(result.requestId);
+    }
+    return AnimalRegistrationUnderReview(
+      folio: draft.trimmedFolio,
+      supportReference: result.requestId,
+    );
+  }
+
+  static bool _receiptMatches(
+    ApiReceiptMetadata receipt,
+    String operationId,
+    String animalId,
+  ) => switch (receipt) {
+    ApiReceiptAbsent() => true,
+    ApiReceiptMalformed() => false,
+    ApiReceipt(operationId: final received, :final resourceId) =>
+      received.toLowerCase() == operationId.toLowerCase() &&
+          (resourceId == null ||
+              resourceId.toLowerCase() == animalId.toLowerCase()),
+  };
+
+  AnimalRegistrationRejected _readRejected(
+    ApiNormalizedError error,
+    AnimalRegistrationDraft draft,
+  ) {
+    final byField = <AnimalFormField, List<String>>{};
+    final general = <String>[];
+    for (final detail in error.details) {
+      final field = formFieldForPath(detail.field, draft);
+      final target = field == null
+          ? general
+          : byField.putIfAbsent(field, () => <String>[]);
+      if (!target.contains(detail.message)) target.add(detail.message);
+    }
+    if (byField.isEmpty && general.isEmpty) general.add(error.message);
+    return AnimalRegistrationRejected(
+      fieldMessages: Map.unmodifiable({
+        for (final MapEntry(:key, :value) in byField.entries)
+          key: value.join('\n'),
+      }),
+      generalMessages: List.unmodifiable(general),
+      supportReference: error.requestId,
+    );
+  }
+
+  static AnimalRegistrationFailed _unknown(String? requestId) =>
+      AnimalRegistrationFailed(
+        message: _unrecognizedResponse,
+        kind: AnimalRegistrationFailureKind.outcomeUnknown,
+        supportReference: requestId,
+      );
+
+  static List<AnimalRecord>? _readList(Object? data) {
+    if (data is! List<Object?>) return null;
+    final animals = <AnimalRecord>[];
+    for (final item in data) {
+      final animal = AnimalRecord.tryParse(item);
+      // Un elemento fuera de contrato invalida la página: no se ocultan
+      // registros en silencio.
+      if (animal == null) return null;
+      animals.add(animal);
+    }
+    return List.unmodifiable(animals);
+  }
+
+  static final UserMessage _unrecognizedResponse = describeApiFailure(
+    const ApiOutOfContract(
+      statusCode: 0,
+      problem: ApiContractProblem.unrecognizedJson,
+      requestId: null,
+    ),
+  );
+}

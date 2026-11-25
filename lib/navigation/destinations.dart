@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../features/animals/animals_page.dart';
 import '../pages/account_ranch_page.dart';
 import '../pages/home_page.dart';
 
@@ -26,6 +27,12 @@ final List<AppDestination> appDestinations = [
     icon: Icons.home_outlined,
     selectedIcon: Icons.home,
     builder: (_) => const HomePage(),
+  ),
+  AppDestination(
+    label: 'Animales',
+    icon: Icons.pets_outlined,
+    selectedIcon: Icons.pets,
+    builder: (_) => const AnimalsPage(),
   ),
   AppDestination(
     label: 'Cuenta y rancho',
