@@ -34,25 +34,25 @@ class ContextBar extends StatelessWidget {
       container: true,
       explicitChildNodes: true,
       child: Material(
-        color: colors.secondaryContainer,
+        color: colors.primaryContainer,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               _ContextLine(
-                icon: Icons.person_outline,
-                text: accountText,
-                color: colors.onSecondaryContainer,
+                icon: Icons.agriculture_outlined,
+                text: ranchText,
+                color: colors.onPrimaryContainer,
+                // Anuncia el cambio de rancho a lectores de pantalla.
+                liveRegion: true,
               ),
               const SizedBox(height: 4),
               _ContextLine(
-                icon: Icons.agriculture_outlined,
-                text: ranchText,
-                color: colors.onSecondaryContainer,
-                // Anuncia el cambio de rancho a lectores de pantalla.
-                liveRegion: true,
+                icon: Icons.person_outline,
+                text: accountText,
+                color: colors.onPrimaryContainer,
               ),
             ],
           ),
@@ -89,8 +89,10 @@ class _ContextLine extends StatelessWidget {
               text,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(color: color),
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: color,
+                fontWeight: liveRegion ? FontWeight.w700 : FontWeight.w400,
+              ),
             ),
           ),
         ],

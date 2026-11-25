@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/features/births/birth_capture_page.dart';
 import 'package:ovimobile/features/births/birth_draft.dart';
-import 'package:ovimobile/main_dev.dart' as preview;
+import 'package:ovimobile/main_dev.dart' as app_entry;
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 
@@ -18,6 +18,7 @@ RanchMembership membership(String id) => RanchMembership(
 Future<SessionController> openPreview(
   WidgetTester tester, {
   BirthPregnancy origin = pregnancy,
+  bool viaRoute = false,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 1600));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -28,18 +29,30 @@ Future<SessionController> openPreview(
       activeRanchId: 'ranch',
     );
   addTearDown(session.dispose);
+  final form = BirthCapturePage(
+    scope: scope,
+    ranchToday: (_) => '2026-11-21',
+    mothers: [mother, (scope: scope, id: 'mother-b', label: 'Madre 002')],
+    pregnancies: [origin],
+    breeds: {'PELIBUEY': 'Pelibuey'},
+    colors: {'BLANCO': 'Blanco'},
+  );
   await tester.pumpWidget(
     SessionScope(
       controller: session,
       child: MaterialApp(
-        home: BirthCapturePage(
-          scope: scope,
-          ranchToday: (_) => '2026-11-21',
-          mothers: [mother, (scope: scope, id: 'mother-b', label: 'Madre 002')],
-          pregnancies: [origin],
-          breeds: {'PELIBUEY': 'Pelibuey'},
-          colors: {'BLANCO': 'Blanco'},
-        ),
+        home: viaRoute
+            ? Scaffold(
+                body: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => Navigator.of(
+                      context,
+                    ).push<void>(MaterialPageRoute<void>(builder: (_) => form)),
+                    child: const Text('Abrir formulario de prueba'),
+                  ),
+                ),
+              )
+            : form,
       ),
     ),
   );
@@ -292,9 +305,8 @@ void main() {
   testWidgets('Atrás vuelve al parto y exige confirmar para descartar', (
     tester,
   ) async {
-    preview.main();
-    await tester.pumpAndSettle();
-    await tapText(tester, 'Demostrar registro de parto');
+    await openPreview(tester, viaRoute: true);
+    await tapText(tester, 'Abrir formulario de prueba');
     await enter(tester, 'Cantidad para generar fichas', '1');
     await tapText(tester, 'Generar fichas');
     await tapText(tester, 'Editar ficha 1');
@@ -317,19 +329,17 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await tapText(tester, 'Confirmar');
-    expect(find.text('Demostrar registro de parto'), findsOneWidget);
+    expect(find.text('Abrir formulario de prueba'), findsOneWidget);
   });
 
   testWidgets(
-    'la entrada de desarrollo abre y cierra la demostración sin sesión',
+    'la entrada delegada exige inicio de sesión y no expone el modo demo',
     (tester) async {
-      preview.main();
+      app_entry.main();
       await tester.pumpAndSettle();
-      await tapText(tester, 'Demostrar registro de parto');
-      expect(find.text('Borrador local'), findsOneWidget);
-      await tester.tap(find.byType(BackButton));
-      await tester.pumpAndSettle();
-      expect(find.text('Demostrar registro de parto'), findsOneWidget);
+      expect(find.text('Inicio de sesión'), findsOneWidget);
+      expect(find.textContaining('Demostrar'), findsNothing);
+      expect(find.byType(BirthCapturePage), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

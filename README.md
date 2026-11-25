@@ -4,22 +4,23 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 
 ## Qué incluye
 
-- Navegación inferior con dos secciones: **Inicio** y **Cuenta y rancho**. Los destinos se declaran en una lista (`lib/navigation/destinations.dart`); agregar una sección futura es agregar una entrada.
+- Inicio de sesión y registro con el logo de OviApp, validación de campos y control para mostrar u ocultar la contraseña.
+- Navegación del área operativa con dos secciones: **Inicio** y **Cuenta y rancho**. Se muestra cuando hay una sesión activa.
 - Barra de contexto siempre visible con la cuenta y el rancho activo. Sin sesión muestra «Sin sesión iniciada» y «Sin rancho activo». Los nombres largos se recortan a dos líneas y el lector de pantalla recibe el texto completo.
 - Contexto de cuenta y rancho (`SessionController`): solo se puede activar un rancho de los vínculos activos de la cuenta y los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho no se arrastran los anteriores (reglas de negocio 2.1 y ADR-004).
 - Cliente de OviAPI con lector común del contrato (ADR-001 y ADR-002). Distingue éxito, error normalizado, error de transporte (sin red o tiempo agotado) y respuesta fuera de contrato (HTML, JSON no reconocido, cuerpo ausente, o encabezado `X-Request-ID` ausente o distinto de `meta.request_id`). Conserva `request_id`, tolera campos nuevos y nunca decide por el texto de `message`.
 - En Inicio, estado de conexión con el servidor mediante `GET /api/v1/health/`: comprobando, disponible, sin configurar o con fallo, con botón «Reintentar». La comprobación se hace una vez al abrir y luego solo a petición; no reintenta por su cuenta.
 - Mensajes en español de México que dicen qué ocurrió y qué hacer, sin códigos técnicos. Si hay `request_id`, aparece solo como «Referencia para soporte», en texto secundario.
 - Interfaz fija en español de México (`es-MX`), incluidas las etiquetas propias de Material que leen los lectores de pantalla.
-- Tema Material 3 con el color semilla `0xFF28613D`, botones de al menos 48 px lógicos y avisos con texto e icono, no solo color.
+- Tema Material 3 con el verde de marca `0xFF395C4B`, botones de al menos 48 px lógicos y avisos con texto e icono, no solo color.
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 
-No hay datos ni cuentas de demostración en la entrada normal `lib/main.dart`: la aplicación siempre arranca sin sesión y no incluye el flujo de autenticación simulado. Los datos sintéticos, con nombres claramente ficticios, solo existen en `test/`, `integration_test/` y en la demostración de desarrollo de MOB-004 (`lib/main_dev.dart`).
+Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
 
 ## Qué sigue sin implementarse
 
-- Inicio de sesión real, renovación y cierre de sesión. Los formularios de MOB-004 son una demostración: no crean cuentas ni sesiones. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`), pero hoy no recibe ningún token.
+- Integración de inicio de sesión, renovación y cierre de sesión con OviAPI. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`).
 - Consulta de `auth/me/` y `ranches/` para llenar el contexto de cuenta y rancho con datos reales.
 - Sincronización: envío de la cola, consulta de acuses, reintentos y el estado «Enviando» (ADR-005). Hoy la cola guarda y conserva, pero nada la envía.
 - Descarga real de paquetes de consulta (ADR-007): existe dónde guardarlos y cómo activarlos, pero no se descargan.
@@ -93,27 +94,6 @@ El manifiesto principal desactiva la copia de seguridad y la transferencia entre
 - La retirada de copias por revocación de permisos, la purga tras acuse de entrega restringida y la autorización offline son de issues posteriores.
 
 Una interfaz con datos simulados no sustituye la integración aceptada con OviAPI.
-
-## Demostración de MOB-004
-
-Para abrir los formularios simulados, usa el punto de entrada de desarrollo con datos ficticios:
-
-```powershell
-flutter run --target lib/main_dev.dart -d <id-del-dispositivo>
-```
-
-Los botones de la demostración aparecen en Inicio, debajo de la bienvenida. El acceso admite correo o teléfono internacional con `+` y código de país. El registro lleva a la verificación simulada de correo y teléfono con el código `123456`. La demostración no crea cuentas ni sesiones y no envía mensajes. El alta real queda pendiente de API-005 y del aviso de privacidad versionado. Usa `lib/main.dart` para cualquier compilación distribuible; `lib/main_dev.dart` se reserva para desarrollo y pruebas.
-
-## Demostración de MOB-005
-
-Usa la misma entrada de desarrollo. Desde «Iniciar sesión» abre «Recuperar cuenta». Para el otro recorrido, abre «Demostrar cambio de contacto» desde la bienvenida.
-
-- Recuperación con `cuenta@example.invalid` y una nueva frase ficticia de 15 a 128 caracteres. La pantalla muestra el mismo mensaje para cualquier identificador de formato válido.
-- Cambio de contacto con la frase ficticia `frase de acceso ficticia`, segundo factor `654321` y un contacto nuevo ficticio como `nuevo@example.invalid` o `+12025550123`.
-- El operador de la demostración obtiene el código de cada desafío en la consola de `flutter run` en modo debug, bajo «MOB-005 · Evidencia ficticia». Esa consola es el canal de prueba separado de la pantalla pública. Usa solo datos ficticios.
-
-Estos recorridos usan datos de ejemplo en memoria. La recuperación y el cambio reales, las notificaciones, el canal oficial de soporte y la conservación de pendientes dependen de su integración.
-Para recuperación, el simulador aplica una espera de 60 segundos y cinco solicitudes por hora por ejecución de desarrollo, incluso si se cierra y vuelve a abrir la pantalla. La aplicación real requiere límites del servidor por cuenta y origen. La entrega de evidencia y el uso del código de respaldo según el caso dependen de API-007.
 
 ## Preparar el equipo
 
@@ -273,7 +253,7 @@ La barra de navegación y la barra de título de Material limitan por diseño el
 
 ```text
 lib/main.dart                   Arranque: lee la configuración y crea OviApp
-lib/main_dev.dart               Entrada a la demostración de MOB-004
+lib/main_dev.dart               Alias de la entrada principal
 lib/app.dart                    OviApp, tema y composición de dependencias
 lib/auth/                       Formularios, interfaces de servicio y simulador
                                 de desarrollo (MOB-004)

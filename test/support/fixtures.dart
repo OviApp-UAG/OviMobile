@@ -112,6 +112,7 @@ Future<void> pumpOviApp(
 }) async {
   await tester.pumpWidget(
     OviApp(
+      requireSignIn: false,
       apiConfig: config ?? testConfig,
       httpClient: client ?? healthyClient(),
       sessionController: session,
