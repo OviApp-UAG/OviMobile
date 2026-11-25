@@ -1,7 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../session/ranch_day.dart';
 import '../../session/session_controller.dart';
 import 'evaluation_form.dart';
+
+export '../../session/ranch_day.dart' show RanchToday;
 
 enum EvaluationAccess { denied, historyOnly, professionalRegistration }
 
@@ -9,11 +12,6 @@ typedef EvaluationAuthorization = EvaluationAccess Function(
   ActiveSession session,
   EvaluationScope scope,
 );
-
-/// Returns today's YYYY-MM-DD in the requested ranch, or null if unavailable.
-/// Local previews inject it. Production integration must resolve the ranch's
-/// calendar day from its authoritative time and zone, not the device locale.
-typedef RanchToday = String? Function(String ranchId);
 
 /// Isolated local preview. The caller supplies an animal scope, fictitious data
 /// and an explicit authorization policy. This page does not persist or send data.
