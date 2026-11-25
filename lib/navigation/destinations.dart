@@ -19,17 +19,13 @@ final class AppDestination {
   final WidgetBuilder builder;
 }
 
-/// Construye los destinos de la navegación inferior.
-///
-/// Para agregar una sección nueva basta con añadir una entrada. Solo se
-/// incluyen secciones con contenido real. [welcomeActions] se muestra en
-/// Inicio, bajo la bienvenida.
-List<AppDestination> buildAppDestinations({Widget? welcomeActions}) => [
+/// Destinos de la navegación inferior.
+final List<AppDestination> appDestinations = [
   AppDestination(
     label: 'Inicio',
     icon: Icons.home_outlined,
     selectedIcon: Icons.home,
-    builder: (_) => HomePage(actions: welcomeActions),
+    builder: (_) => const HomePage(),
   ),
   AppDestination(
     label: 'Cuenta y rancho',
@@ -38,6 +34,3 @@ List<AppDestination> buildAppDestinations({Widget? welcomeActions}) => [
     builder: (_) => const AccountRanchPage(),
   ),
 ];
-
-/// Destinos de la entrada normal de la aplicación.
-final List<AppDestination> appDestinations = buildAppDestinations();

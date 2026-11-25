@@ -58,7 +58,7 @@ class LocalStoreNotice extends StatelessWidget {
       return const SizedBox.shrink();
     }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
       child: StatusPanel(
         kind: StatusKind.error,
         title: localStoreFailureTitle,

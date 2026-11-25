@@ -137,6 +137,7 @@ void main() {
       final pending = Completer<http.Response>();
       await tester.pumpWidget(
         OviApp(
+          requireSignIn: false,
           apiConfig: testConfig,
           httpClient: MockClient((_) => pending.future),
         ),

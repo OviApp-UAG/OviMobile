@@ -8,14 +8,26 @@ class AuthPage extends StatefulWidget {
   const AuthPage({
     super.key,
     required this.register,
-    required this.access,
-    required this.verification,
+    required AccessService this.access,
+    required ContactVerificationService this.verification,
     this.onRecoverAccount,
   });
 
+  const AuthPage.signIn({super.key})
+    : register = false,
+      access = null,
+      verification = null,
+      onRecoverAccount = null;
+
+  const AuthPage.registerAccount({super.key})
+    : register = true,
+      access = null,
+      verification = null,
+      onRecoverAccount = null;
+
   final bool register;
-  final AccessService access;
-  final ContactVerificationService verification;
+  final AccessService? access;
+  final ContactVerificationService? verification;
   final VoidCallback? onRecoverAccount;
 
   @override
@@ -28,6 +40,7 @@ class _AuthPageState extends State<AuthPage> {
   final _identifier = TextEditingController();
   final _phone = TextEditingController();
   final _password = TextEditingController();
+  bool _hidePassword = true;
   bool _loading = false;
   String? _message;
 
@@ -42,6 +55,16 @@ class _AuthPageState extends State<AuthPage> {
 
   Future<void> _submit() async {
     if (_loading || !_form.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
+    final access = widget.access;
+    if (access == null) {
+      setState(() {
+        _message = widget.register
+            ? 'El registro todavía no está disponible. Tu cuenta no se ha creado.'
+            : 'El inicio de sesión todavía no está disponible.';
+      });
+      return;
+    }
     final identifier = _identifier.text.trim();
     final phone = _phone.text.trim();
     setState(() {
@@ -52,13 +75,13 @@ class _AuthPageState extends State<AuthPage> {
     AccessResult result;
     try {
       result = widget.register
-          ? await widget.access.register(
+          ? await access.register(
               name: _name.text.trim(),
               email: identifier,
               phone: phone,
               password: _password.text,
             )
-          : await widget.access.signIn(
+          : await access.signIn(
               identifier: identifier,
               password: _password.text,
             );
@@ -85,13 +108,16 @@ class _AuthPageState extends State<AuthPage> {
       TextInput.finishAutofillContext(shouldSave: false);
       _password.clear();
     }
-    if (result == AccessResult.preview && widget.register) {
+    final verification = widget.verification;
+    if (result == AccessResult.preview &&
+        widget.register &&
+        verification != null) {
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => VerificationPage(
             email: identifier,
             phone: phone,
-            service: widget.verification,
+            service: verification,
           ),
         ),
       );
@@ -134,111 +160,227 @@ class _AuthPageState extends State<AuthPage> {
 
   @override
   Widget build(BuildContext context) {
-    final title = widget.register ? 'Registro' : 'Inicio de sesión';
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final available = widget.access != null;
     return Scaffold(
-      appBar: AppBar(title: Text(title)),
+      appBar: widget.register ? AppBar(title: const Text('Registro')) : null,
       body: SafeArea(
-        child: Form(
-          key: _form,
-          child: AutofillGroup(
-            onDisposeAction: AutofillContextAction.cancel,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text('Modo de prueba. Usa datos de ejemplo.'),
-                  const SizedBox(height: 16),
-                  if (widget.register) ...[
-                    TextFormField(
-                      controller: _name,
-                      autofillHints: const [AutofillHints.name],
-                      enabled: !_loading,
-                      decoration: const InputDecoration(labelText: 'Nombre'),
-                      validator: (value) {
-                        final length = (value ?? '').trim().runes.length;
-                        if (length == 0) return 'Escribe tu nombre.';
-                        if (length < 2 || length > 120) {
-                          return 'Usa entre 2 y 120 caracteres.';
-                        }
-                        return null;
-                      },
+        child: LayoutBuilder(
+          builder: (context, viewport) => SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (viewport.maxHeight - 48).clamp(
+                  0.0,
+                  double.infinity,
+                ),
+              ),
+              child: Align(
+                alignment: widget.register
+                    ? Alignment.topCenter
+                    : Alignment.center,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 440),
+                  child: Material(
+                    color: colors.surface,
+                    shape: RoundedRectangleBorder(
+                      side: BorderSide(color: colors.outlineVariant),
+                      borderRadius: BorderRadius.circular(20),
                     ),
-                    const SizedBox(height: 12),
-                  ],
-                  TextFormField(
-                    controller: _identifier,
-                    autofillHints: widget.register
-                        ? const [AutofillHints.email]
-                        : const [AutofillHints.username],
-                    enabled: !_loading,
-                    decoration: InputDecoration(
-                      labelText: widget.register
-                          ? 'Correo electrónico'
-                          : 'Teléfono o correo electrónico',
-                      helperText: widget.register
-                          ? null
-                          : 'Para teléfono, incluye + y código de país.',
-                    ),
-                    keyboardType: widget.register
-                        ? TextInputType.emailAddress
-                        : TextInputType.text,
-                    autocorrect: false,
-                    validator: widget.register ? _emailError : _identifierError,
-                  ),
-                  if (widget.register) ...[
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _phone,
-                      autofillHints: const [AutofillHints.telephoneNumber],
-                      enabled: !_loading,
-                      decoration: const InputDecoration(
-                        labelText: 'Teléfono',
-                        helperText: 'Incluye + y código de país, sin espacios.',
-                      ),
-                      keyboardType: TextInputType.phone,
-                      validator: (value) {
-                        final phone = (value ?? '').trim();
-                        if (phone.isEmpty) return 'Escribe tu teléfono.';
-                        if (!_phoneFormat.hasMatch(phone)) {
-                          return 'Usa + y hasta 15 dígitos, con código de país.';
-                        }
-                        return null;
-                      },
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _password,
-                    autofillHints: widget.register
-                        ? const [AutofillHints.newPassword]
-                        : const [AutofillHints.password],
-                    enabled: !_loading,
-                    decoration: const InputDecoration(labelText: 'Contraseña'),
-                    obscureText: true,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    validator: _passwordError,
-                  ),
-                  const SizedBox(height: 24),
-                  if (_loading) const LinearProgressIndicator(),
-                  if (_message case final message?)
-                    Semantics(liveRegion: true, child: Text(message)),
-                  FilledButton(
-                    onPressed: _loading ? null : _submit,
-                    child: Text(
-                      widget.register ? 'Continuar' : 'Iniciar sesión',
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: _buildForm(context, available: available),
                     ),
                   ),
-                  if (!widget.register && widget.onRecoverAccount != null)
-                    TextButton(
-                      onPressed: _loading ? null : widget.onRecoverAccount,
-                      child: const Text('Recuperar cuenta'),
-                    ),
-                ],
+                ),
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildForm(BuildContext context, {required bool available}) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Form(
+      key: _form,
+      child: AutofillGroup(
+        onDisposeAction: AutofillContextAction.cancel,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.asset(
+                    'assets/ovi_logo.png',
+                    width: 56,
+                    height: 56,
+                    excludeFromSemantics: true,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'OviApp',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: colors.primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Semantics(
+              header: true,
+              child: Text(
+                widget.register ? 'Crea tu cuenta' : 'Inicio de sesión',
+                style: theme.textTheme.headlineSmall,
+              ),
+            ),
+            const SizedBox(height: 20),
+            if (widget.register) ...[
+              TextFormField(
+                controller: _name,
+                autofillHints: available ? const [AutofillHints.name] : null,
+                enabled: !_loading,
+                decoration: const InputDecoration(labelText: 'Nombre'),
+                textCapitalization: TextCapitalization.words,
+                textInputAction: TextInputAction.next,
+                validator: (value) {
+                  final length = (value ?? '').trim().runes.length;
+                  if (length == 0) return 'Escribe tu nombre.';
+                  if (length < 2 || length > 120) {
+                    return 'Usa entre 2 y 120 caracteres.';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+            ],
+            TextFormField(
+              controller: _identifier,
+              autofillHints: !available
+                  ? null
+                  : widget.register
+                  ? const [AutofillHints.email]
+                  : const [AutofillHints.username],
+              enabled: !_loading,
+              decoration: InputDecoration(
+                labelText: widget.register
+                    ? 'Correo electrónico'
+                    : 'Teléfono o correo electrónico',
+                helperText: widget.register
+                    ? null
+                    : 'Para teléfono, incluye + y código de país.',
+              ),
+              keyboardType: widget.register
+                  ? TextInputType.emailAddress
+                  : TextInputType.text,
+              textInputAction: TextInputAction.next,
+              autocorrect: false,
+              validator: widget.register ? _emailError : _identifierError,
+            ),
+            if (widget.register) ...[
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _phone,
+                autofillHints: available
+                    ? const [AutofillHints.telephoneNumber]
+                    : null,
+                enabled: !_loading,
+                decoration: const InputDecoration(
+                  labelText: 'Teléfono',
+                  helperText: 'Incluye + y código de país, sin espacios.',
+                ),
+                keyboardType: TextInputType.phone,
+                textInputAction: TextInputAction.next,
+                validator: (value) {
+                  final phone = (value ?? '').trim();
+                  if (phone.isEmpty) return 'Escribe tu teléfono.';
+                  if (!_phoneFormat.hasMatch(phone)) {
+                    return 'Usa + y hasta 15 dígitos, con código de país.';
+                  }
+                  return null;
+                },
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _password,
+              autofillHints: !available
+                  ? null
+                  : widget.register
+                  ? const [AutofillHints.newPassword]
+                  : const [AutofillHints.password],
+              enabled: !_loading,
+              decoration: InputDecoration(
+                labelText: 'Contraseña',
+                helperText: widget.register
+                    ? 'Usa entre 15 y 128 caracteres.'
+                    : null,
+                suffixIcon: IconButton(
+                  tooltip: _hidePassword
+                      ? 'Mostrar contraseña'
+                      : 'Ocultar contraseña',
+                  onPressed: () =>
+                      setState(() => _hidePassword = !_hidePassword),
+                  icon: Icon(
+                    _hidePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+              obscureText: _hidePassword,
+              autocorrect: false,
+              enableSuggestions: false,
+              validator: _passwordError,
+              onFieldSubmitted: (_) => _submit(),
+            ),
+            const SizedBox(height: 24),
+            if (_loading) const LinearProgressIndicator(),
+            if (_message case final message?) ...[
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  message,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.error,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            FilledButton(
+              onPressed: _loading ? null : _submit,
+              child: Text(widget.register ? 'Continuar' : 'Iniciar sesión'),
+            ),
+            if (!widget.register && !available) ...[
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: () {
+                  Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const AuthPage.registerAccount(),
+                    ),
+                  );
+                },
+                child: const Text('Registrarme'),
+              ),
+            ],
+            if (!widget.register && widget.onRecoverAccount != null)
+              TextButton(
+                onPressed: _loading ? null : widget.onRecoverAccount,
+                child: const Text('Recuperar cuenta'),
+              ),
+          ],
         ),
       ),
     );

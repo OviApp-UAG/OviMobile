@@ -87,13 +87,22 @@ class StatusPanel extends StatelessWidget {
 
     final reference = supportReference;
     final label = actionLabel;
+    final accent = switch (kind) {
+      StatusKind.warning => colors.tertiaryContainer,
+      StatusKind.error => colors.errorContainer,
+      _ => colors.primaryContainer,
+    };
 
     return Semantics(
       container: true,
       explicitChildNodes: true,
       liveRegion: liveRegion,
-      child: Card(
-        margin: EdgeInsets.zero,
+      child: Material(
+        color: colors.surface,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(color: colors.outlineVariant),
+          borderRadius: BorderRadius.circular(12),
+        ),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -102,8 +111,22 @@ class StatusPanel extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(icon, color: iconColor, semanticLabel: kindLabel),
-                  const SizedBox(width: 12),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: accent,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(5),
+                      child: Icon(
+                        icon,
+                        size: 20,
+                        color: iconColor,
+                        semanticLabel: kindLabel,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Semantics(
                       header: true,
@@ -131,7 +154,7 @@ class StatusPanel extends StatelessWidget {
               ],
               if (label != null) ...[
                 const SizedBox(height: 16),
-                FilledButton.icon(
+                OutlinedButton.icon(
                   onPressed: onAction,
                   icon: Icon(actionIcon ?? Icons.refresh),
                   label: Text(label),
