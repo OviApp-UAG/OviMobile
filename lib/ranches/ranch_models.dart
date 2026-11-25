@@ -226,9 +226,9 @@ final class RanchDraft {
     },
   };
 
-  /// Indica si [other] describe exactamente el mismo contenido. La
-  /// demostración lo usa para responder como el servidor cuando un
-  /// `operation_id` se repite con otro contenido.
+  /// Indica si [other] describe exactamente el mismo contenido. Sirve para
+  /// comprobar que un reintento con el mismo `operation_id` reenvía el mismo
+  /// contenido (ADR-005).
   bool sameContentAs(RanchDraft other) =>
       name == other.name &&
       country == other.country &&

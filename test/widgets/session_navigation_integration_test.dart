@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
+import 'package:ovimobile/navigation/destinations.dart';
 import 'package:ovimobile/pages/home_page.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
@@ -59,7 +60,17 @@ void main() {
     apiConfig: const ApiNotConfigured(),
     sessionController: session,
     openLocalStore: openLocalStore ?? neverOpensLocalStore,
-    welcomeActions: actions,
+    destinations: actions == null
+        ? null
+        : [
+            AppDestination(
+              label: 'Inicio',
+              icon: Icons.home_outlined,
+              selectedIcon: Icons.home,
+              builder: (_) => Center(child: actions),
+            ),
+            ...appDestinations.skip(1),
+          ],
     sessionNavigation: configureProtection
         ? SessionNavigationDependencies(
             deviceId: 'test-device',
@@ -72,31 +83,30 @@ void main() {
         : null,
   );
 
-  testWidgets(
-    'public welcome remains available and a session alone stays blocked',
-    (tester) async {
-      var opens = 0;
-      await tester.pumpWidget(
-        app(
-          configureProtection: false,
-          openLocalStore: (id) {
-            opens++;
-            return neverOpensLocalStore(id);
-          },
-        ),
-      );
-      expect(find.text(welcomeText), findsOneWidget);
-      establish();
-      await tester.pumpAndSettle();
-      expect(find.text('Acceso offline no disponible'), findsOneWidget);
-      expect(find.textContaining(fakeAccount.name), findsNothing);
-      expect(find.text(welcomeText), findsNothing);
-      expect(opens, 0);
-      session.clear();
-      await tester.pumpAndSettle();
-      expect(find.text(welcomeText), findsOneWidget);
-    },
-  );
+  testWidgets('sign-in is available and a session alone stays blocked', (
+    tester,
+  ) async {
+    var opens = 0;
+    await tester.pumpWidget(
+      app(
+        configureProtection: false,
+        openLocalStore: (id) {
+          opens++;
+          return neverOpensLocalStore(id);
+        },
+      ),
+    );
+    expect(find.text('Inicio de sesión'), findsOneWidget);
+    establish();
+    await tester.pumpAndSettle();
+    expect(find.text('Acceso offline no disponible'), findsOneWidget);
+    expect(find.textContaining(fakeAccount.name), findsNothing);
+    expect(find.text(welcomeText), findsNothing);
+    expect(opens, 0);
+    session.clear();
+    await tester.pumpAndSettle();
+    expect(find.text('Inicio de sesión'), findsOneWidget);
+  });
 
   testWidgets(
     'the real coordinator withdraws storage access at offline expiry',

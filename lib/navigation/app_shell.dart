@@ -48,55 +48,73 @@ class _AppShellState extends State<AppShell> {
       appBar: AppBar(title: const Text('OviApp')),
       body: SafeArea(
         bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const ContextBar(),
-            // Si el almacenamiento local falló, el aviso queda visible en
-            // todos los destinos. Ocupa a lo sumo la mitad del espacio y se
-            // desplaza si el texto crece.
-            if (LocalStoreScope.maybeOf(context)?.state is LocalStoreFailed)
-              const Flexible(
-                child: SingleChildScrollView(child: LocalStoreNotice()),
-              ),
-            // Arriba del contenido del inicio. Ocupa a lo sumo la mitad del
-            // espacio y se desplaza si el texto crece, como el aviso del
-            // almacenamiento.
-            if (_notice case final notice?)
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: RanchChangeNoticePanel(
-                    notice: notice,
-                    onDismiss: () => setState(() => _notice = null),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const ContextBar(),
+                // El aviso queda visible en todos los destinos y se
+                // desplaza si el texto crece.
+                if (LocalStoreScope.maybeOf(context)?.state is LocalStoreFailed)
+                  const Flexible(
+                    child: SingleChildScrollView(child: LocalStoreNotice()),
+                  ),
+                // Arriba del contenido del inicio. Ocupa a lo sumo la mitad
+                // del espacio y se desplaza si el texto crece, como el aviso
+                // del almacenamiento.
+                if (_notice case final notice?)
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                      child: RanchChangeNoticePanel(
+                        notice: notice,
+                        onDismiss: () => setState(() => _notice = null),
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: KeyedSubtree(
+                    key: ValueKey(current.label),
+                    child: Builder(builder: current.builder),
                   ),
                 ),
-              ),
-            Expanded(
-              child: KeyedSubtree(
-                key: ValueKey(current.label),
-                child: Builder(builder: current.builder),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: index,
-        onDestinationSelected: (value) => setState(() {
-          // La confirmación habla del momento del cambio: al ir a otro
-          // destino se da por leída.
-          if (value != index) _notice = null;
-          _selectedIndex = value;
-        }),
-        destinations: [
-          for (final destination in destinations)
-            NavigationDestination(
-              icon: Icon(destination.icon),
-              selectedIcon: Icon(destination.selectedIcon),
-              label: destination.label,
+      bottomNavigationBar: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
             ),
-        ],
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: NavigationBar(
+            selectedIndex: index,
+            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+            onDestinationSelected: (value) => setState(() {
+              // La confirmación habla del momento del cambio: al ir a otro
+              // destino se da por leída.
+              if (value != index) _notice = null;
+              _selectedIndex = value;
+            }),
+            destinations: [
+              for (final destination in destinations)
+                NavigationDestination(
+                  icon: Icon(destination.icon),
+                  selectedIcon: Icon(destination.selectedIcon),
+                  label: destination.label,
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

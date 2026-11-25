@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'api/api_client.dart';
 import 'api/connection_status.dart';
+import 'auth/auth_page.dart';
 import 'config/api_config.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
@@ -21,30 +22,12 @@ import 'session/session_protection_gate.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
+import 'ui/ovi_theme.dart';
 
-/// Color semilla del tema de OviApp.
-const Color oviSeedColor = Color(0xFF28613D);
+export 'ui/ovi_theme.dart' show buildOviTheme, oviSeedColor;
 
 /// Idioma único de la aplicación: español de México.
 const Locale oviLocale = Locale('es', 'MX');
-
-/// Tema Material 3 de OviApp con controles principales de 48 px lógicos.
-ThemeData buildOviTheme() {
-  const minimumSize = Size(64, 48);
-  return ThemeData(
-    colorScheme: ColorScheme.fromSeed(seedColor: oviSeedColor),
-    useMaterial3: true,
-    filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(minimumSize: minimumSize),
-    ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(minimumSize: minimumSize),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(minimumSize: minimumSize),
-    ),
-  );
-}
 
 /// Aplicación OviApp.
 ///
@@ -57,10 +40,11 @@ class OviApp extends StatefulWidget {
     this.apiConfig,
     this.httpClient,
     this.sessionController,
-    this.welcomeActions,
+    this.requireSignIn = true,
     this.openLocalStore,
     this.ranchService,
     this.sessionNavigation,
+    this.destinations,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -72,10 +56,8 @@ class OviApp extends StatefulWidget {
   /// Contexto de sesión; si se proporciona, quien lo crea lo libera.
   final SessionController? sessionController;
 
-  /// Acciones opcionales bajo la bienvenida de Inicio. Solo las usa la
-  /// entrada de desarrollo `lib/main_dev.dart`; la entrada normal no pasa
-  /// ninguna.
-  final Widget? welcomeActions;
+  /// Las pruebas del área operativa pueden montarla sin establecer sesión.
+  final bool requireSignIn;
 
   /// Abre el almacenamiento local de una cuenta. Por omisión usa las
   /// implementaciones del teléfono (SQLCipher y almacén seguro del sistema),
@@ -90,6 +72,9 @@ class OviApp extends StatefulWidget {
   /// Unset in production until API-028 and the native clock and unlock
   /// adapters are available. Without them only unauthenticated navigation runs.
   final SessionNavigationDependencies? sessionNavigation;
+
+  /// Destinos opcionales del área operativa para pruebas.
+  final List<AppDestination>? destinations;
 
   @override
   State<OviApp> createState() => _OviAppState();
@@ -215,13 +200,9 @@ class _OviAppState extends State<OviApp> {
                           ),
                         );
                       },
-                      home: AppShell(
-                        destinations: widget.welcomeActions == null
-                            ? null
-                            : buildAppDestinations(
-                                welcomeActions: widget.welcomeActions,
-                              ),
-                      ),
+                      home: widget.requireSignIn && !_navigation.hasSession
+                          ? const AuthPage.signIn()
+                          : AppShell(destinations: widget.destinations),
                     );
                   },
                 ),

@@ -34,8 +34,10 @@ class AccountRanchPage extends StatelessWidget {
     final controller = SessionScope.of(context);
     return switch (controller.state) {
       NoSession() => ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
         children: const [
+          SectionHeading('Tu cuenta', large: true),
+          SizedBox(height: 12),
           StatusPanel(
             kind: StatusKind.info,
             title: 'Todavía no hay una sesión iniciada.',
@@ -174,7 +176,7 @@ class _SessionViewState extends State<_SessionView> {
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
     final session = widget.session;
     final memberships = session.memberships;
     final service = widget.ranchService;
@@ -182,91 +184,87 @@ class _SessionViewState extends State<_SessionView> {
     final pending = creations?.pendingFor(session.account.id);
 
     return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 16),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
       children: [
         // Aviso persistente mientras se conserve un alta de esta cuenta.
         if (pending != null) ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: StatusPanel(
-              kind: StatusKind.warning,
-              title: pending.inDoubt
-                  ? pendingCreationTitle
-                  : pendingNotProcessedTitle,
-              message: pending.inDoubt
-                  ? 'No sabemos si el rancho «${pending.draft.name}» se creó. '
-                        'Reintenta el mismo envío para saberlo: no tienes que '
-                        'capturar los datos otra vez y, si ya se había creado, '
-                        'no se creará otro.'
-                  : 'El servidor todavía no procesó el alta del rancho '
-                        '«${pending.draft.name}». Reintenta el mismo envío '
-                        'cuando puedas: no tienes que capturar los datos otra '
-                        'vez.',
-              actionLabel: service == null ? null : pendingCreationAction,
-              actionIcon: Icons.refresh,
-              onAction: service == null
-                  ? null
-                  : () => _createRanch(service, creations!),
-            ),
+          StatusPanel(
+            kind: StatusKind.warning,
+            title: pending.inDoubt
+                ? pendingCreationTitle
+                : pendingNotProcessedTitle,
+            message: pending.inDoubt
+                ? 'No sabemos si el rancho «${pending.draft.name}» se creó. '
+                      'Reintenta el mismo envío para saberlo: no tienes que '
+                      'capturar los datos otra vez y, si ya se había creado, '
+                      'no se creará otro.'
+                : 'El servidor todavía no procesó el alta del rancho '
+                      '«${pending.draft.name}». Reintenta el mismo envío '
+                      'cuando puedas: no tienes que capturar los datos otra '
+                      'vez.',
+            actionLabel: service == null ? null : pendingCreationAction,
+            actionIcon: Icons.refresh,
+            onAction: service == null
+                ? null
+                : () => _createRanch(service, creations!),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 20),
         ],
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: SectionHeading('Cuenta'),
-        ),
-        const SizedBox(height: 8),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(session.account.name, style: textTheme.bodyLarge),
-        ),
-        const SizedBox(height: 24),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: SectionHeading('Ranchos'),
-        ),
-        const SizedBox(height: 8),
+        const SectionHeading('Tu cuenta', large: true),
+        const SizedBox(height: 4),
+        Text(session.account.name, style: theme.textTheme.bodyLarge),
+        const SizedBox(height: 20),
+        const SectionHeading('Tus ranchos', large: true),
+        const SizedBox(height: 12),
         if (memberships.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: StatusPanel(
-              kind: StatusKind.empty,
-              title: 'Esta cuenta no tiene ranchos disponibles.',
-              message: service == null
-                  ? 'Cuando aceptes una invitación a un rancho, aparecerá '
-                        'aquí para que lo elijas.'
-                  : 'Puedes crear tu propio rancho con el botón «Crear '
-                        'rancho». Si te invitan a otro rancho y aceptas, '
-                        'también aparecerá aquí.',
-            ),
+          StatusPanel(
+            kind: StatusKind.empty,
+            title: 'Esta cuenta no tiene ranchos disponibles.',
+            message: service == null
+                ? 'Cuando aceptes una invitación a un rancho, aparecerá '
+                      'aquí para que lo elijas.'
+                : 'Puedes crear tu propio rancho con el botón «Crear '
+                      'rancho». Si te invitan a otro rancho y aceptas, '
+                      'también aparecerá aquí.',
           )
         else ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.only(bottom: 12),
             child: Text(
               session.activeMembership == null
                   ? 'Elige el rancho con el que vas a trabajar.'
                   : 'Toca otro rancho para trabajar en él. Lo que puedes '
                         'hacer depende del rancho elegido.',
-              style: textTheme.bodyMedium,
+              style: theme.textTheme.bodyLarge,
             ),
           ),
-          for (final membership in memberships)
-            _RanchTile(
-              membership: membership,
-              isActive: identical(membership, session.activeMembership),
-              onTap: () => _select(membership),
+          Material(
+            color: theme.colorScheme.surface,
+            shape: RoundedRectangleBorder(
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+              borderRadius: BorderRadius.circular(12),
             ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (final (index, membership) in memberships.indexed) ...[
+                  if (index > 0) const Divider(height: 1),
+                  _RanchTile(
+                    membership: membership,
+                    isActive: identical(membership, session.activeMembership),
+                    onTap: () => _select(membership),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ],
         if (service != null && creations != null) ...[
           const SizedBox(height: 16),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: OutlinedButton.icon(
-              onPressed: () => _createRanch(service, creations),
-              icon: const Icon(Icons.add_home_outlined),
-              label: const Text('Crear rancho'),
-            ),
+          OutlinedButton.icon(
+            onPressed: () => _createRanch(service, creations),
+            icon: const Icon(Icons.add_home_outlined),
+            label: const Text('Crear rancho'),
           ),
         ],
       ],
@@ -291,7 +289,11 @@ class _RanchTile extends StatelessWidget {
     final profile = 'Perfil: ${profileLabel(membership.profile)}';
     return ListTile(
       selected: isActive,
-      minTileHeight: 56,
+      minTileHeight: 64,
+      minVerticalPadding: 10,
+      selectedTileColor: colors.primaryContainer,
+      selectedColor: colors.onPrimaryContainer,
+      titleTextStyle: Theme.of(context).textTheme.titleMedium,
       leading: ExcludeSemantics(
         child: Icon(
           isActive ? Icons.check_circle : Icons.radio_button_unchecked,

@@ -1,11 +1,9 @@
 /// Puerto para crear ranchos. La interfaz depende de este contrato, no de
 /// cómo se cumple.
 ///
-/// Implementaciones:
-/// - `ApiRanchService` (`api_ranch_service.dart`): habla con OviAPI según
-///   `POST ranches/` de `CONTRATOS_API.md`.
-/// - `PreviewRanchService` (`preview_ranch_service.dart`): demostración de
-///   desarrollo, solo para `lib/main_dev.dart`. No guarda nada.
+/// Implementación: `ApiRanchService` (`api_ranch_service.dart`), que habla
+/// con OviAPI según `POST ranches/` de `CONTRATOS_API.md`. Las pruebas usan
+/// dobles propios.
 library;
 
 import '../api/user_messages.dart';

@@ -9,30 +9,25 @@ const String welcomeText = 'El trabajo de tu rancho, en un solo lugar.';
 
 /// Destino «Inicio»: bienvenida y estado de conexión con el servidor.
 class HomePage extends StatelessWidget {
-  const HomePage({super.key, this.actions});
-
-  /// Acciones opcionales bajo la bienvenida. La entrada normal no pasa
-  /// ninguna; la demostración de desarrollo (`lib/main_dev.dart`) las usa
-  /// para abrir sus formularios simulados.
-  final Widget? actions;
+  const HomePage({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
       children: [
-        Semantics(
-          header: true,
-          child: Text(
-            welcomeText,
-            style: Theme.of(context).textTheme.headlineSmall,
+        const SectionHeading('Mi rancho', large: true),
+        const SizedBox(height: 4),
+        Text(
+          welcomeText,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
-        if (actions case final welcomeActions?) ...[
-          const SizedBox(height: 24),
-          welcomeActions,
-        ],
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
+        const Divider(height: 1),
+        const SizedBox(height: 16),
         const SectionHeading('Conexión con el servidor'),
         const SizedBox(height: 8),
         const ConnectionStatusView(),
@@ -53,7 +48,7 @@ class ConnectionStatusView extends StatelessWidget {
     final controller = ConnectionScope.of(context);
     return switch (controller.status) {
       ConnectionIdle() || ConnectionChecking() => const Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
+        padding: EdgeInsets.symmetric(vertical: 16),
         child: LoadingView(label: checkingLabel),
       ),
       ConnectionNotConfigured(:final config) => () {

@@ -10,45 +10,39 @@ import 'package:ovimobile/main.dart' as app;
 import 'package:ovimobile/main_dev.dart' as dev;
 
 void main() {
-  testWidgets('El arranque normal conserva la bienvenida sin simulador', (
-    tester,
-  ) async {
-    app.main();
-    await tester.pumpAndSettle();
-    expect(
-      find.text('El trabajo de tu rancho, en un solo lugar.'),
-      findsOneWidget,
-    );
-    expect(find.text('Iniciar sesión'), findsNothing);
-    expect(find.text('Registrarme'), findsNothing);
-    expect(find.byType(AuthPage), findsNothing);
-  });
-
-  testWidgets('La entrada de desarrollo permite abrir ambos formularios', (
-    tester,
-  ) async {
-    dev.main();
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Demostración de acceso. Usa datos de ejemplo.'),
-      findsOneWidget,
-    );
-    for (final (button, title) in [
-      ('Iniciar sesión', 'Inicio de sesión'),
-      ('Registrarme', 'Registro'),
-    ]) {
-      await tester.tap(find.text(button));
+  for (final (name, start) in [
+    ('normal', app.main),
+    ('de desarrollo', dev.main),
+  ]) {
+    testWidgets('La entrada $name permite abrir el registro', (tester) async {
+      start();
       await tester.pumpAndSettle();
-      expect(find.text(title), findsOneWidget);
-      // El botón de regreso está localizado («Atrás»); se busca por tipo.
+      expect(find.byType(AuthPage), findsOneWidget);
+      expect(find.text('Iniciar sesión'), findsOneWidget);
+      expect(find.text('Registrarme'), findsOneWidget);
+      expect(find.text('Recuperar cuenta'), findsNothing);
+      expect(find.textContaining('Demostración'), findsNothing);
+      await _tap(tester, find.text('Registrarme'));
+      await tester.pumpAndSettle();
+      expect(find.text('Crea tu cuenta'), findsOneWidget);
+      expect(find.textContaining('Modo de prueba'), findsNothing);
+      await _tap(tester, find.text('Continuar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Escribe tu nombre.'), findsOneWidget);
+
+      await _enter(tester, 'Nombre', 'Usuario de prueba');
+      await _enter(tester, 'Correo electrónico', 'cuenta@example.invalid');
+      await _enter(tester, 'Teléfono', '+12025550123');
+      await _enter(tester, 'Contraseña', 'frase de acceso ficticia');
+      await _tap(tester, find.text('Continuar'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Tu cuenta no se ha creado'), findsOneWidget);
+      expect(find.byType(VerificationPage), findsNothing);
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
-    }
-    expect(
-      find.text('El trabajo de tu rancho, en un solo lugar.'),
-      findsOneWidget,
-    );
-  });
+      expect(find.text('Inicio de sesión'), findsOneWidget);
+    });
+  }
 
   testWidgets('Registro valida obligatorios y formato de correo', (
     tester,
@@ -253,7 +247,7 @@ void main() {
     await tester.enterText(_field('Código de correo'), '123456');
     await tester.tap(find.text('Verificar correo'));
     await _finishPreview(tester);
-    expect(find.text('Verificado en la simulación'), findsOneWidget);
+    expect(find.text('Verificado'), findsOneWidget);
     expect(find.text('Pendiente de verificar'), findsOneWidget);
 
     await tester.tap(find.text('Solicitar código'));
@@ -263,7 +257,7 @@ void main() {
     await tester.ensureVisible(verifyPhone);
     await tester.tap(verifyPhone);
     await _finishPreview(tester);
-    expect(find.text('Verificado en la simulación'), findsNWidgets(2));
+    expect(find.text('Verificado'), findsNWidgets(2));
   });
 
   testWidgets('Permite reintentar cuando falla el envío del código', (
@@ -320,7 +314,7 @@ void main() {
       await _tap(tester, verify);
       await _finishPreview(tester);
       expect(service.codes, ['123456', '123456']);
-      expect(find.text('Verificado en la simulación'), findsOneWidget);
+      expect(find.text('Verificado'), findsOneWidget);
       expect(find.text('Pendiente de verificar'), findsOneWidget);
     },
   );
