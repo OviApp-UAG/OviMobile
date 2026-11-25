@@ -29,7 +29,7 @@
 //   OVI_ENSAYO ENCONTRADA seq=<n> id=<operation_id> ok=<true|false>
 //       Una por cada operación pendiente del rancho de ensayo. `ok=false`
 //       si el contenido no cuadra con su suma de verificación, si el
-//       identificador no corresponde a su `seq` o si el estado no es
+//       identificador no es un UUID v4, la secuencia se repite o el estado no es
 //       ON_DEVICE. `seq=-1` si no se pudo leer.
 //   OVI_ENSAYO BORRADOR paso=<n> ok=<true|false>
 //   OVI_ENSAYO BORRADOR ausente
@@ -41,9 +41,9 @@
 //   OVI_ENSAYO BORRADOR_GUARDADO paso=<n>
 //       Se emite solo después de que `drafts.save` retornó.
 //   OVI_ENSAYO ENCOLADA seq=<n> id=<operation_id>
-//       Acuse local: se emite solo después de que `queue.enqueue` retornó.
+//       Acuse local: se emite solo después de que la promoción de la intención retornó.
 //   OVI_ENSAYO DUPLICADA seq=<n> id=<operation_id>
-//       `enqueue` rechazó la operación por duplicada. La captura sigue.
+//       La intención ya estaba promovida. Se conserva el UUID original.
 //   OVI_ENSAYO FALLO_ESCRITURA seq=<n> <Tipo>
 //       Error inesperado al escribir; la captura se detiene.
 //   OVI_ENSAYO TOPE seq=<n>
@@ -51,8 +51,8 @@
 //
 // En cada vuelta de la captura se guarda primero el borrador con
 // `paso = seq` y después se encola la operación `seq`. El
-// `operation_id` es determinista por `seq`: si una misma `seq` se intentara
-// dos veces, el segundo intento se rechazaría como duplicado.
+// Cada secuencia tiene un borrador estable para recuperar su intención y UUID
+// tras un cierre. Repetir la misma captura conserva una sola operación.
 //
 // La lógica no depende de `assert` ni de `kDebugMode`: funciona igual
 // compilada en modo release.
@@ -66,6 +66,7 @@ import 'dart:io' show pid;
 
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/device_storage.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
 import 'package:ovimobile/storage/local_store.dart';
@@ -73,15 +74,16 @@ import 'package:ovimobile/storage/local_store_failure.dart';
 import 'package:ovimobile/storage/operation_queue.dart';
 
 /// Cuenta sintética del ensayo. No corresponde a ninguna cuenta real.
-const String rehearsalAccountId = 'cuenta-sintetica-ensayo-reinicio-mob003';
+const String rehearsalAccountId = 'cuenta-sintetica-ensayo-reinicio-mob003-v2';
 
 /// Rancho sintético del ensayo.
 const String rehearsalRanchId = 'rancho-sintetico-ensayo-reinicio';
 
 const String _deviceId = 'dispositivo-sintetico-ensayo-reinicio';
 const String _draftId = 'borrador-sintetico-ensayo-reinicio';
-const String _operationKind = 'ENSAYO_REINICIO';
-const String _draftKind = 'ENSAYO_REINICIO_BORRADOR';
+const String _operationKind = 'WEIGHT_CREATE';
+const String _draftKind = 'WEIGHT_CREATE';
+const String _authorizationId = 'autorizacion-sintetica-ensayo-reinicio';
 const String _prefix = 'OVI_ENSAYO';
 
 /// Tope de seguridad: la captura no sigue indefinidamente.
@@ -90,8 +92,9 @@ const int _maxSeq = 5000;
 /// Pausa entre vueltas: corta, para que el cierre caiga entre escrituras.
 const Duration _pause = Duration(milliseconds: 15);
 
-String operationIdFor(int seq) =>
-    'op-ensayo-reinicio-${seq.toString().padLeft(6, '0')}';
+final _uuidV4 = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
 
 String _checksum(String text) =>
     sha256.convert(utf8.encode(text)).toString().substring(0, 16);
@@ -119,6 +122,23 @@ Future<void> _run() async {
   final LocalStore store;
   try {
     store = await deviceLocalStoreFactory().open(rehearsalAccountId);
+    store.bindAccess(
+      (
+        identity: (accountId: rehearsalAccountId, deviceId: _deviceId),
+        authorizationId: _authorizationId,
+        permission: (
+          ranchId: rehearsalRanchId,
+          section: 'weights',
+          capability: OfflineCapability.consult,
+        ),
+        generation: 1,
+        lockGeneration: 1,
+      ),
+      () => !store.isClosed,
+      (permission) =>
+          permission.ranchId == rehearsalRanchId &&
+          permission.section == 'weights',
+    );
   } on LocalStoreFailure catch (failure) {
     _emit('ERROR ${failure.runtimeType}');
     _status.value = 'No se pudo abrir el almacén: ${failure.runtimeType}';
@@ -149,10 +169,12 @@ Future<void> _run() async {
   final boot = previousBoot + 1;
   _emit('INICIO arranque=$boot pid=$pid');
 
+  final seenSequences = <int>{};
   var invalid = 0;
   var last = 0;
   for (final operation in found) {
-    final (seq, ok) = _validateOperation(operation);
+    final (seq, valid) = _validateOperation(operation);
+    final ok = valid && seenSequences.add(seq);
     if (!ok) {
       invalid++;
     }
@@ -191,7 +213,9 @@ Future<void> _run() async {
       return (-1, false);
     }
     final ok =
-        operation.operationId == operationIdFor(seq) &&
+        seq > 0 &&
+        seq <= _maxSeq &&
+        _uuidV4.hasMatch(operation.operationId) &&
         operation.ranchId == rehearsalRanchId &&
         operation.kind == _operationKind &&
         operation.state == OperationState.onDevice &&
@@ -239,26 +263,42 @@ Future<void> _capture(
       );
       _emit('BORRADOR_GUARDADO paso=$seq');
 
-      final id = operationIdFor(seq);
       final content = _operationContent(seq);
-      try {
-        await store.queue.enqueue(
-          QueuedOperation(
-            operationId: id,
-            ranchId: rehearsalRanchId,
-            deviceId: _deviceId,
-            kind: _operationKind,
-            payload: {
-              'seq': seq,
-              'contenido': content,
-              'suma': _operationChecksum(seq, content),
-            },
-          ),
-        );
-        _emit('ENCOLADA seq=$seq id=$id');
-      } on DuplicateOperation {
-        _emit('DUPLICADA seq=$seq id=$id');
-      }
+      final payload = {
+        'seq': seq,
+        'contenido': content,
+        'suma': _operationChecksum(seq, content),
+      };
+      final captureDraftId = '$_draftId-captura-$seq';
+      await store.drafts.save(
+        Draft(
+          draftId: captureDraftId,
+          ranchId: rehearsalRanchId,
+          kind: _operationKind,
+          payload: payload,
+        ),
+      );
+      final capture = OperationCapture(
+        ranchId: rehearsalRanchId,
+        deviceId: _deviceId,
+        kind: _operationKind,
+        authorizationRef: _authorizationId,
+        payload: payload,
+      );
+      final intentId = await store.queue.registerIntent(
+        rehearsalRanchId,
+        _operationKind,
+        draftId: captureDraftId,
+      );
+      final prior = await store.queue.findIntent(
+        rehearsalRanchId,
+        _operationKind,
+        intentId,
+        matchingCapture: capture,
+      );
+      final id = await store.queue.promoteIntent(intentId, capture);
+      final event = prior?.isPromoted == true ? 'DUPLICADA' : 'ENCOLADA';
+      _emit('$event seq=$seq id=$id');
     } catch (error) {
       _emit('FALLO_ESCRITURA seq=$seq ${error.runtimeType}');
       _status.value = 'Falló una escritura: ${error.runtimeType}';

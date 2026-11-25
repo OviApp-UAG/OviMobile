@@ -7,7 +7,10 @@ import 'migrations.dart';
 ///
 /// Para cambiar el esquema **agrega** una migración al final; nunca edites
 /// una que ya se publicó (ver README, «Cómo agregar una migración»).
-const List<Migration> schemaMigrations = [Migration(1, _createV1)];
+const List<Migration> schemaMigrations = [
+  Migration(1, _createV1),
+  Migration(2, _createCaptureIntents),
+];
 
 /// Versión de esquema que conoce esta compilación.
 int get currentSchemaVersion => schemaMigrations.length;
@@ -124,4 +127,65 @@ CREATE TABLE download_records (
     'CREATE INDEX download_records_ranch ON download_records '
     '(ranch_id, download_id, section)',
   );
+}
+
+/// The capture fingerprint stores a digest only. Its input representation
+/// will be defined by the promotion API. Retention after ordinary queue
+/// purges, revocation or account deletion requires an explicit policy.
+Future<void> _createCaptureIntents(Transaction txn) async {
+  await txn.execute('''
+CREATE TABLE capture_intents (
+  intent_id TEXT PRIMARY KEY NOT NULL CHECK (length(trim(intent_id)) > 0),
+  account_id TEXT NOT NULL CHECK (length(trim(account_id)) > 0),
+  device_id TEXT NOT NULL CHECK (length(trim(device_id)) > 0),
+  ranch_id TEXT NOT NULL CHECK (length(trim(ranch_id)) > 0),
+  section TEXT NOT NULL CHECK (length(trim(section)) > 0),
+  draft_id TEXT UNIQUE CHECK (draft_id IS NULL OR length(trim(draft_id)) > 0),
+  state TEXT NOT NULL DEFAULT 'PENDING',
+  operation_id TEXT UNIQUE,
+  capture_fingerprint TEXT,
+  CHECK (
+    (state = 'PENDING' AND operation_id IS NULL AND capture_fingerprint IS NULL)
+    OR (
+      state = 'PROMOTED'
+      AND operation_id IS NOT NULL
+      AND length(operation_id) = 36
+      AND length(replace(operation_id, '-', '')) = 32
+      AND operation_id NOT GLOB '*[^0-9a-f-]*'
+      AND substr(operation_id, 9, 1) = '-'
+      AND substr(operation_id, 14, 2) = '-4'
+      AND substr(operation_id, 19, 1) = '-'
+      AND substr(operation_id, 20, 1) GLOB '[89ab]'
+      AND substr(operation_id, 24, 1) = '-'
+      AND capture_fingerprint IS NOT NULL
+      AND length(capture_fingerprint) = 64
+      AND capture_fingerprint NOT GLOB '*[^0-9a-f]*'
+    )
+  )
+)''');
+  // References are checked on binding. They remain available after the
+  // referenced rows are removed, without cascading deletion or blocking purges.
+  await txn.execute('''
+CREATE TRIGGER capture_intents_validate_insert
+BEFORE INSERT ON capture_intents
+WHEN NEW.state <> 'PENDING'
+  OR NOT EXISTS (SELECT 1 FROM meta
+    WHERE key = 'account_id' AND value = NEW.account_id)
+  OR (NEW.draft_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM drafts
+    WHERE draft_id = NEW.draft_id AND ranch_id = NEW.ranch_id))
+BEGIN
+  SELECT RAISE(ABORT, 'Invalid capture intent origin');
+END''');
+  await txn.execute('''
+CREATE TRIGGER capture_intents_validate_update
+BEFORE UPDATE ON capture_intents
+WHEN OLD.state <> 'PENDING' OR NEW.state <> 'PROMOTED'
+  OR NEW.intent_id IS NOT OLD.intent_id OR NEW.account_id IS NOT OLD.account_id
+  OR NEW.device_id IS NOT OLD.device_id OR NEW.ranch_id IS NOT OLD.ranch_id
+  OR NEW.section IS NOT OLD.section OR NEW.draft_id IS NOT OLD.draft_id
+  OR NOT EXISTS (SELECT 1 FROM operations WHERE operation_id = NEW.operation_id
+    AND ranch_id = OLD.ranch_id AND device_id = OLD.device_id)
+BEGIN
+  SELECT RAISE(ABORT, 'Invalid capture intent promotion');
+END''');
 }

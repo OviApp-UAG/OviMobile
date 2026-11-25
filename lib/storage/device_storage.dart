@@ -57,7 +57,10 @@ final class SqlCipherDatabaseOpener implements LocalDatabaseOpener {
 }
 
 /// Fábrica con las implementaciones reales del teléfono.
-LocalStoreFactory deviceLocalStoreFactory() => LocalStoreFactory(
+LocalStoreFactory deviceLocalStoreFactory() => _deviceFactory;
+
+// A rebuilt widget tree must not bypass an uncertain native close.
+final _deviceFactory = LocalStoreFactory(
   opener: const SqlCipherDatabaseOpener(),
   keys: const SecureLocalKeyStore(),
 );
