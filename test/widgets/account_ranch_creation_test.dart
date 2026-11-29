@@ -10,6 +10,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/api/operation_receipts.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
@@ -84,6 +85,10 @@ final class _RegistryRanchService implements RanchService {
 
   final List<RanchRecord> existing;
   int coincidences = 0;
+
+  @override
+  Future<ReceiptLookupResult> lookupCreation(String operationId) async =>
+      const ReceiptAbsent();
 
   @override
   Future<RanchCreationResult> createRanch(
@@ -238,28 +243,8 @@ void main() {
   });
 
   testWidgets('cuenta sin ranchos puede crear el primero', (tester) async {
-    // En la aplicación completa, MOB-006 no admite una cuenta sin ningún
-    // vínculo autorizado: la puerta muestra «Acceso offline no disponible»
-    // y no se llega a «Crear rancho» mientras no exista API-028.
-    final blocked = SessionController()
-      ..establish(account: fakeAccount, memberships: const []);
-    addTearDown(blocked.dispose);
-    await tester.pumpWidget(
-      OviApp(
-        apiConfig: testConfig,
-        httpClient: healthyClient(),
-        sessionController: blocked,
-        openLocalStore: neverOpensLocalStore,
-        ranchService: FakeRanchService(),
-        sessionNavigation: ownerAuthorizedSessionNavigation(blocked),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Acceso offline no disponible'), findsOneWidget);
-    expect(find.text('Crear rancho'), findsNothing);
-    await tester.pumpWidget(const SizedBox());
-
-    // La página «Cuenta y rancho» por sí sola permite crear el primero.
+    // El recorrido desde el arranque normal de la aplicación está en
+    // `first_ranch_and_restart_test.dart`. Aquí, la página por sí sola.
     final session = SessionController()
       ..establish(account: fakeAccount, memberships: const []);
     addTearDown(session.dispose);

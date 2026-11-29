@@ -6,6 +6,8 @@
 /// dobles propios.
 library;
 
+import '../api/api_result.dart';
+import '../api/operation_receipts.dart';
 import '../api/user_messages.dart';
 import 'ranch_models.dart';
 
@@ -25,6 +27,18 @@ abstract interface class RanchService {
     RanchDraft draft, {
     required String operationId,
   });
+
+  /// Consulta el acuse del alta [operationId]
+  /// (`GET sync/operations/{operation_id}/`, ADR-005).
+  ///
+  /// Un alta en duda nunca se reenvía sin consultar antes su acuse: si
+  /// existe se aplica su estado; solo si el servidor confirma que no existe
+  /// se reenvía la misma operación; si la consulta falla, el alta se
+  /// conserva y se espera. Quien lo garantiza es `PendingRanchCreations`.
+  ///
+  /// Nunca lanza por fallos de comunicación: los informa como
+  /// [ReceiptLookupFailed].
+  Future<ReceiptLookupResult> lookupCreation(String operationId);
 }
 
 /// Resultado de intentar crear un rancho.
@@ -65,6 +79,39 @@ final class RanchRejected extends RanchCreationResult {
   final List<String> generalMessages;
 }
 
+/// Arma el rechazo de validación a partir de un error de ADR-002, venga de
+/// la respuesta de `POST ranches/` o del acuse de un alta rechazada.
+///
+/// Cada incidencia se muestra junto a su campo; las que no corresponden a
+/// un campo del formulario quedan como generales. Sin incidencias se usa
+/// [message].
+RanchRejected ranchRejectedFrom({
+  required String message,
+  required List<ApiErrorDetail> details,
+}) {
+  final byField = <RanchField, List<String>>{};
+  final general = <String>[];
+  for (final detail in details) {
+    final field = RanchField.fromWireName(detail.field);
+    final target = field == null
+        ? general
+        : byField.putIfAbsent(field, () => <String>[]);
+    if (!target.contains(detail.message)) {
+      target.add(detail.message);
+    }
+  }
+  if (byField.isEmpty && general.isEmpty) {
+    general.add(message);
+  }
+  return RanchRejected(
+    fieldMessages: Map.unmodifiable({
+      for (final MapEntry(:key, :value) in byField.entries)
+        key: value.join('\n'),
+    }),
+    generalMessages: List.unmodifiable(general),
+  );
+}
+
 /// El servidor ya había recibido este `operation_id` con otro contenido
 /// (`409 IDEMPOTENCY_CONFLICT`, ADR-005).
 ///
@@ -75,6 +122,25 @@ final class RanchCreationConflict extends RanchCreationResult {
   const RanchCreationConflict({required this.message, this.supportReference});
 
   /// Mensaje del catálogo para `IDEMPOTENCY_CONFLICT`.
+  final UserMessage message;
+
+  /// Identificador de la solicitud para soporte, si lo hay.
+  final String? supportReference;
+}
+
+/// El acuse del alta trae un resultado final que no es un rancho que esta
+/// cuenta pueda usar ni un rechazo de los datos: quedó en conflicto, o se
+/// aplicó pero el acuse ya no entrega el rancho (canal restringido de
+/// ADR-005).
+///
+/// El alta termina y no se reenvía. La interfaz muestra [message] tal cual,
+/// sin afirmar que el rancho «no se creó».
+final class RanchCreationSettledByReceipt extends RanchCreationResult {
+  const RanchCreationSettledByReceipt({
+    required this.message,
+    this.supportReference,
+  });
+
   final UserMessage message;
 
   /// Identificador de la solicitud para soporte, si lo hay.
@@ -103,7 +169,30 @@ enum RanchCreationFailureKind {
   /// conocido de este envío, que no aplicó el cambio. Sobre un alta que
   /// nunca estuvo en duda, termina; sobre una que sí, no dice qué pasó con
   /// el primer envío y el alta se conserva en duda.
+  ///
+  /// También es el rechazo que consta en el acuse de la operación
+  /// (`REJECTED`); ese sí habla del alta completa y la termina siempre.
   knownRejection,
+
+  /// No se pudo consultar el acuse del alta en duda (sin conexión, tiempo
+  /// agotado, 401, 429, 5xx o respuesta fuera de contrato). No se reenvió
+  /// nada: el alta se conserva en duda y se espera (ADR-005, «Reintentos»).
+  resultUnavailable,
+
+  /// El acuse existe y dice que el alta sigue en revisión (`UNDER_REVIEW`):
+  /// el servidor ya la tiene y no se reenvía. Se conserva hasta que una
+  /// consulta posterior traiga el resultado.
+  underReview,
+
+  /// La consulta automática al volver no encontró un rancho creado: el
+  /// servidor no tiene acuse, o tiene uno que no es una confirmación. No se
+  /// envió nada; el alta sigue en duda hasta que la persona la retome.
+  notResolved,
+
+  /// El alta no pudo guardarse en el teléfono antes de enviarla, así que no
+  /// se envió nada. Sin ese registro, una respuesta perdida seguida de un
+  /// cierre de la aplicación permitiría capturar el rancho dos veces.
+  notSent,
 }
 
 /// No se pudo crear y no fue por los datos capturados.

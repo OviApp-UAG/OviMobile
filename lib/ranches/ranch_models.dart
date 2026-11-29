@@ -226,6 +226,80 @@ final class RanchDraft {
     },
   };
 
+  /// Representación para guardar un alta sin resultado en el teléfono.
+  ///
+  /// A diferencia de [toJson], conserva latitud y longitud como el texto
+  /// capturado, para que [fromStorage] reconstruya exactamente el mismo
+  /// borrador y un reenvío lleve el mismo contenido (ADR-005).
+  Map<String, Object?> toStorage() => {
+    RanchField.name.wireName: name,
+    RanchField.country.wireName: country,
+    RanchField.state.wireName: state,
+    RanchField.municipality.wireName: municipality,
+    RanchField.locality.wireName: locality,
+    RanchField.locationDescription.wireName: locationDescription,
+    RanchField.timezone.wireName: timezone,
+    RanchField.upp.wireName: ?upp,
+    RanchField.address.wireName: ?address,
+    RanchField.latitude.wireName: ?latitude,
+    RanchField.longitude.wireName: ?longitude,
+  };
+
+  /// Reconstruye un borrador guardado con [toStorage]. Devuelve `null` si
+  /// falta un dato, su tipo no es texto o el borrador no pasaría
+  /// [validate]: un alta guardada siempre fue válida al enviarse.
+  static RanchDraft? fromStorage(Object? json) {
+    if (json is! Map<String, Object?>) {
+      return null;
+    }
+    String? text(RanchField field) {
+      final value = json[field.wireName];
+      return value is String ? value : null;
+    }
+
+    bool optionalIsText(RanchField field) {
+      final value = json[field.wireName];
+      return value == null || value is String;
+    }
+
+    final name = text(RanchField.name);
+    final country = text(RanchField.country);
+    final state = text(RanchField.state);
+    final municipality = text(RanchField.municipality);
+    final locality = text(RanchField.locality);
+    final locationDescription = text(RanchField.locationDescription);
+    final timezone = text(RanchField.timezone);
+    if (name == null ||
+        country == null ||
+        state == null ||
+        municipality == null ||
+        locality == null ||
+        locationDescription == null ||
+        timezone == null ||
+        !const [
+          RanchField.upp,
+          RanchField.address,
+          RanchField.latitude,
+          RanchField.longitude,
+        ].every(optionalIsText)) {
+      return null;
+    }
+    final draft = RanchDraft(
+      name: name,
+      country: country,
+      state: state,
+      municipality: municipality,
+      locality: locality,
+      locationDescription: locationDescription,
+      timezone: timezone,
+      upp: text(RanchField.upp),
+      address: text(RanchField.address),
+      latitude: text(RanchField.latitude),
+      longitude: text(RanchField.longitude),
+    );
+    return draft.validate().isEmpty ? draft : null;
+  }
+
   /// Indica si [other] describe exactamente el mismo contenido. Sirve para
   /// comprobar que un reintento con el mismo `operation_id` reenvía el mismo
   /// contenido (ADR-005).
@@ -349,6 +423,30 @@ final class RanchRecord {
 
   /// Referencia mínima para el contexto de sesión.
   Ranch toSessionRanch() => Ranch(id: id, name: name);
+
+  /// Rancho cuya creación consta por un acuse confirmado (ADR-005), no por
+  /// la respuesta de `POST ranches/`.
+  ///
+  /// El acuse no trae el expediente: solo [id] y, quizá, [version]. Los
+  /// demás datos son los del contenido congelado [draft], que es lo que el
+  /// servidor aplicó con ese identificador. Si el acuse no trae versión se
+  /// usa 1, la de todo recurso recién creado.
+  factory RanchRecord.confirmedByReceipt({
+    required String id,
+    required int? version,
+    required RanchDraft draft,
+  }) => RanchRecord(
+    id: id,
+    version: version ?? 1,
+    name: draft.name,
+    country: draft.country,
+    state: draft.state,
+    municipality: draft.municipality,
+    locality: draft.locality,
+    locationDescription: draft.locationDescription,
+    timezone: draft.timezone,
+    upp: draft.upp,
+  );
 
   /// Lee un objeto Rancho y devuelve `null` si no cumple la forma del
   /// contrato (BaseRecurso y tipo Rancho):

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/ranches/ranch_models.dart';
 
@@ -388,6 +390,96 @@ void main() {
       for (final (i, variant) in variants.indexed) {
         expect(base.sameContentAs(variant), isFalse, reason: 'variante $i');
       }
+    });
+  });
+
+  group('RanchDraft.toStorage y fromStorage', () {
+    RanchDraft full() => RanchDraft(
+      name: 'Rancho Ficticio',
+      country: 'MX',
+      state: 'Jalisco',
+      municipality: 'Municipio Ficticio',
+      locality: 'Localidad Ficticia',
+      locationDescription: 'A dos kilómetros del entronque ficticio',
+      timezone: 'America/Mexico_City',
+      upp: '000123',
+      address: 'Camino ficticio s/n',
+      latitude: '20.60',
+      longitude: '-103.3475',
+    );
+
+    test('reconstruye exactamente el mismo contenido y el mismo cuerpo', () {
+      final original = full();
+      final restored = RanchDraft.fromStorage(
+        jsonDecode(jsonEncode(original.toStorage())),
+      )!;
+      expect(restored.sameContentAs(original), isTrue);
+      // La coordenada conserva el texto capturado, no su valor numérico.
+      expect(restored.latitude, '20.60');
+      const id = '3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e';
+      expect(
+        jsonEncode(restored.toJson(operationId: id)),
+        jsonEncode(original.toJson(operationId: id)),
+      );
+    });
+
+    test('los opcionales vacíos no se guardan', () {
+      final stored = RanchDraft(
+        name: 'Rancho Ficticio',
+        country: 'MX',
+        state: 'Jalisco',
+        municipality: 'Municipio Ficticio',
+        locality: 'Localidad Ficticia',
+        locationDescription: 'Camino ficticio',
+        timezone: 'America/Mexico_City',
+      ).toStorage();
+      expect(stored.keys, isNot(contains('upp')));
+      expect(stored.keys, isNot(contains('latitude')));
+      expect(RanchDraft.fromStorage(stored), isNotNull);
+    });
+
+    test('rechaza lo que no es un borrador válido', () {
+      final stored = full().toStorage();
+      expect(RanchDraft.fromStorage(null), isNull);
+      expect(RanchDraft.fromStorage('texto'), isNull);
+      expect(RanchDraft.fromStorage({...stored}..remove('nombre')), isNull);
+      expect(RanchDraft.fromStorage({...stored, 'upp': 7}), isNull);
+      expect(RanchDraft.fromStorage({...stored, 'pais': 'México'}), isNull);
+      expect(RanchDraft.fromStorage({...stored}..remove('longitude')), isNull);
+    });
+  });
+
+  group('RanchRecord.confirmedByReceipt', () {
+    test('toma el identificador y la versión del acuse y lo demás del '
+        'contenido congelado', () {
+      final draft = RanchDraft(
+        name: 'Rancho Ficticio',
+        country: 'MX',
+        state: 'Jalisco',
+        municipality: 'Municipio Ficticio',
+        locality: 'Localidad Ficticia',
+        locationDescription: 'Camino ficticio',
+        timezone: 'America/Mexico_City',
+        upp: '000123',
+      );
+      final record = RanchRecord.confirmedByReceipt(
+        id: '8a1f0c2e-1b2c-4d3e-8f40-5a6b7c8d9e0f',
+        version: 3,
+        draft: draft,
+      );
+      expect(record.id, '8a1f0c2e-1b2c-4d3e-8f40-5a6b7c8d9e0f');
+      expect(record.version, 3);
+      expect(record.name, 'Rancho Ficticio');
+      expect(record.upp, '000123');
+      expect(record.affiliation, isNull);
+      expect(
+        RanchRecord.confirmedByReceipt(
+          id: record.id,
+          version: null,
+          draft: draft,
+        ).version,
+        1,
+      );
     });
   });
 
