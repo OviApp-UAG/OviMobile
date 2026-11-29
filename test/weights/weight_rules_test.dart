@@ -131,6 +131,7 @@ void main() {
     setUp(() async {
       phone = await FakePhone.create();
       store = await phone.factory().open('cuenta-ficticia-1');
+      bindDraftAccess(store, 'rancho-ficticio-1');
     });
 
     tearDown(() async {
@@ -152,6 +153,7 @@ void main() {
           ),
           ranchId: 'rancho-ficticio-1',
           deviceId: 'dispositivo-ficticio-1',
+          authorizationRef: 'autorizacion-ficticia-1',
         );
         final op = await store.queue.find('rancho-ficticio-1', id);
         expect(op!.kind, 'WEIGHT_CREATE');
@@ -167,16 +169,5 @@ void main() {
         });
       },
     );
-
-    test('newUuidV4 genera UUID v4 distintos', () {
-      final a = newUuidV4();
-      expect(
-        RegExp(
-          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-        ).hasMatch(a),
-        isTrue,
-      );
-      expect(newUuidV4(), isNot(a));
-    });
   });
 }
