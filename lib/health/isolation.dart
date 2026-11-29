@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../storage/operation_queue.dart';
@@ -55,19 +53,21 @@ final class IsolationDraft {
 String _day(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-/// Operación de la cola: `ISOLATION_CREATE` o `REINTEGRATION_CREATE`, sin foto.
-QueuedOperation buildIsolationOperation(
+/// Captura de la cola: `ISOLATION_CREATE` o `REINTEGRATION_CREATE`, sin foto.
+///
+/// El `operation_id` lo asigna la cola al preparar la captura.
+OperationCapture buildIsolationOperation(
   IsolationDraft draft, {
   required String ranchId,
   required String deviceId,
-  required String operationId,
+  required String authorizationRef,
 }) {
   final reason = draft.reason.trim();
   if (reason.isEmpty) throw ArgumentError('El motivo es obligatorio');
-  return QueuedOperation(
-    operationId: operationId,
+  return OperationCapture(
     ranchId: ranchId,
     deviceId: deviceId,
+    authorizationRef: authorizationRef,
     kind: draft.action.kind,
     resourceId: draft.animalId,
     effectiveDate: _day(draft.date),
@@ -77,16 +77,6 @@ QueuedOperation buildIsolationOperation(
       'responsable_id': draft.responsibleId,
     },
   );
-}
-
-String newIsolationOperationId() {
-  final r = Random.secure();
-  final b = List<int>.generate(16, (_) => r.nextInt(256));
-  b[6] = (b[6] & 0x0f) | 0x40;
-  b[8] = (b[8] & 0x3f) | 0x80;
-  final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
-  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-'
-      '${h.substring(16, 20)}-${h.substring(20)}';
 }
 
 /// Pantalla para aislar o reintegrar un animal.

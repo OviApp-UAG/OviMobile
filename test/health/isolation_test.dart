@@ -46,7 +46,7 @@ void main() {
       ),
       ranchId: 'r1',
       deviceId: 'd1',
-      operationId: 'op1',
+      authorizationRef: 'auth1',
     );
     expect(op.kind, 'ISOLATION_CREATE');
     expect(op.resourceId, 'a1');
@@ -71,18 +71,9 @@ void main() {
         ),
         ranchId: 'r1',
         deviceId: 'd1',
-        operationId: 'op1',
+        authorizationRef: 'auth1',
       ),
       throwsArgumentError,
-    );
-  });
-
-  test('newIsolationOperationId es UUID v4', () {
-    expect(
-      RegExp(
-        r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-      ).hasMatch(newIsolationOperationId()),
-      isTrue,
     );
   });
 
