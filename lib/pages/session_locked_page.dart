@@ -54,12 +54,18 @@ class OfflineAccessBlockedPage extends StatelessWidget {
   const OfflineAccessBlockedPage({
     super.key,
     required this.status,
+    this.notice,
     this.onReconnect,
     this.onRecoverAccount,
     this.onSupport,
   }) : assert(status != OfflineAccessStatus.valid);
 
   final OfflineAccessStatus status;
+
+  /// Aviso que se muestra arriba de la explicación; por ejemplo, la
+  /// confirmación de un rancho recién creado que todavía no tiene
+  /// autorización offline. No da acceso a nada: solo informa.
+  final Widget? notice;
   final VoidCallback? onReconnect;
   final VoidCallback? onRecoverAccount;
   final VoidCallback? onSupport;
@@ -74,6 +80,7 @@ class OfflineAccessBlockedPage extends StatelessWidget {
       description: expired
           ? 'La autorización venció. Reconecta para validar el acceso antes de consultar o capturar.'
           : 'No se pudo verificar la autorización offline. Reconecta para validar el acceso.',
+      leading: notice,
       onReconnect: onReconnect,
       onRecoverAccount: onRecoverAccount,
       onSupport: onSupport,
@@ -88,6 +95,7 @@ class _AccessNotice extends StatelessWidget {
     required this.onReconnect,
     required this.onRecoverAccount,
     required this.onSupport,
+    this.leading,
     this.children = const [],
   });
 
@@ -96,6 +104,7 @@ class _AccessNotice extends StatelessWidget {
   final VoidCallback? onReconnect;
   final VoidCallback? onRecoverAccount;
   final VoidCallback? onSupport;
+  final Widget? leading;
   final List<Widget> children;
 
   @override
@@ -105,6 +114,10 @@ class _AccessNotice extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.all(24),
         children: [
+          if (leading case final leading?) ...[
+            leading,
+            const SizedBox(height: 16),
+          ],
           Semantics(liveRegion: true, child: Text(description)),
           const SizedBox(height: 16),
           ...children,

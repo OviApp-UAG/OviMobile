@@ -212,7 +212,8 @@ class PendingRanchCreations extends ChangeNotifier {
   /// [retry] vuelve a consultar y resuelve cada caso donde la persona puede
   /// verlo y corregirlo.
   ///
-  /// No hace nada si [awaitsReturnCheck] es `false`.
+  /// No hace nada si [awaitsReturnCheck] es `false`. Devuelve `null` si este
+  /// registro se desechó mientras se consultaba.
   Future<RanchCreated?> checkOnReturn(
     RanchService service, {
     required String accountId,
@@ -236,7 +237,10 @@ class PendingRanchCreations extends ChangeNotifier {
           return (result: _notResolved, effect: _Effect.keep);
       }
     });
-    return result is RanchCreated ? result : null;
+    // Tras [dispose] (la aplicación se está cerrando) nadie debe aplicar el
+    // resultado: la sesión que lo recibiría ya no existe. La intención sigue
+    // en el teléfono (ver [_persist]) y se consulta al volver.
+    return result is RanchCreated && !_disposed ? result : null;
   }
 
   /// Empieza el alta de [draft] para [accountId] con un `operation_id` nuevo.
@@ -559,9 +563,13 @@ class PendingRanchCreations extends ChangeNotifier {
   /// diciendo «en duda» (o conserva un alta ya terminada): al volver se
   /// consulta el acuse y se llega al mismo resultado, sin enviar otra
   /// operación.
+  ///
+  /// Tras [dispose] no toca lo guardado: quien recibiría el resultado ya no
+  /// existe, así que la intención se queda en el teléfono como en duda y al
+  /// volver se consulta su acuse.
   Future<void> _persist(String accountId, _Effect? effect) async {
     final store = _store;
-    if (store == null || effect == null) {
+    if (store == null || effect == null || _disposed) {
       return;
     }
     final current = _pending[accountId];
