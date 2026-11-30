@@ -56,13 +56,16 @@ const String _otherTimezone = '';
 /// queda como dueño responsable; eso lo asigna el servidor. Crear un rancho
 /// necesita conexión (REGLAS_DE_NEGOCIO 4.1).
 ///
-/// El envío lo registra [creations] antes de salir. Mientras [creations]
-/// conserve el alta (resultado desconocido, 401 o 429, o cualquier 4xx
-/// sobre un alta que ya estuvo en duda), el formulario muestra ese contenido
-/// congelado, sin poder editarlo, y solo ofrece reintentar el mismo envío;
-/// así sigue aunque la persona salga y vuelva. Nunca dice que el rancho «no
-/// se creó» si el alta estuvo en duda. Si la cuenta en sesión deja de ser [accountId],
-/// la página se cierra y no envía nada.
+/// El envío lo registra [creations] antes de salir, también en el teléfono.
+/// Mientras [creations] conserve el alta (resultado desconocido, 401 o 429,
+/// acuse sin consultar o en revisión, o cualquier 4xx sobre un alta que ya
+/// estuvo en duda), el formulario muestra ese contenido congelado, sin poder
+/// editarlo, y solo ofrece retomar el mismo envío; así sigue aunque la
+/// persona salga y vuelva o la aplicación se cierre. Si el alta está en
+/// duda, retomarla consulta primero su acuse y solo reenvía si el servidor
+/// confirma que no la tiene (ADR-005). Nunca dice que el rancho «no se
+/// creó» si el alta estuvo en duda, salvo que lo diga su acuse. Si la cuenta
+/// en sesión deja de ser [accountId], la página se cierra y no envía nada.
 ///
 /// Al crearse, cierra la página devolviendo el [RanchCreated].
 class CreateRanchPage extends StatefulWidget {
@@ -283,10 +286,16 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
       return;
     }
     final creations = widget.creations;
+    if (creations.restoreStateFor(widget.accountId) !=
+        PendingRestoreState.ready) {
+      // Sin saber si hay un alta guardada no se envía nada.
+      return;
+    }
     final Future<RanchCreationResult> sending;
     if (_pending != null) {
-      // Resultado desconocido: solo cabe reenviar el mismo contenido con el
-      // mismo identificador.
+      // Alta conservada: solo cabe retomar la misma, con el mismo contenido
+      // y el mismo identificador. Si está en duda, se consulta primero su
+      // acuse.
       sending = creations.retry(widget.service, accountId: widget.accountId);
     } else {
       final draft = _buildDraft();
@@ -363,10 +372,15 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
         } else {
           _revealFirstError();
         }
-      case RanchCreationConflict(:final message, :final supportReference):
-        // El primer envío con este identificador conserva su resultado, que
-        // pudo ser un rancho creado: se usa el mensaje del catálogo sin
-        // afirmar si el rancho existe.
+      case RanchCreationConflict(:final message, :final supportReference) ||
+          RanchCreationSettledByReceipt(
+            :final message,
+            :final supportReference,
+          ):
+        // Conflicto de idempotencia: el primer envío con este identificador
+        // conserva su resultado, que pudo ser un rancho creado. Acuse en
+        // conflicto o sin rancho consultable: el alta terminó. En todos se
+        // muestra el mensaje tal cual, sin afirmar si el rancho existe.
         setState(() {
           _submitting = false;
           _notice = _Notice(
@@ -378,16 +392,17 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
         });
         _scrollToTop();
       case final RanchCreationFailed failure when _pending != null:
-        // El alta se conserva (resultado desconocido, 401 o 429, o un 4xx
-        // sobre un alta en duda): el aviso se arma con el contenido
-        // congelado (ver [_frozenNotice]).
+        // El alta se conserva (resultado desconocido, 401 o 429, acuse sin
+        // consultar o en revisión, o un 4xx sobre un alta en duda): el aviso
+        // se arma con el contenido congelado (ver [_frozenNotice]).
         setState(() {
           _submitting = false;
           _lastFailure = failure;
         });
         _scrollToTop();
       case RanchCreationFailed(:final message, :final supportReference):
-        // Rechazo conocido de un alta que nunca estuvo en duda: el servidor
+        // Rechazo conocido de un alta que nunca estuvo en duda, rechazo que
+        // consta en su acuse, o alta que no salió del teléfono: el servidor
         // no creó el rancho y los datos se pueden corregir.
         setState(() {
           _submitting = false;
@@ -439,20 +454,37 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
       title: outcomeUnknownTitle,
       message: [
         if (failure != null)
-          if (failure.outcomeUnknown)
-            failure.message.title
-          else ...[
-            // 401, 429 u otro 4xx sobre un alta en duda: la respuesta habla
-            // de este reintento, no del primer envío.
-            failure.message.title,
-            failure.message.action,
-            'Esa respuesta no dice qué pasó con el primer envío: sigue sin '
-                'saberse si el rancho se creó.',
-          ],
+          ...switch (failure.kind) {
+            RanchCreationFailureKind.outcomeUnknown => [failure.message.title],
+            // No se pudo consultar el acuse: no salió nada del teléfono.
+            RanchCreationFailureKind.resultUnavailable => [
+              'No se pudo consultar si el rancho ya se creó.',
+              failure.message.title,
+              failure.message.action,
+              'No se envió nada de nuevo: primero hay que saber qué pasó con '
+                  'el primer envío.',
+            ],
+            RanchCreationFailureKind.underReview ||
+            RanchCreationFailureKind.notResolved ||
+            RanchCreationFailureKind.notSent => [
+              failure.message.title,
+              failure.message.action,
+            ],
+            // 401, 429 u otro 4xx al reenviar un alta en duda: la respuesta
+            // habla de este reintento, no del primer envío.
+            RanchCreationFailureKind.retryLater ||
+            RanchCreationFailureKind.knownRejection => [
+              failure.message.title,
+              failure.message.action,
+              'Esa respuesta no dice qué pasó con el primer envío: sigue sin '
+                  'saberse si el rancho se creó.',
+            ],
+          },
         frozenData,
-        'Toca «$retrySubmitLabel»: se mandan los mismos datos con el mismo '
-            'identificador y, si el rancho ya se había creado, no se creará '
-            'otro.',
+        'Toca «$retrySubmitLabel»: primero se consulta al servidor si el '
+            'rancho ya se creó. Solo si no lo tiene registrado se mandan otra '
+            'vez los mismos datos con el mismo identificador, así que no se '
+            'creará otro.',
         'Hasta saber el resultado no puedes cambiar los datos ni crear otro '
             'rancho.',
       ].join(' '),
@@ -533,10 +565,9 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
               title: const Text('¿Salir sin enviar el rancho?'),
               content: const Text(
                 'El servidor todavía no procesó el alta. No tienes que '
-                'capturarla otra vez: al volver a «Crear rancho» con esta '
-                'cuenta podrás reintentar el mismo envío. Si la aplicación se '
-                'cierra por completo antes, ese envío pendiente se pierde y '
-                'tendrás que capturarlo de nuevo.',
+                'capturarla otra vez: queda guardada en este teléfono y, al '
+                'volver a «Crear rancho» con esta cuenta, podrás reintentar '
+                'el mismo envío, aunque cierres la aplicación.',
               ),
               actions: [
                 TextButton(
@@ -556,11 +587,9 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
               title: const Text('¿Salir sin saber si el rancho se creó?'),
               content: const Text(
                 'Todavía no sabemos si el rancho se creó. No tienes que '
-                'capturarlo otra vez: al volver a «Crear rancho» con esta '
-                'cuenta podrás reintentar el mismo envío. Si la aplicación se '
-                'cierra por completo antes, ese envío pendiente se pierde; '
-                'en ese caso revisa tu lista de ranchos antes de capturarlo '
-                'de nuevo.',
+                'capturarlo otra vez: el alta queda guardada en este teléfono '
+                'y, al volver a «Crear rancho» con esta cuenta, podrás '
+                'consultar su resultado, aunque cierres la aplicación.',
               ),
               actions: [
                 TextButton(

@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ovimobile/api/operation_receipts.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/ranches/pending_ranch_creations.dart';
 import 'package:ovimobile/ranches/ranch_models.dart';
@@ -50,6 +51,10 @@ final class _ThrowingRanchService implements RanchService {
     RanchDraft draft, {
     required String operationId,
   }) async => throw Exception('fallo ficticio');
+
+  @override
+  Future<ReceiptLookupResult> lookupCreation(String operationId) async =>
+      const ReceiptAbsent();
 }
 
 /// Servicio con un error de programación: lanza un [Error], no una
@@ -60,6 +65,10 @@ final class _ErrorRanchService implements RanchService {
     RanchDraft draft, {
     required String operationId,
   }) async => throw UnsupportedError('error ficticio');
+
+  @override
+  Future<ReceiptLookupResult> lookupCreation(String operationId) async =>
+      const ReceiptAbsent();
 }
 
 void main() {
@@ -78,11 +87,14 @@ void main() {
       accountId: _accountA,
       draft: draftNamed(newRanchName),
     );
+    // Registrada en cuanto se pide, antes de que salga la solicitud.
     final pending = creations.pendingFor(_accountA)!;
-    expect(pending.operationId, service.calls.single.operationId);
+    expect(service.calls, isEmpty);
     expect(pending.draft.name, newRanchName);
     expect(pending.firstSentAt, firstSent);
     expect(creations.inFlightFor(_accountA), isNotNull);
+    await pumpEventQueue();
+    expect(pending.operationId, service.calls.single.operationId);
 
     waiting.complete(createdFrom(pending.draft));
     expect(await sending, isA<RanchCreated>());

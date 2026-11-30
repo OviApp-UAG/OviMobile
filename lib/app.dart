@@ -5,11 +5,13 @@ import 'package:material_ui/material_ui.dart';
 
 import 'api/api_client.dart';
 import 'api/connection_status.dart';
+import 'api/operation_receipts.dart';
 import 'auth/auth_page.dart';
 import 'config/api_config.dart';
 import 'features/animals/animal_service.dart';
 import 'features/animals/api_animal_service.dart';
 import 'features/animals/pending_animal_registrations.dart';
+import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
 import 'ranches/api_ranch_service.dart';
@@ -25,6 +27,7 @@ import 'session/session_protection_gate.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
+import 'storage/pending_intent_store.dart';
 import 'ui/ovi_theme.dart';
 
 export 'ui/ovi_theme.dart' show buildOviTheme, oviSeedColor;
@@ -47,6 +50,7 @@ class OviApp extends StatefulWidget {
     this.openLocalStore,
     this.ranchService,
     this.animalService,
+    this.pendingIntentStore,
     this.sessionNavigation,
     this.destinations,
   });
@@ -78,6 +82,12 @@ class OviApp extends StatefulWidget {
   /// servicio y «Animales» lo explica.
   final AnimalService? animalService;
 
+  /// Dónde se guardan las altas de rancho sin resultado para que sobrevivan
+  /// al cierre de la aplicación. Por omisión, el almacén seguro del sistema;
+  /// las pruebas de widgets, que no tienen plugins nativos, pasan uno en
+  /// memoria.
+  final PendingIntentStore? pendingIntentStore;
+
   /// Unset in production until API-028 and the native clock and unlock
   /// adapters are available. Without them only unauthenticated navigation runs.
   final SessionNavigationDependencies? sessionNavigation;
@@ -94,9 +104,10 @@ class _OviAppState extends State<OviApp> {
   late final ConnectionController _connection;
   late final LocalStoreController _localStore;
 
-  /// Altas de rancho sin resultado conocido, por cuenta. Viven lo que vive
-  /// la aplicación abierta, fuera de cualquier formulario.
-  final PendingRanchCreations _pendingRanchCreations = PendingRanchCreations();
+  /// Altas de rancho sin resultado conocido, por cuenta. Viven fuera de
+  /// cualquier formulario y se guardan en el teléfono: sobreviven al cierre
+  /// de la aplicación.
+  late final PendingRanchCreations _pendingRanchCreations;
 
   /// Confirmaciones de cambio de rancho y de alta. Viven fuera del
   /// [MaterialApp] porque todo cambio de sesión reinicia el navegador.
@@ -118,6 +129,9 @@ class _OviAppState extends State<OviApp> {
   void initState() {
     super.initState();
     _session = widget.sessionController ?? SessionController();
+    _pendingRanchCreations = PendingRanchCreations(
+      store: widget.pendingIntentStore ?? const SecurePendingIntentStore(),
+    );
     _ranchChangeNotices = RanchChangeNotices(_session);
     _navigation = SessionNavigationCoordinator(
       _session,
@@ -136,17 +150,35 @@ class _OviAppState extends State<OviApp> {
       // Mismo cliente y configuración que la comprobación de conexión. Va
       // sin token porque el inicio de sesión real todavía no existe; cuando
       // exista, el cliente recibirá su `accessTokenProvider`.
-      _apiRanchService = ApiRanchService(apiClient);
+      //
+      // La consulta de acuses (ADR-005) es una sola para todas las
+      // escrituras en línea con `operation_id`.
+      final receipts = ApiOperationReceiptLookup(apiClient);
+      _apiRanchService = ApiRanchService(apiClient, receipts: receipts);
       _apiAnimalService = ApiAnimalService(apiClient);
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {
       _connection = ConnectionController.notConfigured(config);
     }
+    _session.addListener(_restorePendingRanchCreation);
+    _restorePendingRanchCreation();
+  }
+
+  /// Al tener sesión, lee el alta de rancho guardada de esa cuenta para que
+  /// «Cuenta y rancho» la muestre aunque la aplicación se haya cerrado. Sin
+  /// servicio de ranchos no hay nada que retomar y no se lee.
+  void _restorePendingRanchCreation() {
+    final state = _session.state;
+    if (state is ActiveSession &&
+        (widget.ranchService ?? _apiRanchService) != null) {
+      unawaited(_pendingRanchCreations.restore(state.account.id));
+    }
   }
 
   @override
   void dispose() {
+    _session.removeListener(_restorePendingRanchCreation);
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
     _pendingRanchCreations.dispose();
@@ -202,6 +234,11 @@ class _OviAppState extends State<OviApp> {
                           theme: buildOviTheme(),
                           builder: (context, navigator) {
                             if (!_navigation.hasSession) return navigator!;
+                            // RF-02: una cuenta sin vínculos llega a «Crear
+                            // rancho» en línea. No hay rancho ni expediente
+                            // que proteger: no se monta la puerta ni se da
+                            // permiso alguno (ver [AccountOnlyShell]).
+                            if (_navigation.isAccountOnly) return navigator!;
                             final identity = _navigation.identity;
                             final permission = _navigation.shellPermission;
                             if (identity == null || permission == null) {
@@ -224,6 +261,8 @@ class _OviAppState extends State<OviApp> {
                           },
                           home: widget.requireSignIn && !_navigation.hasSession
                               ? const AuthPage.signIn()
+                              : _navigation.isAccountOnly
+                              ? const AccountOnlyShell()
                               : AppShell(destinations: widget.destinations),
                         );
                       },

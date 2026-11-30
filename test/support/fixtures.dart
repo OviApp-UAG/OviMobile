@@ -18,6 +18,9 @@ import 'package:ovimobile/session/session_navigation_coordinator.dart';
 import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
+import 'package:ovimobile/storage/pending_intent_store.dart';
+
+import 'pending_intent_fakes.dart';
 
 const testBaseUrl = 'https://api-prueba.example.test';
 
@@ -113,6 +116,7 @@ Future<void> pumpOviApp(
   LocalStoreOpenFn? openLocalStore,
   RanchService? ranchService,
   AnimalService? animalService,
+  PendingIntentStore? pendingIntentStore,
   SessionNavigationDependencies? sessionNavigation,
 }) async {
   await tester.pumpWidget(
@@ -124,13 +128,20 @@ Future<void> pumpOviApp(
       openLocalStore: openLocalStore ?? neverOpensLocalStore,
       ranchService: ranchService,
       animalService: animalService,
+      // Sin plugins nativos: el almacén seguro real no existe en el host.
+      pendingIntentStore: pendingIntentStore ?? MemoryPendingIntentStore(),
       sessionNavigation:
           sessionNavigation ??
           (session == null ? null : testSessionNavigation(session)),
     ),
   );
   await tester.pumpAndSettle();
-  if (session?.state is ActiveSession) await unlockTestSession(tester);
+  // Una cuenta sin vínculos queda en el área de cuenta, fuera de la puerta
+  // de protección: no hay nada que desbloquear.
+  final state = session?.state;
+  if (state is ActiveSession && state.memberships.isNotEmpty) {
+    await unlockTestSession(tester);
+  }
 }
 
 Future<void> unlockTestSession(WidgetTester tester) async {

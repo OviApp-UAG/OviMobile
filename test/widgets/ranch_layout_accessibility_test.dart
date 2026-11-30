@@ -4,10 +4,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/api/user_messages.dart';
+import 'package:ovimobile/navigation/account_only_shell.dart';
 import 'package:ovimobile/pages/account_ranch_page.dart';
 import 'package:ovimobile/ranches/create_ranch_page.dart';
 import 'package:ovimobile/ranches/ranch_change_notices.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
+import 'package:ovimobile/session/session_controller.dart';
 
 import '../support/fixtures.dart';
 import '../support/ranch_fakes.dart';
@@ -117,6 +119,60 @@ void main() {
         expect(find.byType(AccountRanchPage), findsOneWidget);
         await expectReachable(tester, accountCreateButton());
         expect(tester.takeException(), isNull);
+        handle.dispose();
+      });
+
+      testWidgets('área de cuenta sin vínculos: sin desbordes, con las guías '
+          'de accesibilidad y «Crear rancho» alcanzable', (tester) async {
+        setPhoneSurface(tester, scale);
+        final handle = tester.ensureSemantics();
+        final session = SessionController()
+          ..establish(account: longAccount, memberships: const []);
+        addTearDown(session.dispose);
+        final service = FakeRanchService()
+          ..results.add(
+            const RanchCreationFailed(
+              message: UserMessage(
+                title: 'El servidor de OviApp tardó demasiado en responder.',
+                action: 'Intenta de nuevo en unos minutos.',
+              ),
+              kind: RanchCreationFailureKind.outcomeUnknown,
+            ),
+          );
+        await pumpOviApp(
+          tester,
+          client: offlineClient(),
+          session: session,
+          ranchService: service,
+        );
+
+        expect(find.byType(AccountOnlyShell), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await expectReachable(tester, accountCreateButton());
+        await expectAccessibilityGuidelines(tester);
+
+        // Con el aviso del alta en duda tampoco se desborda.
+        await tester.tap(accountCreateButton());
+        await tester.pumpAndSettle();
+        await fillRequired(tester);
+        await expectReachable(tester, createRanchSubmit());
+        await tester.tap(createRanchSubmit());
+        await tester.pumpAndSettle();
+        expect(find.text(outcomeUnknownTitle), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.ensureVisible(find.text('Salir'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Salir'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AccountOnlyShell), findsOneWidget);
+        await scrollTo(tester, find.text(pendingCreationTitle));
+        expect(find.text(pendingCreationTitle), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await expectReachable(tester, find.text(pendingCreationAction));
+        await expectAccessibilityGuidelines(tester);
         handle.dispose();
       });
 

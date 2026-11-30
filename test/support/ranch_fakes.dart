@@ -5,6 +5,9 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/api/api_result.dart';
+import 'package:ovimobile/api/operation_receipts.dart';
+import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/ranches/ranch_models.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
 import 'package:ovimobile/session/session_controller.dart';
@@ -25,12 +28,34 @@ final class FakeRanchService implements RanchService {
   /// Si no es `null`, la siguiente llamada espera a que se complete.
   Completer<RanchCreationResult>? pending;
 
+  /// Identificadores cuyo acuse se consultó, en orden.
+  final List<String> lookups = [];
+
+  /// Respuestas de la consulta del acuse, en orden; si se agotan, el
+  /// servidor no conoce la operación (404).
+  final List<ReceiptLookupResult> receipts = [];
+
+  /// Llamadas en el orden en que ocurrieron: `lookup` o `create`.
+  final List<String> order = [];
+
+  /// La consulta del acuse lanza, como no debería hacerlo.
+  bool lookupThrows = false;
+
+  @override
+  Future<ReceiptLookupResult> lookupCreation(String operationId) async {
+    lookups.add(operationId);
+    order.add('lookup');
+    if (lookupThrows) throw Exception('fallo ficticio');
+    return receipts.isNotEmpty ? receipts.removeAt(0) : const ReceiptAbsent();
+  }
+
   @override
   Future<RanchCreationResult> createRanch(
     RanchDraft draft, {
     required String operationId,
   }) {
     calls.add((draft: draft, operationId: operationId));
+    order.add('create');
     final waiting = pending;
     if (waiting != null) {
       pending = null;
@@ -61,6 +86,130 @@ RanchCreated createdFrom(
     upp: draft.upp,
   ),
   possibleCoincidence: possibleCoincidence,
+);
+
+/// Identificador ficticio, con forma de UUID, del rancho que crea
+/// [FakeRanchServer].
+const String serverRanchId = '00000000-0000-4000-8000-0000000000aa';
+
+/// Servidor ficticio con el registro central de operaciones de ADR-005: una
+/// misma operación (identificador y contenido) crea un solo rancho y su
+/// acuse se puede consultar después. Permite perder la respuesta de un alta
+/// que sí se aplicó, perder la solicitud antes de llegar y hacer fallar la
+/// consulta del acuse.
+final class FakeRanchServer implements RanchService {
+  /// Contenido aplicado por operación.
+  final Map<String, RanchDraft> applied = {};
+
+  /// Solicitudes `POST ranches/` que llegaron, en orden.
+  final List<RanchCall> posts = [];
+
+  /// Consultas de acuse recibidas, en orden.
+  final List<String> lookups = [];
+
+  /// Llamadas en el orden en que ocurrieron: `lookup` o `create`.
+  final List<String> order = [];
+
+  /// El siguiente alta se aplica, pero su respuesta no llega al teléfono.
+  bool loseNextResponse = false;
+
+  /// El siguiente alta no llega al servidor (sin conexión).
+  bool loseNextRequest = false;
+
+  /// La consulta del acuse falla (sin conexión).
+  bool lookupUnavailable = false;
+
+  /// Si no es `null`, el siguiente alta se aplica y luego espera: modela un
+  /// proceso que termina antes de recibir la respuesta.
+  Completer<RanchCreationResult>? hangNextResponse;
+
+  /// Ranchos que existen en el servidor.
+  int get ranchCount => applied.length;
+
+  static const _lost = RanchCreationFailed(
+    message: UserMessage(
+      title: 'El servidor de OviApp tardó demasiado en responder.',
+      action: 'Intenta de nuevo en unos minutos.',
+    ),
+    kind: RanchCreationFailureKind.outcomeUnknown,
+  );
+
+  @override
+  Future<RanchCreationResult> createRanch(
+    RanchDraft draft, {
+    required String operationId,
+  }) {
+    order.add('create');
+    if (loseNextRequest) {
+      loseNextRequest = false;
+      return Future.value(_lost);
+    }
+    posts.add((draft: draft, operationId: operationId));
+    final previous = applied[operationId];
+    if (previous != null && !previous.sameContentAs(draft)) {
+      return Future.value(
+        RanchCreationConflict(
+          message: describeErrorCode('IDEMPOTENCY_CONFLICT'),
+        ),
+      );
+    }
+    applied[operationId] = draft;
+    final hang = hangNextResponse;
+    if (hang != null) {
+      hangNextResponse = null;
+      return hang.future;
+    }
+    if (loseNextResponse) {
+      loseNextResponse = false;
+      return Future.value(_lost);
+    }
+    return Future.value(createdFrom(draft, id: serverRanchId));
+  }
+
+  @override
+  Future<ReceiptLookupResult> lookupCreation(String operationId) async {
+    lookups.add(operationId);
+    order.add('lookup');
+    if (lookupUnavailable) {
+      return const ReceiptLookupFailed(
+        problem: ReceiptLookupProblem.unavailable,
+        message: UserMessage(
+          title: 'No fue posible comunicarse con el servidor de OviApp.',
+          action: 'Revisa la conexión e intenta de nuevo.',
+        ),
+      );
+    }
+    if (!applied.containsKey(operationId)) {
+      return const ReceiptAbsent();
+    }
+    return confirmedReceipt(operationId);
+  }
+}
+
+/// Acuse confirmado de [operationId] para el rancho [resourceId].
+ReceiptFound confirmedReceipt(
+  String operationId, {
+  String? resourceId = serverRanchId,
+  ApiReceiptStatus status = ApiReceiptStatus.confirmed,
+  ReceiptError? error,
+}) => ReceiptFound(
+  receipt: ApiReceipt(
+    operationId: operationId,
+    status: status,
+    receivedAt: DateTime.utc(2026, 11, 23, 16),
+    resourceId: resourceId,
+    resourceVersion: resourceId == null ? null : 1,
+  ),
+  error: error,
+);
+
+/// Consulta de acuse que no pudo completarse.
+const ReceiptLookupFailed lookupUnavailable = ReceiptLookupFailed(
+  problem: ReceiptLookupProblem.unavailable,
+  message: UserMessage(
+    title: 'No fue posible comunicarse con el servidor de OviApp.',
+    action: 'Revisa la conexión e intenta de nuevo.',
+  ),
 );
 
 /// Nombre ficticio que se captura en las pruebas.

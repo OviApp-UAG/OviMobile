@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ovimobile/api/api_client.dart';
 import 'package:ovimobile/api/api_result.dart';
+import 'package:ovimobile/api/operation_receipts.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/ranches/api_ranch_service.dart';
@@ -99,6 +100,17 @@ Map<String, Object?> detail(String? field, String message) => {
   'code': 'INVALID_VALUE',
   'message': message,
 };
+
+/// Consulta de acuses que solo registra lo que se le pide.
+final class _RecordingLookup implements OperationReceiptLookup {
+  final List<String> asked = [];
+
+  @override
+  Future<ReceiptLookupResult> lookup(String operationId) async {
+    asked.add(operationId);
+    return const ReceiptAbsent();
+  }
+}
 
 void main() {
   late List<http.Request> requests;
@@ -554,7 +566,9 @@ void main() {
   });
 
   group('Con PendingRanchCreations: tiempo agotado y luego otra respuesta', () {
-    // El primer POST agota el tiempo (el servidor pudo crear el rancho); el
+    // El primer POST agota el tiempo (el servidor pudo crear el rancho).
+    // Cada reintento consulta primero el acuse (GET), que aquí responde 404:
+    // el servidor no tiene resultado. Solo entonces se reenvía, y el
     // reintento recibe [status]. Ninguna de estas respuestas dice qué pasó
     // con el primer envío: el alta se conserva y el siguiente reintento
     // manda exactamente el mismo cuerpo.
@@ -567,7 +581,10 @@ void main() {
     ]) {
       test('$status $code conserva el alta en duda', () async {
         var calls = 0;
-        final service = serviceFor((_) {
+        final service = serviceFor((request) {
+          if (request.method == 'GET') {
+            return failure(404, 'NOT_FOUND');
+          }
           calls++;
           return switch (calls) {
             1 => Completer<http.Response>().future,
@@ -602,12 +619,106 @@ void main() {
         );
         expect(third, isA<RanchCreated>());
         expect(creations.pendingFor('cuenta-ficticia'), isNull);
-        expect(requests, hasLength(3));
-        expect(requests[1].bodyBytes, requests[0].bodyBytes);
+        // Cada reenvío va precedido de la consulta de su acuse.
+        expect(requests.map((request) => request.method), [
+          'POST',
+          'GET',
+          'POST',
+          'GET',
+          'POST',
+        ]);
+        for (final lookup in [requests[1], requests[3]]) {
+          expect(
+            lookup.url.toString(),
+            'https://api-prueba.example.test/api/v1/sync/operations/'
+            '${pending.operationId}/',
+          );
+        }
         expect(requests[2].bodyBytes, requests[0].bodyBytes);
-        expect(sentBody(requests[2])['operation_id'], pending.operationId);
+        expect(requests[4].bodyBytes, requests[0].bodyBytes);
+        expect(sentBody(requests[4])['operation_id'], pending.operationId);
       });
     }
+
+    test('tiempo agotado y el acuse existe: se aplica sin reenviar', () async {
+      const ranchId = '8a1f0c2e-1b2c-4d3e-8f40-5a6b7c8d9e0f';
+      late String operationId;
+      final service = serviceFor((request) {
+        if (request.method == 'GET') {
+          return success({
+            'operation_id': operationId,
+            'status': 'CONFIRMED',
+            'received_at': '2026-11-20T18:00:00Z',
+            'resource_id': ranchId,
+            'resource_version': 1,
+          }, 200);
+        }
+        return Completer<http.Response>().future;
+      }, timeout: const Duration(milliseconds: 20));
+      final creations = PendingRanchCreations();
+      addTearDown(creations.dispose);
+
+      await creations.create(
+        service,
+        accountId: 'cuenta-ficticia',
+        draft: fullDraft(),
+      );
+      operationId = creations.pendingFor('cuenta-ficticia')!.operationId;
+
+      final result = await creations.retry(
+        service,
+        accountId: 'cuenta-ficticia',
+      );
+      expect((result as RanchCreated).ranch.id, ranchId);
+      expect(result.ranch.name, fullDraft().name);
+      expect(creations.pendingFor('cuenta-ficticia'), isNull);
+      // Un solo POST: el acuse bastó.
+      expect(requests.map((request) => request.method), ['POST', 'GET']);
+    });
+
+    test('tiempo agotado y la consulta del acuse falla: no se reenvía y el '
+        'alta se conserva', () async {
+      final service = serviceFor((request) {
+        if (request.method == 'GET') {
+          return failure(503, 'SERVICE_UNAVAILABLE');
+        }
+        return Completer<http.Response>().future;
+      }, timeout: const Duration(milliseconds: 20));
+      final creations = PendingRanchCreations();
+      addTearDown(creations.dispose);
+
+      await creations.create(
+        service,
+        accountId: 'cuenta-ficticia',
+        draft: fullDraft(),
+      );
+      final pending = creations.pendingFor('cuenta-ficticia')!;
+      final result = await creations.retry(
+        service,
+        accountId: 'cuenta-ficticia',
+      );
+      expect(
+        (result as RanchCreationFailed).kind,
+        RanchCreationFailureKind.resultUnavailable,
+      );
+      final kept = creations.pendingFor('cuenta-ficticia')!;
+      expect(kept.operationId, pending.operationId);
+      expect(kept.inDoubt, isTrue);
+      expect(requests.map((request) => request.method), ['POST', 'GET']);
+    });
+
+    test('lookupCreation usa la consulta de acuses compartida', () async {
+      final lookup = _RecordingLookup();
+      final service = ApiRanchService(
+        ApiClient(
+          config: _config,
+          httpClient: MockClient((_) async => failure(500, 'INTERNAL_ERROR')),
+        ),
+        receipts: lookup,
+      );
+      expect(await service.lookupCreation(_operationId), isA<ReceiptAbsent>());
+      expect(lookup.asked, [_operationId]);
+    });
 
     for (final (status, code) in [
       (401, 'AUTHENTICATION_REQUIRED'),

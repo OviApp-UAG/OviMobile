@@ -24,6 +24,14 @@ const String pendingNotProcessedTitle =
 /// Etiqueta del botón que lleva a reintentar el alta conservada.
 const String pendingCreationAction = 'Reintentar el alta';
 
+/// Título del aviso cuando no se pudo leer si la cuenta tiene un alta de
+/// rancho guardada en el teléfono.
+const String pendingUnreadableTitle =
+    'No se pudo revisar si hay un alta de rancho pendiente en este teléfono';
+
+/// Etiqueta del botón que vuelve a leer el alta guardada.
+const String pendingUnreadableAction = 'Revisar de nuevo';
+
 /// Destino «Cuenta y rancho»: cuenta en uso, selección del rancho activo y
 /// alta de ranchos independientes.
 class AccountRanchPage extends StatelessWidget {
@@ -85,6 +93,51 @@ class _SessionViewState extends State<_SessionView> {
   /// Avisos que sobreviven al bloqueo que sigue a todo cambio de sesión.
   RanchChangeNotices? get _notices => RanchChangeNoticesScope.maybeOf(context);
 
+  @override
+  void initState() {
+    super.initState();
+    // El alta guardada de esta cuenta (si la hay) se lee antes de ofrecer
+    // «Crear rancho». Fuera de la construcción: la lectura notifica.
+    final creations = widget.creations;
+    final accountId = widget.session.account.id;
+    if (creations != null &&
+        creations.restoreStateFor(accountId) != PendingRestoreState.ready) {
+      Future<void>.microtask(() => creations.restore(accountId));
+    }
+    _scheduleReturnCheck();
+  }
+
+  @override
+  void didUpdateWidget(_SessionView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // La lectura del alta guardada termina después de montar esta vista.
+    _scheduleReturnCheck();
+  }
+
+  /// Al volver con un alta en duda guardada en el teléfono, consulta su
+  /// acuse una vez sin que la persona lo pida y, si confirma el rancho, lo
+  /// aplica (ADR-005). No envía nada. Va fuera de la construcción porque la
+  /// consulta notifica.
+  void _scheduleReturnCheck() {
+    final service = widget.ranchService;
+    final creations = widget.creations;
+    final accountId = widget.session.account.id;
+    if (service == null ||
+        creations == null ||
+        !creations.awaitsReturnCheck(accountId)) {
+      return;
+    }
+    Future<void>.microtask(() async {
+      final created = await creations.checkOnReturn(
+        service,
+        accountId: accountId,
+      );
+      if (created != null && mounted) {
+        _applyCreated(created, accountId);
+      }
+    });
+  }
+
   void _select(RanchMembership membership) {
     if (identical(membership, widget.session.activeMembership)) {
       return;
@@ -110,11 +163,9 @@ class _SessionViewState extends State<_SessionView> {
     RanchService service,
     PendingRanchCreations creations,
   ) async {
-    final controller = widget.controller;
     // Se captura antes de esperar: el rancho pertenece a esta cuenta aunque
     // la sesión cambie mientras se crea.
     final accountId = widget.session.account.id;
-    final notices = _notices;
     final result = await Navigator.of(context).push<RanchCreated>(
       MaterialPageRoute<RanchCreated>(
         builder: (_) => CreateRanchPage(
@@ -124,11 +175,22 @@ class _SessionViewState extends State<_SessionView> {
         ),
       ),
     );
+    if (result != null && mounted) {
+      _applyCreated(result, accountId);
+    }
+  }
+
+  /// Incorpora a la sesión el rancho que [accountId] creó, venga de la
+  /// respuesta del alta o de su acuse.
+  void _applyCreated(RanchCreated result, String accountId) {
+    final controller = widget.controller;
+    final notices = _notices;
     final current = controller.state;
-    if (result == null ||
-        !mounted ||
-        current is! ActiveSession ||
-        current.account.id != accountId) {
+    if (current is! ActiveSession ||
+        current.account.id != accountId ||
+        // Ya se aplicó (por ejemplo, la consulta al volver y el formulario
+        // recibieron el mismo resultado).
+        current.memberships.any((m) => m.ranch.id == result.ranch.id)) {
       return;
     }
 
@@ -182,10 +244,29 @@ class _SessionViewState extends State<_SessionView> {
     final service = widget.ranchService;
     final creations = widget.creations;
     final pending = creations?.pendingFor(session.account.id);
+    final restore = creations?.restoreStateFor(session.account.id);
+    // Sin saber si hay un alta guardada no se ofrece empezar otra.
+    final canCreate =
+        service != null &&
+        creations != null &&
+        restore == PendingRestoreState.ready;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
       children: [
+        if (service != null && restore == PendingRestoreState.failed) ...[
+          StatusPanel(
+            kind: StatusKind.warning,
+            title: pendingUnreadableTitle,
+            message:
+                'Para no crear un rancho dos veces, «Crear rancho» no está '
+                'disponible hasta poder revisarlo. Nada se borró.',
+            actionLabel: pendingUnreadableAction,
+            actionIcon: Icons.refresh,
+            onAction: () => creations!.restore(session.account.id),
+          ),
+          const SizedBox(height: 20),
+        ],
         // Aviso persistente mientras se conserve un alta de esta cuenta.
         if (pending != null) ...[
           StatusPanel(
@@ -195,18 +276,16 @@ class _SessionViewState extends State<_SessionView> {
                 : pendingNotProcessedTitle,
             message: pending.inDoubt
                 ? 'No sabemos si el rancho «${pending.draft.name}» se creó. '
-                      'Reintenta el mismo envío para saberlo: no tienes que '
-                      'capturar los datos otra vez y, si ya se había creado, '
-                      'no se creará otro.'
+                      'Toca «$pendingCreationAction» para consultarlo con el '
+                      'servidor: no tienes que capturar los datos otra vez '
+                      'y, si ya se había creado, no se creará otro.'
                 : 'El servidor todavía no procesó el alta del rancho '
                       '«${pending.draft.name}». Reintenta el mismo envío '
                       'cuando puedas: no tienes que capturar los datos otra '
                       'vez.',
-            actionLabel: service == null ? null : pendingCreationAction,
+            actionLabel: canCreate ? pendingCreationAction : null,
             actionIcon: Icons.refresh,
-            onAction: service == null
-                ? null
-                : () => _createRanch(service, creations!),
+            onAction: canCreate ? () => _createRanch(service, creations) : null,
           ),
           const SizedBox(height: 20),
         ],
@@ -223,6 +302,8 @@ class _SessionViewState extends State<_SessionView> {
             message: service == null
                 ? 'Cuando aceptes una invitación a un rancho, aparecerá '
                       'aquí para que lo elijas.'
+                : !canCreate
+                ? 'Si te invitan a un rancho y aceptas, aparecerá aquí.'
                 : 'Puedes crear tu propio rancho con el botón «Crear '
                       'rancho». Si te invitan a otro rancho y aceptas, '
                       'también aparecerá aquí.',
@@ -259,7 +340,7 @@ class _SessionViewState extends State<_SessionView> {
             ),
           ),
         ],
-        if (service != null && creations != null) ...[
+        if (canCreate) ...[
           const SizedBox(height: 16),
           OutlinedButton.icon(
             onPressed: () => _createRanch(service, creations),

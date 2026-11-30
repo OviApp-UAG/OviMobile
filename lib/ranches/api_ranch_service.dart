@@ -4,6 +4,7 @@ library;
 
 import '../api/api_client.dart';
 import '../api/api_result.dart';
+import '../api/operation_receipts.dart';
 import '../api/user_messages.dart';
 import 'ranch_models.dart';
 import 'ranch_service.dart';
@@ -11,12 +12,21 @@ import 'ranch_service.dart';
 /// Ruta de ranchos, relativa a `/api/v1/`.
 const String ranchesPath = 'ranches/';
 
-/// Crea y consulta ranchos con [ApiClient]. No reintenta por su cuenta: el
-/// reintento con el mismo `operation_id` lo decide quien llama.
+/// Crea y consulta ranchos con [ApiClient]. No reintenta por su cuenta: la
+/// consulta del acuse y el reenvío con el mismo `operation_id` los decide
+/// quien llama (`PendingRanchCreations`).
 final class ApiRanchService implements RanchService {
-  ApiRanchService(this._client);
+  ApiRanchService(this._client, {OperationReceiptLookup? receipts})
+    : _receipts = receipts ?? ApiOperationReceiptLookup(_client);
 
   final ApiClient _client;
+
+  /// Consulta de acuses compartida con las demás escrituras en línea.
+  final OperationReceiptLookup _receipts;
+
+  @override
+  Future<ReceiptLookupResult> lookupCreation(String operationId) =>
+      _receipts.lookup(operationId);
 
   @override
   Future<RanchCreationResult> createRanch(
@@ -115,29 +125,8 @@ final class ApiRanchService implements RanchService {
     return RanchCreated(ranch: ranch);
   }
 
-  RanchRejected _readRejected(ApiNormalizedError error) {
-    final byField = <RanchField, List<String>>{};
-    final general = <String>[];
-    for (final detail in error.details) {
-      final field = RanchField.fromWireName(detail.field);
-      final target = field == null
-          ? general
-          : byField.putIfAbsent(field, () => <String>[]);
-      if (!target.contains(detail.message)) {
-        target.add(detail.message);
-      }
-    }
-    if (byField.isEmpty && general.isEmpty) {
-      general.add(error.message);
-    }
-    return RanchRejected(
-      fieldMessages: Map.unmodifiable({
-        for (final MapEntry(:key, :value) in byField.entries)
-          key: value.join('\n'),
-      }),
-      generalMessages: List.unmodifiable(general),
-    );
-  }
+  RanchRejected _readRejected(ApiNormalizedError error) =>
+      ranchRejectedFrom(message: error.message, details: error.details);
 
   /// Clasifica un error normalizado que no es `400 VALIDATION_ERROR` ni
   /// `409 IDEMPOTENCY_CONFLICT`.

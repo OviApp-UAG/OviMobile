@@ -5,7 +5,8 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 ## Qué incluye
 
 - Inicio de sesión y registro con el logo de OviApp, validación de campos y control para mostrar u ocultar la contraseña.
-- Navegación del área operativa con tres secciones: **Inicio**, **Animales** y **Cuenta y rancho**. Se muestra cuando hay una sesión activa. Los destinos se declaran en una lista (`lib/navigation/destinations.dart`).
+- Navegación del área operativa con tres secciones: **Inicio**, **Animales** y **Cuenta y rancho**. Se muestra cuando hay una sesión activa con al menos un vínculo y la puerta de protección de sesión la admite. Los destinos se declaran en una lista (`lib/navigation/destinations.dart`).
+- Área de cuenta en línea para una sesión sin vínculos (`lib/navigation/account_only_shell.dart`): una cuenta nueva llega a «Cuenta y rancho» y puede crear su primer rancho (RF-02). No tiene «Inicio» ni otros destinos y no abre datos de ningún rancho (ver «Ranchos»).
 - Barra de contexto visible en todas las secciones del área operativa, con el rancho activo y la cuenta. Si no hay rancho activo muestra «Sin rancho activo». Los nombres largos se recortan a dos líneas y el lector de pantalla recibe el texto completo.
 - Contexto de cuenta y rancho (`SessionController`): solo se puede activar un rancho de los vínculos activos de la cuenta y los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho no se arrastran los anteriores (reglas de negocio 2.1 y ADR-004).
 - Cliente de OviAPI con lector común del contrato (ADR-001 y ADR-002). Distingue éxito, error normalizado, error de transporte (sin red o tiempo agotado) y respuesta fuera de contrato (HTML, JSON no reconocido, cuerpo ausente, o encabezado `X-Request-ID` ausente o distinto de `meta.request_id`). Conserva `request_id`, tolera campos nuevos y nunca decide por el texto de `message`.
@@ -17,6 +18,7 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 - Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
 - Consulta y alta de animales comprados, donados o por regularización (RF-05, RF-15; MOB-010): inventario en línea del rancho activo, búsqueda por folio exacto, ficha con folio, identidad de campo, edad con su precisión y calidad del registro, y alta con faltantes declarados. Ver «Animales (MOB-010)»: OviAPI todavía no expone esas rutas.
+- Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usa el alta de ranchos antes de reenviar un alta en duda.
 
 Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
 
@@ -24,7 +26,7 @@ Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, 
 
 - Integración de inicio de sesión, renovación y cierre de sesión con OviAPI. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`).
 - Consulta de `auth/me/` y `ranches/` para llenar el contexto de cuenta y rancho con datos reales.
-- Sincronización: envío de la cola, consulta de acuses, reintentos y el estado «Enviando» (ADR-005). Hoy la cola guarda y conserva, pero nada la envía.
+- Sincronización: envío de la cola, reintentos automáticos con espera y el estado «Enviando» (ADR-005). Hoy la cola guarda y conserva, pero nada la envía. La consulta de acuses ya existe como cliente (`lib/api/operation_receipts.dart`) y la usa el alta de ranchos, que es una escritura en línea; la cola de capturas offline todavía no.
 - Descarga real de paquetes de consulta (ADR-007): existe dónde guardarlos y cómo activarlos, pero no se descargan.
 - Autorización offline de 7 días, contraste de reloj y bloqueo por vencimiento (4.3).
 - Bloqueo local con PIN o biometría y recuperación de borradores en pantalla.
@@ -40,17 +42,44 @@ Elegir otro rancho y agregar el rancho recién creado cambian la sesión. Por la
 - Se entrega una sola vez: desaparece al tocar «Entendido» o al ir a otro destino, y no reaparece en otra reconstrucción ni tras un bloqueo posterior sin cambio de sesión.
 - Si tras el cambio la aplicación queda en «Acceso offline no disponible» (página de MOB-006), el aviso no se muestra ahí; queda pendiente hasta que la sesión vuelva a admitir contenido, siempre que la cuenta y el rancho sigan siendo los mismos.
 
+### La primera vez: una cuenta sin ranchos
+
+RF-02 permite que una cuenta activa cree un rancho independiente aunque todavía no participe en ninguno. Por eso una sesión **sin ningún vínculo activo** no pasa por la puerta de protección de sesión de MOB-006 (que exige una autorización offline ligada a un rancho) y ve el área de cuenta (`AccountOnlyShell`): la barra de contexto con «Sin rancho activo» y «Cuenta y rancho» con «Crear rancho» y, si lo hay, el aviso de su alta pendiente.
+
+- Esa área no concede acceso a datos de ranchos: no tiene «Inicio» ni otros destinos, no monta `SessionNavigationScope` (toda comprobación de permiso responde que no), `SessionNavigationCoordinator.shellPermission` y `localStoreAccess` siguen en `null` y el almacenamiento local no se abre. Una autorización offline guardada en el teléfono para algún rancho no cambia nada de esto, porque la cuenta no tiene un vínculo que la respalde.
+- La regla es `SessionNavigationCoordinator.isAccountOnly`: sesión activa y lista de vínculos activos vacía. Los vínculos revocados no cuentan (`SessionController` solo conserva los activos).
+- Una cuenta **con** vínculos y sin autorización offline sigue como antes: «Acceso offline no disponible», sin área de cuenta y sin «Crear rancho».
+- En cuanto el rancho se crea, la cuenta tiene un vínculo: la sesión cambia, la aplicación deja el área de cuenta y aplica la puerta de siempre (bloqueo, desbloqueo y confirmación en el inicio, o «Acceso offline no disponible» mientras no exista API-028; ver «Límites de esta entrega»).
+- El área de cuenta no usa el bloqueo local por inactividad de MOB-006: no muestra datos de ranchos, solo el nombre de la cuenta y los datos del alta que esa misma cuenta capturó.
+
+### Crear rancho
+
 Con sesión y con un servicio de ranchos disponible aparece «Crear rancho» (`lib/ranches/create_ranch_page.dart`):
 
 - Pide lo que exige `POST ranches/`: nombre (2 a 120 caracteres), país (México preseleccionado, u otro por su código de dos letras), estado, municipio, localidad, ubicación descriptiva y zona horaria (lista de zonas de México, u otra por su identificador IANA). UPP, dirección y coordenadas son opcionales; la app no genera ni verifica una UPP, y latitud y longitud se dan juntas o ninguna.
 - No pide ni ofrece afiliación: el rancho es independiente y quien lo crea queda como dueño responsable.
 - Es una acción en línea con `operation_id` (ADR-005). Al empezar el envío se congela el contenido: el alta queda registrada, con su identificador, sus datos y la hora del primer envío, en `PendingRanchCreations` (`lib/ranches/pending_ranch_creations.dart`), fuera del formulario y por cuenta.
-- Si no se sabe el resultado (sin conexión, tiempo agotado, 5xx o respuesta fuera de contrato), el formulario muestra los datos enviados en solo lectura, avisa que no se sabe si el rancho se creó y ofrece una sola acción: «Reintentar el envío», con el mismo identificador y el mismo contenido. No se pueden cambiar los datos ni empezar otra alta en esa cuenta hasta conocer el resultado.
-- Ese alta en duda sobrevive a salir del formulario: el diálogo de salida lo dice, al volver a «Crear rancho» aparece el mismo contenido congelado y «Cuenta y rancho» muestra un aviso persistente (icono y texto) con el botón «Reintentar el alta». El alta de una cuenta nunca se muestra a otra; al cerrar sesión se conserva en memoria y reaparece solo si vuelve la misma cuenta.
-- `401` (acceso vencido) y `429` (demasiadas solicitudes) dicen que el servidor no procesó la solicitud: el alta se conserva igual, congelada y con el mismo identificador, para reintentar el mismo envío más tarde o tras recuperar el acceso. Si nunca hubo un resultado desconocido, el formulario y «Cuenta y rancho» dicen que el servidor no procesó el alta, no que no se sabe si se creó.
-- Quien decide si el alta se retira es `PendingRanchCreations`, con la respuesta (`RanchCreationFailed.kind`: `outcomeUnknown`, `retryLater` o `knownRejection`) y con el historial del alta (`PendingRanchCreation.inDoubt`, que se marca con el primer resultado desconocido y no se borra hasta que el alta termina):
+- La intención se guarda en el teléfono **antes** de que salga la solicitud y solo se retira con un resultado final (ver «Dónde se guarda el alta pendiente»). Si no se puede guardar, no se envía nada y el formulario lo dice.
+- Si no se sabe el resultado (sin conexión, tiempo agotado, 5xx o respuesta fuera de contrato), el formulario muestra los datos enviados en solo lectura, avisa que no se sabe si el rancho se creó y ofrece una sola acción: «Reintentar el envío». No se pueden cambiar los datos ni empezar otra alta en esa cuenta hasta conocer el resultado.
+- «Reintentar el envío» sobre un alta en duda sigue la regla de reintentos de ADR-005 y **nunca reenvía sin consultar antes el acuse** (`GET sync/operations/{operation_id}/`, por `RanchService.lookupCreation`):
 
-  | Respuesta | Primer envío (nunca estuvo en duda) | Reintento de un alta que ya estuvo en duda |
+  | Respuesta de la consulta | Qué hace la aplicación |
+  |---|---|
+  | 200 con acuse `CONFIRMED` o `EVIDENCE_PENDING` y `resource_id` | Aplica el acuse: el rancho existe. Lo agrega a la sesión con el identificador del acuse y los datos del contenido congelado. No envía nada |
+  | 200 con acuse `REJECTED` | Aplica el rechazo y termina el alta: con `VALIDATION_ERROR` muestra cada incidencia junto a su campo; con otro código, el mensaje del catálogo. Los datos se pueden corregir y el envío siguiente es otra operación |
+  | 200 con acuse `CONFLICT`, o confirmado sin `resource_id` (canal restringido) | Termina el alta y muestra el aviso tal cual, sin afirmar que el rancho «no se creó». No envía nada |
+  | 200 con acuse `UNDER_REVIEW` | El servidor ya la tiene: conserva el alta y no reenvía |
+  | `404 NOT_FOUND` | El servidor confirma que no tiene resultado: solo entonces reenvía la misma operación, con el mismo identificador y el mismo contenido |
+  | Sin conexión, tiempo agotado, 401, 429, 5xx, otro 4xx o respuesta fuera de contrato | No se sabe si el acuse existe: conserva el alta, no reenvía y avisa que no se pudo consultar |
+
+  Un acuse que no cumple el contrato o que es de otra operación no se aplica: cuenta como consulta fallida. Un 404 que no es el `NOT_FOUND` normalizado (por ejemplo, HTML de un proxy) tampoco autoriza a reenviar.
+- Ese alta en duda sobrevive a salir del formulario, a cerrar sesión y a que el proceso de la aplicación termine: el diálogo de salida lo dice, al volver a «Crear rancho» aparece el mismo contenido congelado y «Cuenta y rancho» muestra un aviso persistente (icono y texto) con el botón «Reintentar el alta». El alta de una cuenta nunca se muestra a otra; reaparece solo si vuelve la misma cuenta.
+- **Al volver, el acuse se consulta solo.** Si la cuenta regresa con un alta en duda guardada en el teléfono (por ejemplo, tras cerrarse la aplicación con el envío en vuelo), «Cuenta y rancho» consulta su acuse una vez, sin que la persona lo pida (`PendingRanchCreations.checkOnReturn`). Si el acuse confirma el rancho, lo aplica: lo agrega a la sesión, retira la intención del teléfono y muestra la confirmación de siempre. Esa consulta automática **nunca envía ni reenvía**: sin acuse, con un acuse rechazado, en conflicto o en revisión, o si la consulta falla, el alta sigue en duda con su aviso y la persona la retoma con «Reintentar el alta», donde puede ver el resultado y corregir los datos. Para una cuenta sin vínculos, «Cuenta y rancho» es lo primero que ve al entrar; una cuenta con otros ranchos la consulta al abrir esa sección. Un alta que quedó en duda sin que el proceso terminara no se consulta sola: acaba de fallar y no hay esperas automáticas.
+- Al tener sesión, la aplicación lee del teléfono el alta guardada de esa cuenta. Hasta saberlo no ofrece «Crear rancho»; si la lectura falla, lo avisa («No se pudo revisar si hay un alta de rancho pendiente en este teléfono») con el botón «Revisar de nuevo» y sigue sin ofrecerlo, porque podría existir un alta en duda y crearse el rancho dos veces. Un alta que se guardó con un envío sin respuesta vuelve en duda.
+- `401` (acceso vencido) y `429` (demasiadas solicitudes) dicen que el servidor no procesó la solicitud: el alta se conserva igual, congelada y con el mismo identificador, para reintentar el mismo envío más tarde o tras recuperar el acceso. Si nunca hubo un resultado desconocido, el formulario y «Cuenta y rancho» dicen que el servidor no procesó el alta, no que no se sabe si se creó, y el reintento reenvía sin consultar: no hay resultado que buscar.
+- Quien decide si el alta se retira es `PendingRanchCreations`. Para la respuesta de un envío (`POST ranches/`) usa `RanchCreationFailed.kind` (`outcomeUnknown`, `retryLater` o `knownRejection`) y el historial del alta (`PendingRanchCreation.inDoubt`, que se marca con el primer resultado desconocido y no se borra hasta que el alta termina). En la columna de la derecha, el reenvío solo ocurre después de que la consulta del acuse respondió 404:
+
+  | Respuesta de `POST ranches/` | Primer envío (nunca estuvo en duda) | Reenvío de un alta en duda (tras 404 del acuse) |
   |---|---|---|
   | 201 | termina | termina |
   | `400 VALIDATION_ERROR`, `409 IDEMPOTENCY_CONFLICT` | termina | termina |
@@ -58,7 +87,7 @@ Con sesión y con un servicio de ranchos disponible aparece «Crear rancho» (`l
   | Otro 4xx (403, 404, 409 de estado o versión, 413, 415…) | termina como rechazo conocido | se conserva en duda |
   | 5xx, sin conexión, tiempo agotado, fuera de contrato | se conserva y queda en duda | se conserva |
 
-- Un 4xx que no es de validación ni de idempotencia solo es rechazo conocido si el alta nunca estuvo en duda: entonces el formulario dice que el rancho no se creó y deja corregir los datos. Sobre un alta en duda (por ejemplo, tiempo agotado y luego 403 al reintentar), esa respuesta habla del reintento y no de lo que pasó con el primer envío: el formulario sigue congelado, muestra el mensaje del catálogo y aclara que sigue sin saberse si el rancho se creó. Después de un rechazo conocido o de validación los datos se pueden corregir y el envío siguiente es otra operación, con identificador nuevo.
+- Un 4xx que no es de validación ni de idempotencia solo es rechazo conocido si el alta nunca estuvo en duda: entonces el formulario dice que el rancho no se creó y deja corregir los datos. Sobre un alta en duda (por ejemplo, tiempo agotado, acuse ausente y luego 403 al reenviar), esa respuesta habla del reenvío y no de lo que pasó con el primer envío, que podía seguir en curso cuando se consultó («un 404 no demuestra que una petición previa no siga en curso», ADR-005): el formulario sigue congelado, muestra el mensaje del catálogo y aclara que sigue sin saberse si el rancho se creó. El siguiente reintento vuelve a consultar el acuse, que dirá si el primer envío llegó. Después de un rechazo conocido o de validación los datos se pueden corregir y el envío siguiente es otra operación, con identificador nuevo.
 - `409 IDEMPOTENCY_CONFLICT` no significa que el rancho no se creó: el primer envío con ese identificador conserva su resultado. Se muestra el mensaje del catálogo, que pide revisar lo registrado antes de intentar de nuevo, y el alta en duda se retira porque reintentar con ese identificador daría siempre el mismo 409.
 - Si la sesión cambia de cuenta con el formulario abierto, el formulario se cierra sin enviar. Si cambia mientras un alta está en curso, su resultado actualiza solo el alta en duda de la cuenta que la envió: el rancho no se agrega a la otra cuenta ni se le muestran avisos.
 - Los rechazos del servidor (`400 VALIDATION_ERROR`) se muestran junto a cada campo, también los del país y la zona horaria elegidos de la lista, y se conserva lo capturado.
@@ -66,20 +95,43 @@ Con sesión y con un servicio de ranchos disponible aparece «Crear rancho» (`l
 - Una respuesta 201 cuyo Rancho no cumple el contrato (identificador que no es UUID, versión fuera de 1 a 2147483647, `created_at`/`updated_at` sin forma de instante con zona, país que no es de dos letras o UPP vacía) se trata como resultado desconocido, no como éxito.
 - Si el servidor advierte una coincidencia con otro rancho, la advertencia viaja en el mismo aviso de un solo uso que la confirmación del alta y se ve al desbloquear; no contiene ningún dato del otro rancho y los ranchos nunca se fusionan.
 
+### Dónde se guarda el alta pendiente
+
+El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una cosa distinta:
+
+| Lugar | Qué guarda | Por qué |
+|---|---|---|
+| Base cifrada de la cuenta (SQLCipher, `lib/storage/`) | Cola de capturas offline, acuses, borradores y copias de consulta, siempre con `ranch_id` | Solo se abre con una autorización offline vigente ligada a un rancho (ADR-005, «Cola local») |
+| Almacén seguro del sistema (Android Keystore), espacio `ovimobile_local_db_keys` | La clave de cada base | Nunca se guarda dentro de la base que protege |
+| Almacén seguro del sistema, espacio `ovimobile_pending_intents` (`PendingIntentStore`, `lib/storage/pending_intent_store.dart`) | La intención de una escritura **en línea a nivel de cuenta** sin resultado: hoy, el alta de un rancho | Una cuenta que crea su primer rancho no tiene rancho ni autorización offline, así que no puede abrir la base; y abrirla para esto daría acceso a datos de ranchos |
+
+- Una entrada por cuenta. Su nombre usa el SHA-256 de la cuenta, no el identificador. El contenido es un JSON con la versión del formato, la cuenta, el `operation_id`, la hora del primer envío, si está en duda y el borrador tal como se capturó (latitud y longitud como texto, para reenviar exactamente el mismo cuerpo). No guarda tokens ni contraseñas.
+- Se escribe antes de enviar, ya marcada como en duda: si el proceso termina con la solicitud en vuelo, al volver se consulta el acuse. Si la respuesta fue 401 o 429 y el alta nunca estuvo en duda, se reescribe como no procesada.
+- Se borra solo con un resultado final. Si el borrado falla, al volver el acuse lleva al mismo resultado sin otro envío.
+- Una entrada ilegible, de otra versión o de otra cuenta no se borra ni se ignora: la lectura queda fallida y no se ofrece «Crear rancho» en esa cuenta.
+- No añade ninguna migración ni toca el esquema de la base: no interfiere con la cola de sincronización.
+
 ### Límites de esta entrega
 
-- **No está integrada con un servidor.** OviAPI aún no implementa `ranches/` (API-011) ni el inicio de sesión real (API-006); el registro y la verificación de contactos (API-005) están en revisión y la app tampoco los usa todavía (MOB-004). `ApiRanchService` se probó contra el contrato con respuestas simuladas, no contra OviAPI. Como la aplicación arranca en la pantalla de acceso y el inicio de sesión todavía no está integrado, hoy «Crear rancho» no es alcanzable en la aplicación: solo lo recorren las pruebas de widgets.
+- **No está integrada con un servidor.** OviAPI aún no implementa `ranches/` (API-011) ni el inicio de sesión real (API-006); el registro y la verificación de contactos (API-005) están en revisión y la app tampoco los usa todavía (MOB-004). `ApiRanchService` y la consulta de acuses se probaron contra el contrato con respuestas simuladas, no contra OviAPI. Como la aplicación arranca en la pantalla de acceso y el inicio de sesión todavía no está integrado, hoy ninguna persona llega a tener sesión en la aplicación instalada: «Crear rancho» lo recorren las pruebas de widgets, que establecen la sesión después de montar la aplicación en su pantalla de acceso. El cliente HTTP va sin token por la misma razón; contra un servidor real, la consulta del acuse respondería 401 y el alta se conservaría.
 - **Huecos del contrato** (`CONTRATOS_API.md`) que impiden completar la integración y que no se resolvieron inventando campos:
   - No define cómo viaja la advertencia de coincidencia en la respuesta de `POST ranches/`. `ApiRanchService` siempre entrega «sin coincidencia»; el aviso solo se comprueba en las pruebas de widgets.
   - `POST ranches/` devuelve el rancho, pero no el vínculo ni las concesiones de quien lo creó. La app agrega el vínculo como dueño con permisos vacíos hasta que exista una consulta que los entregue.
   - El catálogo de países no existe; por eso solo se ofrece México u otro código escrito a mano.
 - **No implementado en esta entrega** (el contrato sí lo permite):
   - Cargar el vínculo propio con cada rancho. `GET R/members/` permite a cada persona leer su propio vínculo «por `me`» (`CONTRATOS_API.md`, tabla de miembros), pero la app no lo usa; además, el contrato no detalla la forma exacta de ese filtro. Por eso todavía no se carga «mis ranchos con mi perfil en cada uno» desde el servidor.
-  - Consultar el resultado de un alta en duda. Las escrituras en línea usan el mismo registro central de `operation_id` que la sincronización y `GET sync/operations/{operation_id}/` consulta el acuse del propio autor (`CONTRATOS_API.md`, ADR-005), así que es posible por contrato; aquí no se implementa y la app solo reintenta con el mismo identificador y el mismo contenido.
-- **Un alta en duda que recibe siempre 403 o 404 no tiene salida en esta versión.** Si el primer envío tuvo un resultado desconocido y los reintentos reciben de forma permanente 403 o 404 (por ejemplo, porque se retiró un permiso), el alta se conserva en duda y la persona no puede capturar otra en esa cuenta mientras la aplicación siga abierta: retirarla permitiría un segundo envío con otro identificador y, si el primero sí creó el rancho, dos ranchos. La salida correcta es consultar el acuse con `GET sync/operations/{operation_id}/`, que no está implementado (ver arriba). Como el alta vive en memoria, cerrar por completo la aplicación la descarta; en ese caso hay que revisar la lista de ranchos antes de capturar de nuevo.
-- **El alta en duda vive solo en memoria.** Sobrevive a salir del formulario y a cerrar sesión, pero si el proceso de la aplicación muere, el pendiente en memoria se pierde. Guardarlo de forma durable necesita una tabla a nivel de cuenta en la base cifrada y coordinar la versión del esquema con MOB-006; no se agrega ninguna migración en esta entrega. Si eso ocurre, la persona debe revisar su lista de ranchos antes de capturar de nuevo, porque un envío nuevo lleva otro identificador.
+  - Reintentos automáticos con espera. ADR-005 pide procesar los pendientes al recuperar la conexión, con esperas de 5, 15 y 60 segundos y luego cada 5 minutos, y respetar `Retry-After`. Aquí solo hay una consulta automática del acuse al volver con un alta en duda guardada; el reenvío, y cualquier consulta posterior, ocurren cuando la persona toca «Reintentar el envío». La aplicación no detecta que la conexión regresó, no programa esperas y no lee `Retry-After`. Un `401` conserva el alta, pero la renovación única de acceso de ADR-004 depende del inicio de sesión real, que no existe.
+- **Un alta en duda sin acuse cuyo reenvío recibe siempre 403 o 404 se queda en duda.** Si la consulta del acuse responde 404 y el reenvío de la misma operación recibe de forma permanente un 403 o un 404 (por ejemplo, porque la cuenta ya no puede crear ranchos), el alta se conserva en duda y la persona no puede capturar otra en esa cuenta: el contrato advierte que un 404 del acuse no prueba que el primer envío no siga en curso, y retirarla permitiría un segundo rancho. Cada reintento vuelve a consultar el acuse, así que si el primer envío llegó, se aplica. El contrato no define cuándo puede darse por perdido un envío sin acuse; hasta que lo haga, no se inventa un plazo.
+- **Un acuse `UNDER_REVIEW` deja el alta conservada.** El contrato no define una revisión para `POST ranches/`; si el servidor la respondiera, la aplicación no reenvía y espera a que una consulta posterior traiga el resultado.
+- **El rancho que se aplica desde un acuse lleva los datos del contenido congelado.** El acuse solo trae el identificador y la versión del recurso, no el Rancho; el nombre que se muestra es el que se envió. La advertencia de coincidencia tampoco viaja en el acuse.
+- **Un rechazo o un conflicto solo se ve en el momento.** ADR-005 pide para la cola offline que «los rechazos o conflictos sigan visibles hasta resolverse». El alta de un rancho es una escritura en línea que no pasa por esa cola: cuando su acuse (o la respuesta del envío) trae un rechazo o un conflicto, el formulario lo muestra y deja corregir, pero la intención se retira y, si la persona sale, no queda un registro local de ese resultado. El acuse sigue consultable en el servidor.
+- **Un resultado que llega con el formulario ya cerrado por un cambio de sesión no se agrega a la sesión.** Si la cuenta cambia mientras el alta está en curso, el resultado actualiza la intención de la cuenta que la envió, pero el rancho creado no se incorpora a ninguna sesión; aparecerá cuando la lista de ranchos venga del servidor (`GET ranches/`, sin integrar).
+- **Una entrada guardada ilegible no tiene salida dentro de la aplicación.** No se borra para no perder un alta en duda; «Revisar de nuevo» solo ayuda si el fallo era pasajero. Si la entrada quedó dañada o es de un formato que esta versión no entiende, la única salida hoy es borrar los datos de la aplicación, después de revisar la lista de ranchos.
+- **El área de cuenta no se oculta en la lista de aplicaciones recientes.** Queda fuera de la puerta de MOB-006, que es la que tapa el contenido en segundo plano. Solo muestra el nombre de la cuenta y, con el formulario abierto, los datos del rancho que esa misma cuenta está capturando.
+- **El almacén seguro de intenciones no se ha ejercitado en un teléfono.** `SecurePendingIntentStore` usa el mismo complemento y las mismas opciones que el almacén de claves de MOB-002, en otro espacio de nombres. Las pruebas de host usan un doble en memoria y modelan el reinicio del proceso creando otra instancia sobre el mismo almacén; no hay todavía una prueba de integración en dispositivo ni un ensayo que mate el proceso real con un alta en vuelo. Igual que con las claves de las bases, no está verificado que la entrada sobreviva al reinicio del teléfono.
+- **El alta pendiente se queda en el teléfono donde se envió.** Si la persona cambia de teléfono o desinstala la aplicación con un alta en duda, esa intención se pierde (la aplicación no hace copias de seguridad); debe revisar su lista de ranchos antes de capturar de nuevo.
 - **Un rancho recién creado no tiene autorización offline.** El vínculo se agrega como dueño con permisos vacíos y la autorización offline solo la entregará API-028 (`POST sync/authorization/` con el rancho nuevo), que no existe. Mientras tanto, con la puerta de MOB-006, crear un rancho deja la aplicación en «Acceso offline no disponible»: el rancho queda en la sesión y activo, pero no se muestra contenido ni la confirmación. Las pruebas que recorren el flujo completo usan una dependencia de prueba que simula al servidor autorizando al dueño (`ownerAuthorizedSessionNavigation`, en `test/support/ranch_fakes.dart`), y una prueba aparte comprueba el caso sin autorización.
-- **En producción no se llega a estas pantallas.** `lib/main.dart` no pasa dependencias de protección de sesión (`sessionNavigation` es `null` hasta que existan API-028 y los adaptadores nativos de reloj y desbloqueo), así que la puerta de MOB-006 bloquea toda sesión. Por la misma razón, una cuenta sin ningún vínculo autorizado no puede llegar a «Crear rancho» para dar de alta su primer rancho; la página lo permite por sí sola y así se prueba, pero en la aplicación completa depende de lo que defina API-028.
+- **Con vínculos y sin protección de sesión no hay contenido.** `lib/main.dart` no pasa dependencias de protección de sesión (`sessionNavigation` es `null` hasta que existan API-028 y los adaptadores nativos de reloj y desbloqueo), así que la puerta de MOB-006 bloquea toda sesión que tenga algún vínculo. Una cuenta sin vínculos sí llega a «Crear rancho»; después de crear su primer rancho queda, como cualquier otra, en «Acceso offline no disponible» hasta que exista esa autorización. Una cuenta que ya tiene vínculos y no tiene autorización offline tampoco llega a «Crear rancho» para dar de alta otro.
 - `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
 - No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
 
@@ -374,12 +426,15 @@ lib/auth/                       Formularios, interfaces de servicio y simulador
                                 de desarrollo (MOB-004)
 lib/config/api_config.dart      Dirección de OviAPI (--dart-define) y validación
 lib/api/                        Cliente HTTP, lector del contrato, resultados,
-                                mensajes al usuario y estado de conexión
+                                consulta de acuses, mensajes al usuario y
+                                estado de conexión
 lib/session/                    Cuenta, ranchos, vínculos y SessionController
 lib/storage/                    Almacenamiento local: apertura cifrada por
                                 cuenta, esquema y migraciones, cola y acuses,
-                                borradores, descargas y LocalStoreController
-lib/navigation/                 AppShell, barra de contexto y lista de destinos
+                                borradores, descargas, LocalStoreController y
+                                almacén de intenciones en línea pendientes
+lib/navigation/                 AppShell, área de cuenta sin vínculos, barra de
+                                contexto y lista de destinos
 lib/ranches/                    Alta de ranchos: modelos y validación, puerto
                                 RanchService, conexión con OviAPI, formulario,
                                 altas sin resultado conocido por cuenta y
@@ -394,12 +449,20 @@ lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
 test/support/fixtures.dart      Datos sintéticos y utilidades de prueba
 test/support/storage_fakes.dart Dobles del almacenamiento (SQLite sin cifrar)
 test/support/animal_fakes.dart  Doble del servicio de animales y datos sintéticos
+test/support/ranch_fakes.dart   Dobles del servicio de ranchos, incluido un
+                                servidor ficticio con registro de operaciones
+test/support/pending_intent_fakes.dart
+                                Doble en memoria del almacén de intenciones
 test/config/                    Pruebas de configuración
-test/api/                       Pruebas del cliente y del lector del contrato
-test/session/                   Pruebas del contexto de cuenta y rancho
+test/api/                       Pruebas del cliente, del lector del contrato y
+                                de la consulta de acuses
+test/session/                   Pruebas del contexto de cuenta y rancho y del
+                                área de cuenta sin vínculos
 test/ranches/                   Pruebas de los modelos de rancho, de la
                                 conexión con OviAPI (respuestas simuladas),
-                                de las altas en duda y de los avisos
+                                de las altas en duda, de la consulta del acuse
+                                antes de reenviar, de su conservación entre
+                                reinicios y de los avisos
 test/features/animals/          Pruebas de validación, modelos, borrador,
                                 conexión con OviAPI (respuestas simuladas) y
                                 altas en duda de MOB-010
@@ -407,7 +470,9 @@ test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos
 test/widgets/                   Pruebas de navegación, conexión, 360 px,
-                                accesibilidad y aviso de almacenamiento
+                                accesibilidad, aviso de almacenamiento, primer
+                                rancho desde el arranque y reinicio con un alta
+                                en duda
 test/integration/               Comprobación opcional contra un OviAPI real
 test/app_test.dart              Prueba de arranque
 test/auth_test.dart             Pruebas de acceso y verificación simulados
