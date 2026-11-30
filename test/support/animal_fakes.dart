@@ -217,7 +217,9 @@ class FakeAnimalService implements AnimalService {
   /// `detail`.
   final List<String> order = [];
 
-  /// Respuesta de la referencia del propietario.
+  /// Respuesta de la referencia del propietario. Por omisión el servidor la
+  /// entrega: es el contrato propuesto a API-016, no lo que OviAPI responde
+  /// hoy a un trabajador (ver README de MOB-010, «Propietario»).
   OwnerReferenceResult ownerReference = const OwnerReferenceLoaded(
     officialOwnerIdFixture,
   );

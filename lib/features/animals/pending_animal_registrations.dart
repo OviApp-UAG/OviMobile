@@ -103,6 +103,10 @@ class PendingAnimalRegistrations extends ChangeNotifier {
   final DateTime Function() _now;
   final List<PendingAnimalRegistration> _pending = [];
   final Map<String, Future<AnimalRegistrationResult>> _inFlight = {};
+
+  /// Altas cuyo trabajo en curso es una consulta (del acuse o de la ficha
+  /// que confirma), no un envío.
+  final Set<String> _consulting = {};
   bool _disposed = false;
 
   /// Altas en duda (incluidas las que se están enviando) de [accountId] en
@@ -134,6 +138,11 @@ class PendingAnimalRegistrations extends ChangeNotifier {
   /// Envío en curso de [operationId], o `null`.
   Future<AnimalRegistrationResult>? inFlight(String operationId) =>
       _inFlight[operationId];
+
+  /// Indica si lo que está en curso para [operationId] es la consulta de su
+  /// acuse (o de la ficha que el acuse confirma). `false` mientras se envía
+  /// o se reenvía el alta, y cuando no hay nada en curso.
+  bool isConsulting(String operationId) => _consulting.contains(operationId);
 
   /// Indica si hay un alta en duda o en curso con el folio [folio]
   /// (comparado normalizado) para esa cuenta y rancho.
@@ -193,12 +202,13 @@ class PendingAnimalRegistrations extends ChangeNotifier {
     if (pending == null || _inFlight.containsKey(operationId)) {
       throw StateError('No hay un alta de animal que reintentar.');
     }
-    return _start(
-      pending,
-      pending.inDoubt
-          ? () => _resolve(service, pending)
-          : () => _post(service, pending),
-    );
+    if (!pending.inDoubt) {
+      return _start(pending, () => _post(service, pending));
+    }
+    // Mientras dura la consulta nada sale hacia `POST R/animals/`: la
+    // interfaz lo dice con [isConsulting] desde el primer aviso.
+    _consulting.add(operationId);
+    return _start(pending, () => _resolve(service, pending));
   }
 
   Future<AnimalRegistrationResult> _send(
@@ -238,6 +248,7 @@ class PendingAnimalRegistrations extends ChangeNotifier {
       // También ante un `Error`: el alta nunca se queda «Enviando» para
       // siempre. Queda en duda y el `Error` sigue su curso.
       _inFlight.remove(pending.operationId);
+      _consulting.remove(pending.operationId);
       _apply(pending, step);
       _notify();
     }
@@ -259,7 +270,7 @@ class PendingAnimalRegistrations extends ChangeNotifier {
   );
 
   /// ADR-005, «Reintentos»: consulta el acuse antes de reenviar.
-  static Future<_Step> _resolve(
+  Future<_Step> _resolve(
     AnimalService service,
     PendingAnimalRegistration pending,
   ) async {
@@ -271,6 +282,8 @@ class PendingAnimalRegistrations extends ChangeNotifier {
         // El servidor no tiene resultado: se reenvía la misma operación. Un
         // envío anterior que siguiera en curso queda cubierto por la
         // unicidad central del identificador.
+        _consulting.remove(pending.operationId);
+        _notify();
         return _post(service, pending);
       case ReceiptLookupFailed():
         // No se sabe si el acuse existe: se conserva y no se envía nada.
@@ -317,8 +330,9 @@ class PendingAnimalRegistrations extends ChangeNotifier {
       case ApiReceiptStatus.confirmed || ApiReceiptStatus.evidencePending:
         final animalId = receipt.resourceId;
         if (animalId == null) {
-          // Canal restringido de ADR-005: el alta se aplicó, pero el acuse
-          // ya no entrega un animal que esta cuenta pueda consultar.
+          // El alta se aplicó, pero el acuse no identifica al animal:
+          // `resource_id` es anulable (ADR-005, «Acuse y estados») y el
+          // canal restringido lo omite. No se afirma por qué falta.
           return (
             result: AnimalRegistrationConfirmed(
               folio: folio,
@@ -446,7 +460,7 @@ class PendingAnimalRegistrations extends ChangeNotifier {
   );
 
   static const UserMessage _conflictReceipt = UserMessage(
-    title: 'El servidor registró el alta con un conflicto y no la aplicó.',
+    title: 'El servidor conservó la captura con un conflicto y no la aplicó.',
     action: 'Si el problema continúa, avisa a soporte.',
   );
 

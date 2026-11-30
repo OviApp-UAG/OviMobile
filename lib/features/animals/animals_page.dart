@@ -311,9 +311,9 @@ class _AnimalsViewState extends State<_AnimalsView> {
             kind: StatusKind.success,
             title: 'El servidor confirmó el alta del folio $folio.',
             message: recordWithheld
-                ? 'Tu cuenta ya no puede consultar su ficha, así que no '
-                      'aparece en esta lista. No lo captures de nuevo; si '
-                      'crees que es un error, avisa a soporte.'
+                ? 'El servidor no indicó cuál es su ficha. Búscalo en esta '
+                      'lista y no lo captures de nuevo; si no aparece, '
+                      'avisa a soporte.'
                 : 'No se pudo cargar su ficha en este momento. Búscalo en '
                       'esta lista; no lo captures de nuevo.',
           ),

@@ -80,6 +80,10 @@ abstract interface class AnimalService {
   /// La referencia la entrega el servidor; la aplicación nunca la inventa
   /// ni la deduce. Si el servidor no se la da a esta cuenta, responde
   /// [OwnerReferenceWithheld].
+  ///
+  /// DOC-002 todavía no define de dónde obtiene esta referencia una cuenta
+  /// que no es dueña: es una decisión pendiente con API-016 (ver README,
+  /// «Límites de esta entrega»).
   Future<OwnerReferenceResult> loadOwnerReference({required String ranchId});
 }
 
@@ -97,7 +101,8 @@ final class OwnerReferenceLoaded extends OwnerReferenceResult {
 }
 
 /// El servidor respondió, pero no entrega la referencia del propietario a
-/// esta cuenta (1.6.1: los campos sin permiso se omiten).
+/// esta cuenta: el Rancho llegó sin ella, o la cuenta no puede consultar el
+/// rancho (403 o 404). Reintentar no lo cambia.
 final class OwnerReferenceWithheld extends OwnerReferenceResult {
   const OwnerReferenceWithheld({this.supportReference});
 
@@ -275,9 +280,9 @@ final class AnimalRegistrationConfirmed extends AnimalRegistrationResult {
   /// Folio enviado, para decir cuál quedó registrado.
   final String folio;
 
-  /// `true`: el acuse no entrega el animal (canal restringido de ADR-005:
-  /// la cuenta ya no puede consultarlo). `false`: el acuse lo identifica,
-  /// pero la consulta de la ficha falló; aparecerá en la lista.
+  /// `true`: el acuse no identifica al animal (`resource_id` es anulable
+  /// en ADR-005 y el canal restringido lo omite); no se sabe por qué.
+  /// `false`: el acuse lo identifica, pero la consulta de la ficha falló.
   final bool recordWithheld;
   final String? supportReference;
 }

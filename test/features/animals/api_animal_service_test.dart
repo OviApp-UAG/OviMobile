@@ -654,7 +654,9 @@ void main() {
     });
   });
 
-  group('GET R/ (referencia del propietario)', () {
+  // Fuente propuesta por esta entrega y pendiente de decidir con API-016:
+  // DOC-002 no enumera `official_owner_id` en la respuesta de `GET R/`.
+  group('GET R/ (referencia del propietario, contrato propuesto)', () {
     Map<String, Object?> ranchJson({
       String id = _ranchId,
       Map<String, Object?> extra = const {},
@@ -719,11 +721,24 @@ void main() {
       },
     );
 
-    test('403, 404, 5xx y sin conexión: consulta fallida con el mensaje del '
-        'catálogo, nunca «no entregada»', () async {
+    test('403 y 404: la cuenta no puede consultar el rancho; no entregada, '
+        'sin bucle de reintentos', () async {
       for (final handler in <FutureOr<http.Response> Function(http.Request)>[
         (_) => failure(403, 'PERMISSION_DENIED'),
         (_) => failure(404, 'NOT_FOUND'),
+      ]) {
+        final result = await serviceFor(handler)
+            .loadOwnerReference(ranchId: _ranchId);
+        expect(result, isA<OwnerReferenceWithheld>());
+        expect((result as OwnerReferenceWithheld).supportReference, _requestId);
+      }
+    });
+
+    test('401, 429, 5xx y sin conexión: consulta fallida con el mensaje del '
+        'catálogo, nunca «no entregada»', () async {
+      for (final handler in <FutureOr<http.Response> Function(http.Request)>[
+        (_) => failure(401, 'AUTHENTICATION_REQUIRED'),
+        (_) => failure(429, 'RATE_LIMITED'),
         (_) => failure(503, 'SERVICE_UNAVAILABLE'),
         (_) => throw http.ClientException('sin conexión ficticia'),
       ]) {

@@ -459,10 +459,49 @@ void main() {
     final item = await inDoubt();
     final resolving = retry(item);
     expect(pending.inFlight(item.operationId), isNotNull);
+    expect(pending.isConsulting(item.operationId), isTrue);
     expect(() => retry(item), throwsStateError);
     expect(pending.folioAwaitingResult(_account, _ranch, 'OV-010'), isTrue);
     await resolving;
     expect(pending.inFlight(item.operationId), isNull);
+    expect(pending.isConsulting(item.operationId), isFalse);
+  });
+
+  test('isConsulting distingue la consulta del reenvío: tras un 404 del '
+      'acuse, lo que está en curso es un envío', () async {
+    final item = await inDoubt(applied: false);
+    final phases = <String>[];
+    pending.addListener(() {
+      if (pending.inFlight(item.operationId) != null) {
+        final phase = pending.isConsulting(item.operationId)
+            ? 'consulta'
+            : 'envío';
+        if (phases.isEmpty || phases.last != phase) phases.add(phase);
+      }
+    });
+    await retry(item);
+    expect(phases, ['consulta', 'envío']);
+    expect(service.order, ['register', 'lookup', 'register']);
+    expect(pending.isConsulting(item.operationId), isFalse);
+  });
+
+  test('un envío nuevo o el reenvío de un alta que no se procesó nunca '
+      'cuentan como consulta', () async {
+    service.registerResults.add(_unauthorized);
+    final consulted = <bool>[];
+    pending.addListener(() {
+      for (final entry in pending.pendingFor(_account, _ranch)) {
+        consulted.add(pending.isConsulting(entry.operationId));
+      }
+    });
+    await pending.register(
+      service,
+      accountId: _account,
+      ranchId: _ranch,
+      draft: completeDraft(),
+    );
+    await retry(pending.pendingFor(_account, _ranch).single);
+    expect(consulted, isNot(contains(true)));
   });
 
   test('settles: un acuse confirmado sin ficha termina y una consulta '

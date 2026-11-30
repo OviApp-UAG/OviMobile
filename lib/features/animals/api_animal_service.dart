@@ -22,9 +22,13 @@ String animalsPath(String ranchId) =>
 /// Ruta del rancho [ranchId] (`GET R/`), relativa a `/api/v1/`.
 String ranchPath(String ranchId) => 'ranches/${Uri.encodeComponent(ranchId)}/';
 
-/// Campo del Rancho con la referencia de su dueño oficial
-/// (`MODELO_DE_DATOS.md`: `Rancho.official_owner_id`). El servidor lo omite
-/// a quien no puede recibirlo (1.6.1: «campos sin permiso se omiten»).
+/// Campo del Rancho con la referencia de su dueño oficial.
+///
+/// Es un atributo de `MODELO_DE_DATOS.md` (`Rancho.official_owner_id`), no
+/// un campo que DOC-002 enumere en la respuesta de `GET R/` (1.6.2, tipo
+/// Rancho). Leerlo aquí es una propuesta de esta entrega, pendiente de
+/// decidir con API-016: el contrato no define de dónde obtiene el
+/// propietario una cuenta que no es dueña.
 const String officialOwnerField = 'official_owner_id';
 
 /// Consulta y registra animales con [ApiClient]. No reintenta por su cuenta.
@@ -41,11 +45,13 @@ final class ApiAnimalService implements AnimalService {
   Future<ReceiptLookupResult> lookupRegistration(String operationId) =>
       _receipts.lookup(operationId);
 
-  /// Lee la referencia del dueño oficial en `GET R/`.
+  /// Lee la referencia del dueño oficial en `GET R/` (ver
+  /// [officialOwnerField]: fuente propuesta, no definida por DOC-002).
   ///
   /// La referencia solo vale si viene del rancho consultado y con forma de
-  /// identificador. Si el Rancho llega sin ese campo, el servidor no se la
-  /// entrega a esta cuenta: [OwnerReferenceWithheld].
+  /// identificador. Si el Rancho llega sin ese campo, o la cuenta no puede
+  /// consultar el rancho (403 o 404), el servidor no se la entrega a esta
+  /// cuenta: [OwnerReferenceWithheld].
   @override
   Future<OwnerReferenceResult> loadOwnerReference({
     required String ranchId,
@@ -65,6 +71,9 @@ final class ApiAnimalService implements AnimalService {
         return OwnerReferenceLoaded(owner as String);
       case ApiSuccess():
         break;
+      // Denegación o rancho fuera del ámbito: reintentar daría lo mismo.
+      case ApiNormalizedError(statusCode: 403 || 404):
+        return OwnerReferenceWithheld(supportReference: result.requestId);
       case ApiFailure():
         return OwnerReferenceFailed(
           message: describeApiFailure(result),

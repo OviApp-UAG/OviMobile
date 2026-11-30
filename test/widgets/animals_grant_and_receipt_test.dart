@@ -6,7 +6,13 @@
 // - ADR-005, «Reintentos»: un alta en duda consulta primero su acuse; si el
 //   servidor ya registró el animal, se recupera su ficha sin otro envío, y
 //   si la consulta falla el pendiente se conserva.
-// Servicio simulado: no es una prueba de integración con OviAPI.
+// Servicio simulado: no es una prueba de integración con OviAPI. El doble
+// entrega por omisión la referencia del propietario a una cuenta que no es
+// dueña: es el contrato propuesto a API-016 (`official_owner_id` en `GET
+// R/`), no lo que OviAPI responde hoy a un trabajador; ese caso es la
+// prueba «el servidor no entrega la referencia del propietario».
+
+import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -250,6 +256,111 @@ void main() {
       expect(find.widgetWithText(TextField, 'Folio'), findsOneWidget);
     });
 
+    testWidgets('trabajador que retoma un alta rechazada cuando el servidor '
+        'ya no entrega la referencia: no hay formulario ni envío con la '
+        'referencia anterior', (tester) async {
+      final service = FakeAnimalService()..registerResults.add(lostResponse);
+      await _pump(tester, service: service);
+      await _openRegisterForm(tester);
+      await fillCompleteForm(
+        tester,
+        ownerLabel: ownerOfRanchLabel(ranchOne.name),
+      );
+      await tapRegisterSubmit(tester);
+      expect(find.text(animalOutcomeUnknownTitle), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Salir'));
+      await tester.pumpAndSettle();
+
+      // Al retomarla, el servidor ya no entrega la referencia y el acuse
+      // dice que el alta se rechazó por un dato.
+      service.ownerReference = const OwnerReferenceWithheld();
+      service.lookupResults.add(
+        animalReceipt(
+          service.registerCalls.single.operationId,
+          resourceId: null,
+          status: ApiReceiptStatus.rejected,
+          error: const ReceiptError(
+            code: 'VALIDATION_ERROR',
+            message: 'Los datos no son válidos.',
+            details: [],
+          ),
+        ),
+      );
+      await scrollIntoView(tester, find.text('Reintentar'));
+      await tester.tap(find.text('Reintentar'));
+      await tester.pumpAndSettle();
+      await tapRegisterSubmit(tester);
+
+      expect(service.registerCalls, hasLength(1));
+      expect(
+        find.text('El animal no se registró. Revisa los datos.'),
+        findsOneWidget,
+      );
+      expect(find.text(ownerReferenceWithheldTitle), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(registerSubmit(), findsNothing);
+      expectNoFixtureUuidVisible();
+    });
+
+    testWidgets('trabajador que corrige un alta rechazada cuando el dueño '
+        'oficial cambió: la confirmación del propietario se pide de nuevo', (
+      tester,
+    ) async {
+      const otherOwner = '5e6f7081-0002-4e5f-9a61-000000000041';
+      final service = FakeAnimalService()..registerResults.add(lostResponse);
+      await _pump(tester, service: service);
+      await _openRegisterForm(tester);
+      await fillCompleteForm(
+        tester,
+        ownerLabel: ownerOfRanchLabel(ranchOne.name),
+      );
+      await tapRegisterSubmit(tester);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Salir'));
+      await tester.pumpAndSettle();
+
+      service.ownerReference = const OwnerReferenceLoaded(otherOwner);
+      service.lookupResults.add(
+        animalReceipt(
+          service.registerCalls.single.operationId,
+          resourceId: null,
+          status: ApiReceiptStatus.rejected,
+          error: const ReceiptError(
+            code: 'VALIDATION_ERROR',
+            message: 'Los datos no son válidos.',
+            details: [],
+          ),
+        ),
+      );
+      await scrollIntoView(tester, find.text('Reintentar'));
+      await tester.tap(find.text('Reintentar'));
+      await tester.pumpAndSettle();
+      await tapRegisterSubmit(tester);
+
+      final owner = find.widgetWithText(
+        CheckboxListTile,
+        ownerOfRanchLabel(ranchOne.name),
+      );
+      await scrollIntoView(tester, owner);
+      expect(tester.widget<CheckboxListTile>(owner).value, isFalse);
+      await tapRegisterSubmit(tester);
+      expect(service.registerCalls, hasLength(1));
+
+      await scrollIntoView(tester, owner);
+      await tester.tap(owner);
+      await tester.pump();
+      await tapRegisterSubmit(tester);
+      expect(service.registerCalls, hasLength(2));
+      expect(service.registerCalls.last.draft.ownerId, otherOwner);
+      expect(
+        service.registerCalls.last.operationId,
+        isNot(service.registerCalls.first.operationId),
+      );
+    });
+
     testWidgets('alta en duda de un trabajador: los datos enviados nombran '
         'al dueño oficial, sin identificadores', (tester) async {
       final service = FakeAnimalService()..registerResults.add(lostResponse);
@@ -485,6 +596,71 @@ void main() {
       expect(find.text(animalBackToListLabel), findsOneWidget);
       expect(find.text(animalRetrySubmitLabel), findsNothing);
       expect(find.textContaining('no se registró'), findsNothing);
+    });
+
+    testWidgets('mientras se consulta el acuse el botón dice '
+        '«Consultando…»; mientras se reenvía tras un 404, «Enviando…»', (
+      tester,
+    ) async {
+      final service = _SlowLookupService()..registerResults.add(lostResponse);
+      await _pump(tester, service: service, profile: 'OWNER');
+      await _openRegisterForm(tester);
+      await fillCompleteForm(tester);
+      await tapRegisterSubmit(tester);
+
+      // Sin acuse: tras la consulta se reenvía, y ese envío queda en vuelo.
+      service.lookupResults.add(const ReceiptAbsent());
+      final resend = Completer<AnimalRegistrationResult>();
+      service.pendingRegistration = resend;
+      await scrollIntoView(tester, registerSubmit());
+      await tester.tap(registerSubmit());
+      await tester.pump();
+      expect(find.text(animalConsultingLabel), findsOneWidget);
+      expect(find.text('Enviando…'), findsNothing);
+      expect(service.registerCalls, hasLength(1));
+
+      service.release();
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pump();
+      expect(service.registerCalls, hasLength(2));
+      expect(find.text('Enviando…'), findsOneWidget);
+      expect(find.text(animalConsultingLabel), findsNothing);
+
+      resend.complete(
+        AnimalRegistered(
+          animal: registeredFrom(service.registerCalls.last.draft),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(RegisterAnimalPage), findsNothing);
+    });
+
+    testWidgets('acuse confirmado sin animal: se confirma el alta sin '
+        'afirmar por qué falta la ficha', (tester) async {
+      final service = await _pump(tester, profile: 'OWNER');
+      await _loseResponseAndLeave(tester, service);
+      service.lookupResults.add(
+        animalReceipt(
+          service.registerCalls.single.operationId,
+          resourceId: null,
+        ),
+      );
+      await scrollIntoView(tester, find.text('Reintentar'));
+      await tester.tap(find.text('Reintentar'));
+      await tester.pumpAndSettle();
+      await tapRegisterSubmit(tester);
+
+      expect(service.registerCalls, hasLength(1));
+      expect(service.detailCalls, isEmpty);
+      await scrollIntoView(
+        tester,
+        find.text('El servidor confirmó el alta del folio OV-010.'),
+      );
+      expect(
+        find.textContaining('El servidor no indicó cuál es su ficha'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('ya no puede consultar'), findsNothing);
     });
 
     testWidgets('mientras se consulta, el botón dice «Consultando…»', (

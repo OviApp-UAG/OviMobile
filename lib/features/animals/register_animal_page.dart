@@ -27,6 +27,11 @@ const String animalBackToListLabel = 'Volver a la lista';
 /// consulta primero su acuse (ADR-005); si no se procesó, la reenvía.
 const String animalRetrySubmitLabel = 'Reintentar el envío';
 
+/// Texto del botón mientras se consulta el acuse de un alta en duda (o la
+/// ficha que el acuse confirma). Mientras se envía o reenvía dice
+/// «Enviando…».
+const String animalConsultingLabel = 'Consultando…';
+
 /// Texto de la confirmación del propietario para una cuenta que no es dueña
 /// del rancho [ranchName].
 String ownerOfRanchLabel(String ranchName) =>
@@ -169,10 +174,6 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
   OwnerReferenceResult? _ownerReference;
   bool _ownerLoading = false;
 
-  /// Propietario de un borrador ya enviado que se vuelve a mostrar para
-  /// corregirlo.
-  String? _sentOwnerId;
-
   /// Cambia para reconstruir las listas con otro valor inicial (al volver a
   /// cargar un borrador rechazado).
   int _formGeneration = 0;
@@ -249,12 +250,13 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
   }
 
   /// `propietario_id` que se enviará si la persona lo confirma, o `null` si
-  /// esta cuenta todavía no tiene una referencia autorizada.
+  /// esta cuenta no tiene una referencia vigente entregada por el servidor.
+  /// Nunca se reutiliza la de un envío anterior.
   String? get _ownerCandidate {
     if (widget.accountIsOwner) return widget.accountId;
     return switch (_ownerReference) {
       OwnerReferenceLoaded(:final ownerId) => ownerId,
-      _ => _sentOwnerId,
+      _ => null,
     };
   }
 
@@ -278,6 +280,9 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
     setState(() {
       _ownerLoading = false;
       _ownerReference = result;
+      // La confirmación vale para la referencia que se tenía a la vista: si
+      // llega otra, se pide de nuevo.
+      _ownerConfirmed = false;
     });
   }
 
@@ -380,8 +385,9 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
     _weightReason.text = draft.weightReason;
     _mother.load(draft.mother);
     _father.load(draft.father);
-    _sentOwnerId = draft.ownerId;
-    _ownerConfirmed = draft.ownerId != null && _ownerCandidate != null;
+    // La confirmación del propietario se conserva solo si la referencia
+    // enviada es la vigente; si cambió o ya no se entrega, se pide de nuevo.
+    _ownerConfirmed = draft.ownerId != null && draft.ownerId == _ownerCandidate;
     _formGeneration++;
   }
 
@@ -979,7 +985,7 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
             : Icon(frozen ? Icons.refresh : Icons.add),
         label: Text(
           _submitting
-              ? (consulting ? 'Consultando…' : 'Enviando…')
+              ? (consulting ? animalConsultingLabel : 'Enviando…')
               : (frozen ? animalRetrySubmitLabel : registerAnimalLabel),
         ),
       );
@@ -1086,7 +1092,10 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
     if (!_submitting) ...[_frozenNotice(pending), const SizedBox(height: 16)],
     ..._sentData(pending.draft),
     const SizedBox(height: 16),
-    _submitButton(frozen: true, consulting: pending.inDoubt),
+    _submitButton(
+      frozen: true,
+      consulting: widget.registrations.isConsulting(pending.operationId),
+    ),
   ];
 
   /// Datos de [draft] tal como se enviaron, en solo lectura.
@@ -1186,7 +1195,23 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
           ),
       ];
     }
-    if (_ownerCandidate == null) return _ownerReferenceView();
+    if (_ownerCandidate == null) {
+      // Sin referencia vigente no hay formulario; un aviso previo (por
+      // ejemplo, el rechazo que reabrió la captura) no se pierde.
+      return [
+        if (notice != null) ...[
+          StatusPanel(
+            kind: notice.kind,
+            title: notice.title,
+            message: notice.message,
+            supportReference: notice.supportReference,
+            liveRegion: true,
+          ),
+          const SizedBox(height: 16),
+        ],
+        ..._ownerReferenceView(),
+      ];
+    }
     final summary = _pendingSummary();
     return [
       if (notice != null) ...[
@@ -1461,7 +1486,8 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
             'Registrar un animal exige indicar a su propietario. Tu vínculo '
             'con ${widget.ranchName} incluye registrar animales, pero el '
             'servidor no entregó a tu cuenta la referencia del dueño del '
-            'rancho. Pide al dueño que lo registre o avisa a soporte.',
+            'rancho. Mientras tanto, pide al dueño que lo registre; si '
+            'crees que es un error, avisa a soporte.',
         supportReference: supportReference,
         liveRegion: true,
       ),
