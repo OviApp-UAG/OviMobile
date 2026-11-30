@@ -231,15 +231,50 @@ void main() {
     expect(state.activeMembership?.permissions, isEmpty);
     expect(state.effectivePermissions, isEmpty);
 
-    // Toda la aplicación queda en la página de MOB-006: sin desbloqueo, sin
-    // contenido del rancho anterior y sin la confirmación del alta.
+    // Toda la aplicación queda en la página de MOB-006: sin desbloqueo y
+    // sin contenido del rancho anterior.
     expect(find.text('Acceso offline no disponible'), findsOneWidget);
     expect(find.text('Desbloquear'), findsNothing);
     expect(find.text('Cuenta y rancho'), findsNothing);
     expect(find.textContaining('Rancho activo'), findsNothing);
+    expect(find.textContaining(ranchOne.name), findsNothing);
+    expect(find.text(coincidenceTitle), findsNothing);
+
+    // La confirmación dice solo lo que sí pasó: el rancho se creó. No dice
+    // que la persona ya trabaja en él ni la manda a «Cuenta y rancho».
+    expect(
+      find.text(ranchCreatedWithoutAccessTitle(newRanchName)),
+      findsOneWidget,
+    );
+    expect(find.text(ranchCreatedWithoutAccessMessage), findsOneWidget);
     expect(find.textContaining('Rancho creado'), findsNothing);
     expect(find.textContaining('Ahora trabajas en'), findsNothing);
-    expect(find.text(coincidenceTitle), findsNothing);
+    expect(find.textContaining('«Cuenta y rancho»'), findsNothing);
+  });
+
+  testWidgets('cambiar a un rancho sin autorización offline no anuncia el '
+      'cambio en «Acceso offline no disponible»', (tester) async {
+    final session = SessionController()
+      ..establish(
+        account: fakeAccount,
+        memberships: [
+          membership(ranchOne, permissions: {'PERMISO_PRUEBA_A'}),
+          // Sin permisos: la dependencia de prueba no lo autoriza offline.
+          membership(ranchTwo, profile: 'WORKER', permissions: const {}),
+        ],
+        activeRanchId: ranchOne.id,
+      );
+    addTearDown(session.dispose);
+    await pumpOviApp(tester, session: session);
+    await openAccountTab(tester);
+
+    await tester.tap(find.text(ranchTwo.name));
+    await tester.pumpAndSettle();
+
+    expect((session.state as ActiveSession).activeRanch?.id, ranchTwo.id);
+    expect(find.text('Acceso offline no disponible'), findsOneWidget);
+    expect(find.textContaining('Ahora trabajas en'), findsNothing);
+    expect(find.text(ranchChangeNoticeDismissLabel), findsNothing);
   });
 
   testWidgets('cuenta sin ranchos puede crear el primero', (tester) async {

@@ -242,9 +242,7 @@ class _OviAppState extends State<OviApp> {
                             final identity = _navigation.identity;
                             final permission = _navigation.shellPermission;
                             if (identity == null || permission == null) {
-                              return const OfflineAccessBlockedPage(
-                                status: OfflineAccessStatus.unverifiable,
-                              );
+                              return const _UnverifiableAccess();
                             }
                             return SessionProtectionGate(
                               controller: _navigation.protection,
@@ -274,6 +272,44 @@ class _OviAppState extends State<OviApp> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// «Acceso offline no disponible» para una sesión con vínculos y sin
+/// autorización offline que verificar.
+///
+/// Es donde queda la cuenta que acaba de crear un rancho mientras ese rancho
+/// no tenga autorización offline (API-028). La confirmación del alta, con su
+/// advertencia de coincidencia si la hubo, se muestra aquí: de otro modo la
+/// persona no sabría que el rancho se creó y podría capturarlo de nuevo. Usa
+/// el texto del aviso para este caso ([RanchChangeNotice.withoutAccess]),
+/// que no dice que ya trabaja en el rancho; un aviso sin ese texto (un
+/// cambio de rancho) no se muestra. El aviso solo informa; no monta
+/// contenido de ningún rancho ni concede permisos. Sigue pendiente hasta que
+/// la persona lo descarta, así que si después hay acceso, el inicio todavía
+/// lo entrega.
+class _UnverifiableAccess extends StatefulWidget {
+  const _UnverifiableAccess();
+
+  @override
+  State<_UnverifiableAccess> createState() => _UnverifiableAccessState();
+}
+
+class _UnverifiableAccessState extends State<_UnverifiableAccess> {
+  @override
+  Widget build(BuildContext context) {
+    final notices = RanchChangeNoticesScope.maybeOf(context);
+    final notice = notices?.peek();
+    return OfflineAccessBlockedPage(
+      status: OfflineAccessStatus.unverifiable,
+      notice: notice == null || notice.withoutAccess == null
+          ? null
+          : RanchChangeNoticePanel(
+              notice: notice,
+              withoutAccess: true,
+              onDismiss: () => setState(() => notices!.withdraw(notice)),
+            ),
     );
   }
 }

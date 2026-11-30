@@ -5,7 +5,11 @@
 /// el navegador: la página que hizo el cambio y su `ScaffoldMessenger` se
 /// destruyen. Por eso la confirmación no puede vivir en esa página: se
 /// guarda aquí, fuera del `MaterialApp`, y la muestra el inicio después de
-/// desbloquear.
+/// desbloquear. Si la sesión nueva no tiene autorización offline y la
+/// aplicación queda en «Acceso offline no disponible», esa pantalla muestra
+/// la versión del aviso para ese caso ([RanchChangeNotice.withoutAccess],
+/// con [RanchChangeNotices.peek]): la persona siempre se entera de que su
+/// rancho se creó, sin leer que ya trabaja en él.
 ///
 /// Reglas:
 /// - Se guarda a lo sumo un aviso, ligado a la cuenta y al rancho que
@@ -44,6 +48,7 @@ final class RanchChangeNotice {
     required this.ranchId,
     required this.title,
     required this.message,
+    this.withoutAccess,
     this.possibleCoincidence = false,
   });
 
@@ -55,6 +60,15 @@ final class RanchChangeNotice {
 
   final String title;
   final String message;
+
+  /// Lo que se dice en lugar de [title] y [message] cuando la aplicación no
+  /// puede mostrar el rancho («Acceso offline no disponible»). Ahí no es
+  /// cierto que la persona ya trabaje en él ni que pueda ir a «Cuenta y
+  /// rancho», así que el texto solo confirma lo que sí pasó.
+  ///
+  /// `null` si el aviso no tiene nada que decir en ese caso (un cambio de
+  /// rancho): entonces esa pantalla no lo muestra.
+  final ({String title, String message})? withoutAccess;
 
   /// El alta vino con advertencia de posible coincidencia con otro rancho
   /// (REGLAS_DE_NEGOCIO 2.4). La advertencia no lleva datos del otro rancho.
@@ -82,7 +96,8 @@ class RanchChangeNotices {
   }
 
   /// Retira [notice] si sigue pendiente; por ejemplo, porque el cambio que
-  /// confirmaba no se aplicó.
+  /// confirmaba no se aplicó o porque la persona ya lo descartó en la
+  /// pantalla de acceso bloqueado.
   void withdraw(RanchChangeNotice notice) {
     if (identical(_pending, notice)) {
       _pending = null;
@@ -98,6 +113,17 @@ class RanchChangeNotices {
     }
     _pending = null;
     return notice;
+  }
+
+  /// El aviso de la sesión actual, sin consumirlo, o `null`.
+  ///
+  /// Lo usa la pantalla de acceso bloqueado: ahí la confirmación se muestra
+  /// pero sigue pendiente, para que el inicio la entregue si después hay
+  /// acceso. Quien la muestra la retira con [withdraw] cuando la persona la
+  /// descarta.
+  RanchChangeNotice? peek() {
+    final notice = _pending;
+    return notice != null && _matches(notice) ? notice : null;
   }
 
   bool _matches(RanchChangeNotice notice) {
@@ -148,21 +174,27 @@ class RanchChangeNoticePanel extends StatelessWidget {
     super.key,
     required this.notice,
     required this.onDismiss,
+    this.withoutAccess = false,
   });
 
   final RanchChangeNotice notice;
   final VoidCallback onDismiss;
 
+  /// Muestra [RanchChangeNotice.withoutAccess] en lugar del título y el
+  /// mensaje normales. Solo para avisos que lo traen.
+  final bool withoutAccess;
+
   @override
   Widget build(BuildContext context) {
     final coincidence = notice.possibleCoincidence;
+    final text = withoutAccess ? notice.withoutAccess : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         StatusPanel(
           kind: StatusKind.success,
-          title: notice.title,
-          message: notice.message,
+          title: text?.title ?? notice.title,
+          message: text?.message ?? notice.message,
           liveRegion: true,
           actionLabel: coincidence ? null : ranchChangeNoticeDismissLabel,
           actionIcon: Icons.check,

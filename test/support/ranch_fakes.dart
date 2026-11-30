@@ -41,11 +41,20 @@ final class FakeRanchService implements RanchService {
   /// La consulta del acuse lanza, como no debería hacerlo.
   bool lookupThrows = false;
 
+  /// Si no es `null`, la siguiente consulta del acuse espera a que se
+  /// complete.
+  Completer<ReceiptLookupResult>? pendingLookup;
+
   @override
   Future<ReceiptLookupResult> lookupCreation(String operationId) async {
     lookups.add(operationId);
     order.add('lookup');
     if (lookupThrows) throw Exception('fallo ficticio');
+    final waiting = pendingLookup;
+    if (waiting != null) {
+      pendingLookup = null;
+      return waiting.future;
+    }
     return receipts.isNotEmpty ? receipts.removeAt(0) : const ReceiptAbsent();
   }
 

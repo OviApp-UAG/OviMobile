@@ -21,6 +21,18 @@ const String pendingCreationTitle =
 const String pendingNotProcessedTitle =
     'Hay un alta de rancho pendiente de reenviar';
 
+/// Título de la confirmación de un alta cuando la aplicación todavía no
+/// puede mostrar el rancho [name] («Acceso offline no disponible»).
+String ranchCreatedWithoutAccessTitle(String name) =>
+    'El rancho $name se creó.';
+
+/// Mensaje de esa confirmación. No dice que la persona ya trabaja en el
+/// rancho ni la manda a una sección que no puede abrir.
+const String ranchCreatedWithoutAccessMessage =
+    'Quedaste como dueño responsable. Todavía no puedes trabajar en él '
+    'desde este teléfono porque falta validar el acceso. No lo captures de '
+    'nuevo.';
+
 /// Etiqueta del botón que lleva a reintentar el alta conservada.
 const String pendingCreationAction = 'Reintentar el alta';
 
@@ -127,13 +139,23 @@ class _SessionViewState extends State<_SessionView> {
         !creations.awaitsReturnCheck(accountId)) {
       return;
     }
+    // Se capturan antes de esperar: si la persona sale de «Cuenta y rancho»
+    // mientras se consulta, el rancho confirmado se incorpora igual. La
+    // intención ya salió del teléfono y nada más volvería a traerlo.
+    final controller = widget.controller;
+    final notices = _notices;
     Future<void>.microtask(() async {
       final created = await creations.checkOnReturn(
         service,
         accountId: accountId,
       );
-      if (created != null && mounted) {
-        _applyCreated(created, accountId);
+      if (created != null) {
+        _applyCreated(
+          created,
+          accountId,
+          controller: controller,
+          notices: notices,
+        );
       }
     });
   }
@@ -176,15 +198,26 @@ class _SessionViewState extends State<_SessionView> {
       ),
     );
     if (result != null && mounted) {
-      _applyCreated(result, accountId);
+      _applyCreated(
+        result,
+        accountId,
+        controller: widget.controller,
+        notices: _notices,
+      );
     }
   }
 
   /// Incorpora a la sesión el rancho que [accountId] creó, venga de la
   /// respuesta del alta o de su acuse.
-  void _applyCreated(RanchCreated result, String accountId) {
-    final controller = widget.controller;
-    final notices = _notices;
+  ///
+  /// [controller] y [notices] llegan como argumentos porque la consulta al
+  /// volver puede terminar con esta vista ya desmontada.
+  void _applyCreated(
+    RanchCreated result,
+    String accountId, {
+    required SessionController controller,
+    required RanchChangeNotices? notices,
+  }) {
     final current = controller.state;
     if (current is! ActiveSession ||
         current.account.id != accountId ||
@@ -204,6 +237,10 @@ class _SessionViewState extends State<_SessionView> {
       message:
           'Quedaste como dueño responsable. Puedes cambiar de rancho '
           'cuando quieras en «Cuenta y rancho».',
+      withoutAccess: (
+        title: ranchCreatedWithoutAccessTitle(result.ranch.name),
+        message: ranchCreatedWithoutAccessMessage,
+      ),
       possibleCoincidence: result.possibleCoincidence,
     );
     notices?.post(notice);
@@ -223,8 +260,11 @@ class _SessionViewState extends State<_SessionView> {
       activate: true,
     );
     if (!added) {
-      // La sesión no cambió: esta página sigue a la vista y lo avisa aquí.
+      // La sesión no cambió: si esta página sigue a la vista, lo avisa aquí.
       notices?.withdraw(notice);
+      if (!mounted) {
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(

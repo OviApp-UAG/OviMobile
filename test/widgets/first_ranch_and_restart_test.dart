@@ -22,7 +22,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/navigation/account_only_shell.dart';
 import 'package:ovimobile/pages/account_ranch_page.dart';
+import 'package:ovimobile/api/operation_receipts.dart';
 import 'package:ovimobile/ranches/create_ranch_page.dart';
+import 'package:ovimobile/ranches/ranch_change_notices.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
@@ -35,9 +37,20 @@ import '../support/fixtures.dart';
 import '../support/pending_intent_fakes.dart';
 import '../support/ranch_fakes.dart';
 import 'account_ranch_creation_test.dart'
-    show createRanchButton, createRanchFromAccount, createdTitle;
+    show
+        createRanchButton,
+        createRanchFromAccount,
+        createdTitle,
+        openAccountTab,
+        startCreationAndLeave,
+        unknownOutcome;
 
 const _newAccount = Account(id: 'cuenta-nueva', name: 'Persona Nueva Ficticia');
+
+/// Confirmación del alta en «Acceso offline no disponible».
+final String _createdWithoutAccess = ranchCreatedWithoutAccessTitle(
+  newRanchName,
+);
 
 /// Monta la aplicación como arranca en el teléfono: en la pantalla de acceso.
 Future<void> pumpFromStart(
@@ -155,6 +168,67 @@ void main() {
       expect(find.text('Acceso offline no disponible'), findsOneWidget);
       expect(find.byType(AccountOnlyShell), findsNothing);
       expect(find.byType(NavigationBar), findsNothing);
+
+      // La persona sí se entera de que su rancho se creó: la confirmación
+      // se muestra en esa misma pantalla hasta que la descarta, sin decir
+      // que ya trabaja en él.
+      expect(find.text(_createdWithoutAccess), findsOneWidget);
+      expect(find.text(ranchCreatedWithoutAccessMessage), findsOneWidget);
+      expect(find.textContaining('Ahora trabajas en'), findsNothing);
+      await tester.tap(find.text(ranchChangeNoticeDismissLabel));
+      await tester.pumpAndSettle();
+      expect(find.text(_createdWithoutAccess), findsNothing);
+      expect(find.text('Acceso offline no disponible'), findsOneWidget);
+    });
+
+    testWidgets('sin autorización para el rancho nuevo, la advertencia de '
+        'coincidencia también se muestra y no revela el otro rancho', (
+      tester,
+    ) async {
+      final session = SessionController();
+      addTearDown(session.dispose);
+      final service = FakeRanchService()
+        ..results.add(
+          createdFrom(draftNamed(newRanchName), possibleCoincidence: true),
+        );
+      await pumpFromStart(tester, session: session, service: service);
+
+      await signInNewAccount(tester, session);
+      await createRanchFromAccount(tester);
+
+      expect(find.text('Acceso offline no disponible'), findsOneWidget);
+      expect(find.text(_createdWithoutAccess), findsOneWidget);
+      expect(find.text(coincidenceTitle), findsOneWidget);
+      expect(find.text(coincidenceMessage), findsOneWidget);
+      await tester.tap(find.text(ranchChangeNoticeDismissLabel));
+      await tester.pumpAndSettle();
+      expect(find.text(coincidenceTitle), findsNothing);
+      expect(find.text(_createdWithoutAccess), findsNothing);
+    });
+
+    testWidgets('una cuenta con vínculos y sin autorización no recibe la '
+        'confirmación de otra cuenta', (tester) async {
+      final session = SessionController();
+      addTearDown(session.dispose);
+      await pumpFromStart(
+        tester,
+        session: session,
+        service: FakeRanchService(),
+      );
+      await signInNewAccount(tester, session);
+      await createRanchFromAccount(tester);
+      expect(find.text(_createdWithoutAccess), findsOneWidget);
+
+      session.establish(
+        account: fakeAccount,
+        memberships: [membership(ranchOne)],
+        activeRanchId: ranchOne.id,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Acceso offline no disponible'), findsOneWidget);
+      expect(find.textContaining(newRanchName), findsNothing);
+      expect(find.text(ranchChangeNoticeDismissLabel), findsNothing);
     });
 
     testWidgets('el área de cuenta no da acceso a expedientes: sin '
@@ -512,6 +586,152 @@ void main() {
       await tapSubmit(tester);
       expect(server.posts, hasLength(1));
       expectCreatedFromReceipt(session);
+      expect(phone.entries, isEmpty);
+    });
+
+    testWidgets('al volver sin autorización offline para el rancho nuevo, '
+        'el acuse se aplica y la confirmación se ve en la pantalla de acceso', (
+      tester,
+    ) async {
+      final phone = MemoryPendingIntentStore();
+      final server = FakeRanchServer()..loseNextResponse = true;
+      await sendLoseAnswerAndDie(tester, server: server, phone: phone);
+
+      // Proceso nuevo como arranca hoy lib/main.dart: sin protección de
+      // sesión ni autorización offline (API-028).
+      final session = SessionController();
+      addTearDown(session.dispose);
+      await pumpFromStart(
+        tester,
+        session: session,
+        service: server,
+        phone: phone,
+      );
+      await signInNewAccount(tester, session);
+
+      expect(server.posts, hasLength(1));
+      expectCreatedFromReceipt(session);
+      expect(find.text('Acceso offline no disponible'), findsOneWidget);
+      expect(find.text(_createdWithoutAccess), findsOneWidget);
+      expect(phone.entries, isEmpty);
+    });
+
+    testWidgets('si la persona sale de «Cuenta y rancho» mientras se '
+        'consulta el acuse, el rancho confirmado entra a la sesión igual', (
+      tester,
+    ) async {
+      final phone = MemoryPendingIntentStore();
+      final service = FakeRanchService()..results.add(unknownOutcome);
+
+      // Primer proceso: una cuenta con ranchos deja un alta en duda.
+      final first = twoRanchSession();
+      addTearDown(first.dispose);
+      await pumpOviApp(
+        tester,
+        session: first,
+        ranchService: service,
+        pendingIntentStore: phone,
+      );
+      await openAccountTab(tester);
+      await startCreationAndLeave(tester);
+      final operationId = service.calls.single.operationId;
+      expect(phone.entries, hasLength(1));
+      await stopProcess(tester);
+
+      // Proceso nuevo: la consulta del acuse tarda en responder.
+      final lookup = Completer<ReceiptLookupResult>();
+      service.pendingLookup = lookup;
+      final session = twoRanchSession();
+      addTearDown(session.dispose);
+      await pumpOviApp(
+        tester,
+        session: session,
+        ranchService: service,
+        pendingIntentStore: phone,
+        sessionNavigation: ownerAuthorizedSessionNavigation(session),
+      );
+      await openAccountTab(tester);
+      expect(service.lookups, [operationId]);
+
+      // La persona se va a «Inicio» antes de que llegue la respuesta.
+      await tester.tap(find.text('Inicio'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AccountRanchPage), findsNothing);
+
+      lookup.complete(confirmedReceipt(operationId));
+      await tester.pumpAndSettle();
+
+      // Sin reenviar: el rancho del acuse queda en la sesión y activo.
+      expect(service.calls, hasLength(1));
+      final state = session.state as ActiveSession;
+      expect(state.memberships, hasLength(3));
+      expect(state.activeRanch?.id, serverRanchId);
+      expect(state.activeRanch?.name, newRanchName);
+      expect(state.effectivePermissions, isEmpty);
+      expect(phone.entries, isEmpty);
+      // Cambio de sesión: bloqueo y confirmación al desbloquear.
+      expect(find.text('Sesión bloqueada'), findsOneWidget);
+      await unlockTestSession(tester);
+      expect(find.text(createdTitle(newRanchName)), findsOneWidget);
+    });
+
+    testWidgets('si la aplicación se cierra mientras se consulta el acuse, '
+        'el resultado tardío no toca una sesión que ya no existe y la '
+        'intención sigue en el teléfono', (tester) async {
+      final phone = MemoryPendingIntentStore();
+      final service = FakeRanchService()..results.add(unknownOutcome);
+      final first = twoRanchSession();
+      addTearDown(first.dispose);
+      await pumpOviApp(
+        tester,
+        session: first,
+        ranchService: service,
+        pendingIntentStore: phone,
+      );
+      await openAccountTab(tester);
+      await startCreationAndLeave(tester);
+      final operationId = service.calls.single.operationId;
+      await stopProcess(tester);
+
+      final lookup = Completer<ReceiptLookupResult>();
+      service.pendingLookup = lookup;
+      final session = twoRanchSession();
+      addTearDown(session.dispose);
+      await pumpOviApp(
+        tester,
+        session: session,
+        ranchService: service,
+        pendingIntentStore: phone,
+      );
+      await openAccountTab(tester);
+      expect(service.lookups, [operationId]);
+      await stopProcess(tester);
+
+      lookup.complete(confirmedReceipt(operationId));
+      await tester.pumpAndSettle();
+
+      expect((session.state as ActiveSession).memberships, hasLength(2));
+      expect(service.calls, hasLength(1));
+      // Nadie aplicó el acuse: la intención no se retira. Al volver se
+      // consulta de nuevo y entonces sí se aplica.
+      expect(phone.entries, hasLength(1));
+
+      final later = twoRanchSession();
+      addTearDown(later.dispose);
+      await pumpOviApp(
+        tester,
+        session: later,
+        ranchService: service,
+        pendingIntentStore: phone,
+        sessionNavigation: ownerAuthorizedSessionNavigation(later),
+      );
+      service.receipts.add(confirmedReceipt(operationId));
+      await openAccountTab(tester);
+      await tester.pumpAndSettle();
+
+      expect(service.lookups, [operationId, operationId]);
+      expect(service.calls, hasLength(1));
+      expect((later.state as ActiveSession).activeRanch?.id, serverRanchId);
       expect(phone.entries, isEmpty);
     });
 
