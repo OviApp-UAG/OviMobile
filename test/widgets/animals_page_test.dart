@@ -231,28 +231,20 @@ void main() {
       expect(find.text('Folio OV-001'), findsOneWidget);
     });
 
-    testWidgets('trabajador con permiso de alta: se explica y no se ofrece', (
+    testWidgets('trabajador con permiso de alta: se le ofrece (RF-05)', (
       tester,
     ) async {
       await pumpAnimals(tester, profile: 'WORKER');
-      expect(find.text(registerAnimalLabel), findsNothing);
-      expect(
-        find.text('El alta de animales solo está disponible para el dueño.'),
-        findsOneWidget,
-      );
+      expect(find.text(registerAnimalLabel), findsOneWidget);
     });
 
-    testWidgets('solo consulta: sin alta ni explicación', (tester) async {
+    testWidgets('solo consulta: sin alta', (tester) async {
       await pumpAnimals(
         tester,
         profile: 'WORKER',
         permissions: const {'animals.view'},
       );
       expect(find.text(registerAnimalLabel), findsNothing);
-      expect(
-        find.text('El alta de animales solo está disponible para el dueño.'),
-        findsNothing,
-      );
     });
 
     testWidgets('dueño sin permiso de alta: sin botón', (tester) async {

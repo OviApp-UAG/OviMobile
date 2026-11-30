@@ -161,6 +161,90 @@ void main() {
         handle.dispose();
       });
 
+      testWidgets('trabajador habilitado en un rancho de nombre largo: '
+          'propietario, datos enviados y consulta fallida sin desbordes', (
+        tester,
+      ) async {
+        setPhoneSurface(tester, scale);
+        final handle = tester.ensureSemantics();
+        final session = animalSession(profile: 'WORKER', ranch: ranchLong);
+        addTearDown(session.dispose);
+        final service = FakeAnimalService()..loseNextResponse = true;
+        await pumpOviApp(
+          tester,
+          client: offlineClient(),
+          session: session,
+          animalService: service,
+        );
+        await tester.tap(find.text('Animales'));
+        await tester.pumpAndSettle();
+        await scrollIntoView(tester, registerButton());
+        await tester.tap(registerButton());
+        await tester.pumpAndSettle();
+        await fillCompleteForm(
+          tester,
+          ownerLabel: ownerOfRanchLabel(ranchLong.name),
+        );
+        expect(tester.takeException(), isNull);
+        await expectAccessibilityGuidelines(tester);
+        await expectReachable(tester, registerSubmit());
+        await tester.tap(registerSubmit());
+        await tester.pumpAndSettle();
+        expect(find.text(animalOutcomeUnknownTitle), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // La consulta del acuse falla: aviso más largo, sin desbordes.
+        service.lookupResults.add(animalLookupUnavailable);
+        await expectReachable(tester, registerSubmit());
+        await tester.tap(registerSubmit());
+        await tester.pumpAndSettle();
+        expect(service.registerCalls, hasLength(1));
+        expect(
+          find.textContaining(
+            'No se pudo consultar si el animal ya se registró.',
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+        await expectReachable(
+          tester,
+          find.text('Dueño oficial de ${ranchLong.name}'),
+        );
+        await expectReachable(tester, registerSubmit());
+        expect(tester.takeException(), isNull);
+        await expectAccessibilityGuidelines(tester);
+        expectNoFixtureUuidVisible();
+        handle.dispose();
+      });
+
+      testWidgets('sin referencia del propietario: aviso sin desbordes', (
+        tester,
+      ) async {
+        setPhoneSurface(tester, scale);
+        final handle = tester.ensureSemantics();
+        final session = animalSession(profile: 'WORKER', ranch: ranchLong);
+        addTearDown(session.dispose);
+        final service = FakeAnimalService()
+          ..ownerReference = const OwnerReferenceWithheld(
+            supportReference: 'req-ficticia-360',
+          );
+        await pumpOviApp(
+          tester,
+          client: offlineClient(),
+          session: session,
+          animalService: service,
+        );
+        await tester.tap(find.text('Animales'));
+        await tester.pumpAndSettle();
+        await scrollIntoView(tester, registerButton());
+        await tester.tap(registerButton());
+        await tester.pumpAndSettle();
+        expect(find.text(ownerReferenceWithheldTitle), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await expectAccessibilityGuidelines(tester);
+        handle.dispose();
+      });
+
       testWidgets('ficha con faltantes y edad aproximada sin desbordes', (
         tester,
       ) async {

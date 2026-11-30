@@ -165,8 +165,9 @@ final class AnimalRegistrationDraft {
   final ParentInput mother;
   final ParentInput father;
 
-  /// Cuenta que la persona confirmó como propietaria (`propietario_id`), o
-  /// `null` si no lo confirmó.
+  /// Cuenta que la persona confirmó como propietaria (`propietario_id`): la
+  /// suya si es dueña del rancho, o la del dueño oficial que entregó el
+  /// servidor. `null` si no lo confirmó.
   final String? ownerId;
 
   /// Folio recortado, con sus ceros y mayúsculas.
@@ -291,7 +292,7 @@ final class AnimalRegistrationDraft {
 
     if (ownerId == null) {
       errors[AnimalFormField.ownerConfirmed] =
-          'Confirma que eres el propietario del animal.';
+          'Confirma quién es el propietario del animal.';
     }
     return errors;
   }

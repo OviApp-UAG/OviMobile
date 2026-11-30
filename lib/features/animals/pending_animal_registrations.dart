@@ -7,6 +7,12 @@
 /// aquí, fuera del `MaterialApp` (todo cambio de sesión reinicia el
 /// navegador, MOB-006), por cuenta y rancho.
 ///
+/// Un alta en duda nunca se reenvía sin consultar antes su acuse (ADR-005,
+/// «Reintentos»): si el acuse existe se aplica su estado, y si confirma el
+/// alta se recupera la ficha del animal que identifica; solo si el servidor
+/// confirma que no existe (404) se reenvía la misma operación; si la
+/// consulta falla, el alta se conserva y se espera.
+///
 /// Límite declarado: vive solo en memoria. Si el proceso termina, el alta en
 /// duda se pierde; guardarla de forma durable requiere coordinar el esquema
 /// local de MOB-006 (ver README, «Límites de esta entrega» de MOB-010).
@@ -16,7 +22,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../api/api_result.dart';
 import '../../api/operation_id.dart';
+import '../../api/operation_receipts.dart';
 import '../../api/user_messages.dart';
 import 'animal_draft.dart';
 import 'animal_service.dart';
@@ -65,13 +73,22 @@ final class FolioAwaitingResult implements Exception {
   const FolioAwaitingResult();
 }
 
-/// Altas en duda por cuenta y rancho, con sus reintentos.
+/// Paso de envío o de consulta: su resultado y, si el paso ya lo sabe, si
+/// termina el alta. Con `settles: null` lo decide
+/// [PendingAnimalRegistrations.settles].
+typedef _Step = ({AnimalRegistrationResult result, bool? settles});
+
+/// Altas en duda por cuenta y rancho, con la consulta de su acuse y sus
+/// reintentos.
 ///
 /// - Se registra antes de enviar y solo se retira con un resultado que la
 ///   termina (ver [settles]): registrado, en revisión, rechazo de los datos,
-///   `IDEMPOTENCY_CONFLICT` o, si nunca estuvo en duda, otro rechazo 4xx.
+///   `IDEMPOTENCY_CONFLICT`, un acuse que la resuelve o, si nunca estuvo en
+///   duda, otro rechazo 4xx.
 /// - `401` y `429` la conservan: el servidor no procesó la solicitud.
-/// - Reintentar usa siempre el mismo `operation_id` y el mismo borrador.
+/// - [retry] de un alta en duda consulta primero su acuse y solo reenvía si
+///   el servidor confirma que no existe.
+/// - Todo reenvío usa el mismo `operation_id` y el mismo borrador.
 /// - Mientras exista un alta en duda o en curso con un folio (normalizado)
 ///   en un rancho, esa cuenta no puede empezar otra con ese folio en ese
 ///   rancho. Con otro folio, o en otro rancho, sí.
@@ -155,9 +172,17 @@ class PendingAnimalRegistrations extends ChangeNotifier {
     return _send(service, pending);
   }
 
-  /// Reenvía el alta en duda [operationId] de esa cuenta y rancho con el
-  /// mismo identificador y contenido. Lanza [StateError] si no existe o si
-  /// ya se está enviando.
+  /// Retoma el alta conservada [operationId] de esa cuenta y rancho. Lanza
+  /// [StateError] si no existe o si ya hay un envío o una consulta en curso.
+  ///
+  /// - Alta en duda: consulta primero su acuse (ADR-005, «Reintentos»). Si
+  ///   existe, aplica su estado y no envía nada; si el servidor confirma que
+  ///   no existe (404), reenvía la misma operación, con el mismo
+  ///   identificador y contenido; si la consulta falla, conserva el alta y
+  ///   no envía nada.
+  /// - Alta que el servidor dijo no haber procesado (401 o 429) y que nunca
+  ///   estuvo en duda: no hay resultado que consultar; reenvía la misma
+  ///   operación.
   Future<AnimalRegistrationResult> retry(
     AnimalService service, {
     required String accountId,
@@ -168,57 +193,232 @@ class PendingAnimalRegistrations extends ChangeNotifier {
     if (pending == null || _inFlight.containsKey(operationId)) {
       throw StateError('No hay un alta de animal que reintentar.');
     }
-    return _send(service, pending);
+    return _start(
+      pending,
+      pending.inDoubt
+          ? () => _resolve(service, pending)
+          : () => _post(service, pending),
+    );
   }
 
   Future<AnimalRegistrationResult> _send(
     AnimalService service,
     PendingAnimalRegistration pending,
+  ) => _start(pending, () => _post(service, pending));
+
+  Future<AnimalRegistrationResult> _start(
+    PendingAnimalRegistration pending,
+    Future<_Step> Function() work,
   ) {
     // Se marca en curso antes de llamar al servicio: si este falla sin
-    // esperar, `_deliver` ya encuentra la marca y la retira.
-    final sending = Completer<AnimalRegistrationResult>();
-    _inFlight[pending.operationId] = sending.future;
+    // esperar, `_run` ya encuentra la marca y la retira.
+    final running = Completer<AnimalRegistrationResult>();
+    _inFlight[pending.operationId] = running.future;
     _notify();
     unawaited(
-      _deliver(
-        service,
+      _run(
         pending,
-      ).then(sending.complete, onError: sending.completeError),
+        work,
+      ).then(running.complete, onError: running.completeError),
     );
-    return sending.future;
+    return running.future;
   }
 
-  Future<AnimalRegistrationResult> _deliver(
-    AnimalService service,
+  Future<AnimalRegistrationResult> _run(
     PendingAnimalRegistration pending,
+    Future<_Step> Function() work,
   ) async {
-    AnimalRegistrationResult result = _thrownResult;
+    _Step step = _thrownStep;
     try {
-      result = await service.registerAnimal(
-        ranchId: pending.ranchId,
-        draft: pending.draft,
-        operationId: pending.operationId,
-        responsibleId: pending.accountId,
-      );
+      step = await work();
     } on Exception {
       // El servicio no debería lanzar; si lo hace, no se sabe qué pasó.
-      result = _thrownResult;
+      step = _thrownStep;
     } finally {
       // También ante un `Error`: el alta nunca se queda «Enviando» para
       // siempre. Queda en duda y el `Error` sigue su curso.
       _inFlight.remove(pending.operationId);
-      _apply(pending, result);
+      _apply(pending, step);
       _notify();
     }
-    return result;
+    return step.result;
   }
 
-  void _apply(
+  /// Envía el alta con su identificador y su contenido congelados.
+  static Future<_Step> _post(
+    AnimalService service,
     PendingAnimalRegistration pending,
-    AnimalRegistrationResult result,
+  ) async => (
+    result: await service.registerAnimal(
+      ranchId: pending.ranchId,
+      draft: pending.draft,
+      operationId: pending.operationId,
+      responsibleId: pending.accountId,
+    ),
+    settles: null,
+  );
+
+  /// ADR-005, «Reintentos»: consulta el acuse antes de reenviar.
+  static Future<_Step> _resolve(
+    AnimalService service,
+    PendingAnimalRegistration pending,
+  ) async {
+    final lookup = await _lookup(service, pending);
+    switch (lookup) {
+      case ReceiptFound():
+        return _applyReceipt(service, pending, lookup);
+      case ReceiptAbsent():
+        // El servidor no tiene resultado: se reenvía la misma operación. Un
+        // envío anterior que siguiera en curso queda cubierto por la
+        // unicidad central del identificador.
+        return _post(service, pending);
+      case ReceiptLookupFailed():
+        // No se sabe si el acuse existe: se conserva y no se envía nada.
+        return (
+          result: AnimalRegistrationFailed(
+            message: lookup.message,
+            kind: AnimalRegistrationFailureKind.resultUnavailable,
+            supportReference: lookup.supportReference,
+          ),
+          settles: false,
+        );
+    }
+  }
+
+  /// Consulta el acuse. Si el servicio lanza (no debería), cuenta como
+  /// consulta fallida: no se sabe si el acuse existe y no se reenvía.
+  static Future<ReceiptLookupResult> _lookup(
+    AnimalService service,
+    PendingAnimalRegistration pending,
+  ) async {
+    try {
+      return await service.lookupRegistration(pending.operationId);
+    } on Exception {
+      return const ReceiptLookupFailed(
+        problem: ReceiptLookupProblem.unexpected,
+        message: UserMessage(
+          title: 'Ocurrió un problema al consultar el resultado del alta.',
+          action: 'Intenta de nuevo.',
+        ),
+      );
+    }
+  }
+
+  /// Aplica el estado del acuse al alta. Nunca envía el alta de nuevo; un
+  /// acuse siempre la termina, porque habla de la operación completa.
+  static Future<_Step> _applyReceipt(
+    AnimalService service,
+    PendingAnimalRegistration pending,
+    ReceiptFound found,
+  ) async {
+    final receipt = found.receipt;
+    final folio = pending.draft.trimmedFolio;
+    switch (receipt.status) {
+      case ApiReceiptStatus.confirmed || ApiReceiptStatus.evidencePending:
+        final animalId = receipt.resourceId;
+        if (animalId == null) {
+          // Canal restringido de ADR-005: el alta se aplicó, pero el acuse
+          // ya no entrega un animal que esta cuenta pueda consultar.
+          return (
+            result: AnimalRegistrationConfirmed(
+              folio: folio,
+              recordWithheld: true,
+            ),
+            settles: true,
+          );
+        }
+        // El acuse no trae el expediente: la ficha se consulta por el
+        // animal que identifica.
+        final detail = await _fetchRecord(service, pending, animalId);
+        return (
+          result: switch (detail) {
+            AnimalDetailLoaded(:final animal) => AnimalRegistered(
+              animal: animal,
+            ),
+            AnimalDetailFailed(:final supportReference) =>
+              AnimalRegistrationConfirmed(
+                folio: folio,
+                recordWithheld: false,
+                supportReference: supportReference,
+              ),
+          },
+          settles: true,
+        );
+      case ApiReceiptStatus.underReview:
+        return (
+          result: AnimalRegistrationUnderReview(folio: folio),
+          settles: true,
+        );
+      case ApiReceiptStatus.rejected || ApiReceiptStatus.conflict:
+        return (
+          result: _notApplied(pending, receipt.status, found.error),
+          settles: true,
+        );
+    }
+  }
+
+  /// Ficha del animal que confirma el acuse. Si el servicio lanza (no
+  /// debería), el alta sigue confirmada; solo falta su ficha.
+  static Future<AnimalDetailResult> _fetchRecord(
+    AnimalService service,
+    PendingAnimalRegistration pending,
+    String animalId,
+  ) async {
+    try {
+      return await service.fetchAnimal(
+        ranchId: pending.ranchId,
+        animalId: animalId,
+      );
+    } on Exception {
+      return const AnimalDetailFailed(
+        message: UserMessage(
+          title: 'Ocurrió un problema al consultar la ficha.',
+          action: 'Intenta de nuevo.',
+        ),
+      );
+    }
+  }
+
+  /// Resultado de un acuse `REJECTED` o `CONFLICT`: el servidor conserva la
+  /// captura sin aplicarla, con el error de ADR-002 de su primer resultado.
+  static AnimalRegistrationResult _notApplied(
+    PendingAnimalRegistration pending,
+    ApiReceiptStatus status,
+    ReceiptError? error,
   ) {
-    if (settles(result, inDoubt: pending.inDoubt)) {
+    switch (error?.code) {
+      case 'VALIDATION_ERROR':
+        return animalRejectedFrom(
+          message: error!.message,
+          details: error.details,
+          draft: pending.draft,
+        );
+      case 'ANIMAL_FOLIO_CONFLICT':
+        return const AnimalRegistrationRejected(
+          fieldMessages: {AnimalFormField.folio: folioTakenMessage},
+          folioConflict: true,
+        );
+    }
+    if (status == ApiReceiptStatus.conflict) {
+      // Conflicto de estado, de versión o de idempotencia: no se afirma si
+      // el animal existe; se pide revisar la lista antes de capturar.
+      return AnimalRegistrationConflict(
+        message: error == null
+            ? _conflictReceipt
+            : describeErrorCode(error.code),
+      );
+    }
+    return AnimalRegistrationFailed(
+      message: error == null
+          ? _rejectedWithoutDetail
+          : describeErrorCode(error.code),
+      kind: AnimalRegistrationFailureKind.knownRejection,
+    );
+  }
+
+  void _apply(PendingAnimalRegistration pending, _Step step) {
+    final result = step.result;
+    if (step.settles ?? settles(result, inDoubt: pending.inDoubt)) {
       _pending.removeWhere((item) => identical(item, pending));
       return;
     }
@@ -229,16 +429,36 @@ class PendingAnimalRegistrations extends ChangeNotifier {
   }
 
   /// Resultado cuando el servicio lanza: no se sabe qué pasó.
-  static const _thrownResult = AnimalRegistrationFailed(
-    message: UserMessage(
-      title: 'Ocurrió un problema al enviar los datos.',
-      action: 'Intenta de nuevo.',
+  static const _Step _thrownStep = (
+    result: AnimalRegistrationFailed(
+      message: UserMessage(
+        title: 'Ocurrió un problema al enviar los datos.',
+        action: 'Intenta de nuevo.',
+      ),
+      kind: AnimalRegistrationFailureKind.outcomeUnknown,
     ),
-    kind: AnimalRegistrationFailureKind.outcomeUnknown,
+    settles: null,
   );
 
-  /// Indica si [result] termina el alta. [inDoubt] dice si el alta ya tuvo
-  /// antes un resultado desconocido.
+  static const UserMessage _rejectedWithoutDetail = UserMessage(
+    title: 'El servidor rechazó el alta del animal.',
+    action: 'Revisa los datos e intenta de nuevo.',
+  );
+
+  static const UserMessage _conflictReceipt = UserMessage(
+    title: 'El servidor registró el alta con un conflicto y no la aplicó.',
+    action: 'Si el problema continúa, avisa a soporte.',
+  );
+
+  /// Indica si la respuesta [result] de un envío (`POST R/animals/`) termina
+  /// el alta. [inDoubt] dice si el alta ya tuvo antes un resultado
+  /// desconocido.
+  ///
+  /// Sobre un alta en duda, el envío solo ocurre después de que la consulta
+  /// del acuse respondió 404. Los resultados que vienen de un acuse, o de no
+  /// haber podido consultarlo, fijan su propio efecto en [_applyReceipt] y
+  /// [_resolve]: un acuse siempre termina el alta y una consulta fallida
+  /// siempre la conserva.
   ///
   /// | Respuesta | Nunca estuvo en duda | Alta en duda |
   /// |---|---|---|
@@ -251,18 +471,21 @@ class PendingAnimalRegistrations extends ChangeNotifier {
   /// `409 IDEMPOTENCY_CONFLICT` responde sobre esta operación: reintentar
   /// con ese identificador daría siempre el mismo 409, así que se retira y
   /// el formulario pide revisar lo registrado. Un 403 o 404 sobre un alta en
-  /// duda no dice si el primer envío se aplicó: se conserva.
+  /// duda no dice si el primer envío se aplicó: se conserva, y la siguiente
+  /// consulta del acuse dirá si aquel envío llegó.
   static bool settles(
     AnimalRegistrationResult result, {
     required bool inDoubt,
   }) => switch (result) {
     AnimalRegistered() ||
+    AnimalRegistrationConfirmed() ||
     AnimalRegistrationUnderReview() ||
     AnimalRegistrationRejected() ||
     AnimalRegistrationConflict() => true,
     AnimalRegistrationFailed(:final kind) => switch (kind) {
       AnimalRegistrationFailureKind.outcomeUnknown => false,
       AnimalRegistrationFailureKind.notProcessed => false,
+      AnimalRegistrationFailureKind.resultUnavailable => false,
       AnimalRegistrationFailureKind.knownRejection => !inDoubt,
     },
   };

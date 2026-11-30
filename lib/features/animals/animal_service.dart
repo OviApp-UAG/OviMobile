@@ -3,14 +3,17 @@
 ///
 /// Implementaciones:
 /// - `ApiAnimalService` (`api_animal_service.dart`): habla con OviAPI según
-///   `CONTRATOS_API.md` 1.6.3 (`GET catalogs/`) y 1.6.5 (`GET/POST
-///   R/animals/`, `GET A/`).
+///   `CONTRATOS_API.md` 1.6.3 (`GET catalogs/`), 1.6.4 (`GET R/`), 1.6.5
+///   (`GET/POST R/animals/`, `GET A/`) y 1.6.13 (`GET
+///   sync/operations/{operation_id}/`).
 ///
 /// Las pruebas usan dobles propios (`test/support/animal_fakes.dart`).
 library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../api/api_result.dart';
+import '../../api/operation_receipts.dart';
 import '../../api/user_messages.dart';
 import 'animal_catalogs.dart';
 import 'animal_draft.dart';
@@ -56,6 +59,57 @@ abstract interface class AnimalService {
     required String operationId,
     required String responsibleId,
   });
+
+  /// Consulta el acuse del alta [operationId]
+  /// (`GET sync/operations/{operation_id}/`, ADR-005).
+  ///
+  /// Un alta en duda nunca se reenvía sin consultar antes su acuse: si
+  /// existe se aplica su estado; solo si el servidor confirma que no existe
+  /// se reenvía la misma operación; si la consulta falla, el alta se
+  /// conserva y se espera. Quien lo garantiza es
+  /// `PendingAnimalRegistrations`.
+  ///
+  /// Nunca lanza por fallos de comunicación: los informa como
+  /// [ReceiptLookupFailed].
+  Future<ReceiptLookupResult> lookupRegistration(String operationId);
+
+  /// Referencia autorizada del propietario para un alta en [ranchId]
+  /// (`propietario_id` de `AnimalCompra`), para una cuenta que no es dueña
+  /// del rancho (RF-05: trabajador con captura).
+  ///
+  /// La referencia la entrega el servidor; la aplicación nunca la inventa
+  /// ni la deduce. Si el servidor no se la da a esta cuenta, responde
+  /// [OwnerReferenceWithheld].
+  Future<OwnerReferenceResult> loadOwnerReference({required String ranchId});
+}
+
+/// Resultado de pedir la referencia del propietario de un rancho.
+sealed class OwnerReferenceResult {
+  const OwnerReferenceResult();
+}
+
+/// El servidor entregó la referencia del dueño oficial del rancho.
+final class OwnerReferenceLoaded extends OwnerReferenceResult {
+  const OwnerReferenceLoaded(this.ownerId);
+
+  /// Identificador interno del dueño oficial. Nunca se muestra.
+  final String ownerId;
+}
+
+/// El servidor respondió, pero no entrega la referencia del propietario a
+/// esta cuenta (1.6.1: los campos sin permiso se omiten).
+final class OwnerReferenceWithheld extends OwnerReferenceResult {
+  const OwnerReferenceWithheld({this.supportReference});
+
+  final String? supportReference;
+}
+
+/// No se pudo consultar. No dice si la cuenta puede o no recibirla.
+final class OwnerReferenceFailed extends OwnerReferenceResult {
+  const OwnerReferenceFailed({required this.message, this.supportReference});
+
+  final UserMessage message;
+  final String? supportReference;
 }
 
 /// Metadatos `meta.pagination` de ADR-003.
@@ -207,8 +261,30 @@ final class AnimalRegistrationUnderReview extends AnimalRegistrationResult {
   final String? supportReference;
 }
 
+/// El acuse del alta dice que el animal quedó registrado (`CONFIRMED` o
+/// `EVIDENCE_PENDING`), pero su ficha no se puede mostrar ahora.
+///
+/// El alta terminó: no se reenvía ni se captura de nuevo.
+final class AnimalRegistrationConfirmed extends AnimalRegistrationResult {
+  const AnimalRegistrationConfirmed({
+    required this.folio,
+    required this.recordWithheld,
+    this.supportReference,
+  });
+
+  /// Folio enviado, para decir cuál quedó registrado.
+  final String folio;
+
+  /// `true`: el acuse no entrega el animal (canal restringido de ADR-005:
+  /// la cuenta ya no puede consultarlo). `false`: el acuse lo identifica,
+  /// pero la consulta de la ficha falló; aparecerá en la lista.
+  final bool recordWithheld;
+  final String? supportReference;
+}
+
 /// Rechazo conocido de los datos: `400 VALIDATION_ERROR` o `409
-/// ANIMAL_FOLIO_CONFLICT`. El servidor no aplicó el alta.
+/// ANIMAL_FOLIO_CONFLICT`, en la respuesta del envío o en el acuse de la
+/// operación. El servidor no aplicó el alta.
 final class AnimalRegistrationRejected extends AnimalRegistrationResult {
   const AnimalRegistrationRejected({
     required this.fieldMessages,
@@ -226,8 +302,42 @@ final class AnimalRegistrationRejected extends AnimalRegistrationResult {
   final String? supportReference;
 }
 
-/// `409 IDEMPOTENCY_CONFLICT`: el identificador ya se usó con otro
-/// contenido. No afirma si el animal existe.
+/// Arma el rechazo de validación a partir de un error de ADR-002, venga de
+/// la respuesta de `POST R/animals/` o del acuse de un alta rechazada.
+///
+/// Cada incidencia se asigna a su dato solo si el formulario lo dibuja con
+/// las opciones de [draft]; el resto queda como mensaje general, sin perder
+/// el texto. Sin incidencias se usa [message].
+AnimalRegistrationRejected animalRejectedFrom({
+  required String message,
+  required List<ApiErrorDetail> details,
+  required AnimalRegistrationDraft draft,
+  String? supportReference,
+}) {
+  final byField = <AnimalFormField, List<String>>{};
+  final general = <String>[];
+  for (final detail in details) {
+    final field = formFieldForPath(detail.field, draft);
+    final target = field == null
+        ? general
+        : byField.putIfAbsent(field, () => <String>[]);
+    if (!target.contains(detail.message)) target.add(detail.message);
+  }
+  if (byField.isEmpty && general.isEmpty) general.add(message);
+  return AnimalRegistrationRejected(
+    fieldMessages: Map.unmodifiable({
+      for (final MapEntry(:key, :value) in byField.entries)
+        key: value.join('\n'),
+    }),
+    generalMessages: List.unmodifiable(general),
+    supportReference: supportReference,
+  );
+}
+
+/// `409 IDEMPOTENCY_CONFLICT`, o un acuse en conflicto: el servidor conserva
+/// su primer resultado para esta operación. En la respuesta de un envío, el
+/// identificador ya se usó con otro contenido. No afirma si el animal
+/// existe.
 final class AnimalRegistrationConflict extends AnimalRegistrationResult {
   const AnimalRegistrationConflict({
     required this.message,
@@ -256,7 +366,15 @@ enum AnimalRegistrationFailureKind {
 
   /// Otro 4xx normalizado (403, 404, 409 de estado o versión, 413, 415…):
   /// el servidor rechazó esta solicitud sin aplicarla.
+  ///
+  /// También es el rechazo o conflicto que consta en el acuse de la
+  /// operación; ese sí habla del alta completa y la termina siempre.
   knownRejection,
+
+  /// No se pudo consultar el acuse del alta en duda (sin conexión, tiempo
+  /// agotado, 401, 429, 5xx o respuesta fuera de contrato). No se reenvió
+  /// nada: el alta se conserva en duda y se espera (ADR-005, «Reintentos»).
+  resultUnavailable,
 }
 
 /// No se pudo registrar y no fue por los datos capturados.

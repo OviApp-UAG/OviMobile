@@ -155,7 +155,7 @@ class _OviAppState extends State<OviApp> {
       // escrituras en línea con `operation_id`.
       final receipts = ApiOperationReceiptLookup(apiClient);
       _apiRanchService = ApiRanchService(apiClient, receipts: receipts);
-      _apiAnimalService = ApiAnimalService(apiClient);
+      _apiAnimalService = ApiAnimalService(apiClient, receipts: receipts);
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {

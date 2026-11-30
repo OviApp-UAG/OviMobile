@@ -37,8 +37,9 @@ String pendingAnimalNotProcessedTitle(String folio) =>
 /// folio exacto, ficha y alta de animales comprados, donados o por
 /// regularización (MOB-010).
 ///
-/// La interfaz solo oculta o explica según los permisos del vínculo activo;
-/// la autoridad es el servidor.
+/// La interfaz solo oculta o explica según los permisos del vínculo activo
+/// (`animals.view` para consultar y `animals.create` para registrar, sea
+/// cual sea el perfil; RF-05); la autoridad es el servidor.
 class AnimalsPage extends StatelessWidget {
   const AnimalsPage({super.key});
 
@@ -155,12 +156,13 @@ class _AnimalsViewState extends State<_AnimalsView> {
   bool get _canCreate =>
       widget.membership.permissions.contains(animalsCreatePermission);
 
-  /// El alta solo se ofrece al dueño: el contrato exige un propietario
-  /// válido y esta versión no tiene de dónde obtener a otro (ver README).
-  bool get _canRegister =>
-      _canCreate &&
-      widget.membership.profile == 'OWNER' &&
-      widget.registrations != null;
+  /// El alta se ofrece según la concesión del vínculo activo, no según el
+  /// perfil: RF-05 incluye al trabajador con captura y `POST R/animals/`
+  /// exige `animals.create`. De dónde sale el propietario lo resuelve el
+  /// formulario.
+  bool get _canRegister => _canCreate && widget.registrations != null;
+
+  bool get _isOwner => widget.membership.profile == 'OWNER';
 
   @override
   void initState() {
@@ -304,6 +306,17 @@ class _AnimalsViewState extends State<_AnimalsView> {
     setState(() {
       _notice = switch (result) {
         AnimalRegistered(:final animal) => _registeredNotice(animal),
+        AnimalRegistrationConfirmed(:final folio, :final recordWithheld) =>
+          _Notice(
+            kind: StatusKind.success,
+            title: 'El servidor confirmó el alta del folio $folio.',
+            message: recordWithheld
+                ? 'Tu cuenta ya no puede consultar su ficha, así que no '
+                      'aparece en esta lista. No lo captures de nuevo; si '
+                      'crees que es un error, avisa a soporte.'
+                : 'No se pudo cargar su ficha en este momento. Búscalo en '
+                      'esta lista; no lo captures de nuevo.',
+          ),
         AnimalRegistrationUnderReview(:final folio) => _Notice(
           kind: StatusKind.info,
           title: 'El alta del folio $folio quedó en revisión.',
@@ -337,6 +350,7 @@ class _AnimalsViewState extends State<_AnimalsView> {
           accountName: widget.account.name,
           ranchId: _ranchId,
           ranchName: widget.membership.ranch.name,
+          accountIsOwner: _isOwner,
           operationId: operationId,
         ),
       ),
@@ -361,13 +375,22 @@ class _AnimalsViewState extends State<_AnimalsView> {
           'otra vez.';
     }
     return [
-      if (failure != null && !failure.outcomeUnknown) ...[
-        failure.message.title,
-        'Esa respuesta no dice qué pasó con el envío anterior.',
-      ],
-      'No sabemos si este animal se registró. Reintenta el mismo envío para '
-          'saberlo: no tienes que capturarlo otra vez y, si ya se había '
-          'registrado, no se registrará otro.',
+      if (failure != null)
+        ...switch (failure.kind) {
+          AnimalRegistrationFailureKind.outcomeUnknown => const <String>[],
+          AnimalRegistrationFailureKind.resultUnavailable => [
+            'No se pudo consultar si el animal ya se registró.',
+            failure.message.title,
+          ],
+          AnimalRegistrationFailureKind.notProcessed ||
+          AnimalRegistrationFailureKind.knownRejection => [
+            failure.message.title,
+            'Esa respuesta no dice qué pasó con el envío anterior.',
+          ],
+        },
+      'No sabemos si este animal se registró. Toca «Reintentar» para '
+          'consultarlo con el servidor: no tienes que capturarlo otra vez '
+          'y, si ya se había registrado, no se registrará otro.',
     ].join(' ');
   }
 
@@ -460,19 +483,8 @@ class _AnimalsViewState extends State<_AnimalsView> {
               icon: const Icon(Icons.add),
               label: const Text(registerAnimalLabel),
             ),
-          )
-        else if (_canCreate)
-          padded(
-            const StatusPanel(
-              kind: StatusKind.info,
-              title: 'El alta de animales solo está disponible para el dueño.',
-              message:
-                  'Registrar un animal exige indicar a su propietario, y esta '
-                  'versión todavía no puede consultar a los dueños del rancho '
-                  'desde tu cuenta. Pide al dueño que lo registre.',
-            ),
           ),
-        if (_canRegister || _canCreate) const SizedBox(height: 16),
+        if (_canRegister) const SizedBox(height: 16),
         padded(
           TextField(
             controller: _search,

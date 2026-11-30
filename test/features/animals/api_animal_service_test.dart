@@ -1,6 +1,6 @@
 // ApiAnimalService contra el contrato con respuestas simuladas
-// (CONTRATOS_API 1.6.3, 1.6.5, ADR-001, ADR-002, ADR-003 y ADR-005).
-// OviAPI todavía no implementa estas rutas (API-015/API-016).
+// (CONTRATOS_API 1.6.3, 1.6.4, 1.6.5, 1.6.13, ADR-001, ADR-002, ADR-003 y
+// ADR-005). No es una prueba de integración con OviAPI.
 
 import 'dart:async';
 import 'dart:convert';
@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ovimobile/api/api_client.dart';
+import 'package:ovimobile/api/api_result.dart';
+import 'package:ovimobile/api/operation_receipts.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/features/animals/animal_catalogs.dart';
 import 'package:ovimobile/features/animals/animal_draft.dart';
@@ -588,4 +590,161 @@ void main() {
       },
     );
   });
+
+  group('GET sync/operations/{operation_id}/ (acuse del alta)', () {
+    test('consulta el acuse por el identificador de la operación', () async {
+      final service = serviceFor(
+        (_) => success(receipt('CONFIRMED', resourceId: animalIdOne), 200),
+      );
+      final result = await service.lookupRegistration(_operationId);
+      expect(requests.single.method, 'GET');
+      expect(
+        requests.single.url.path,
+        '/api/v1/sync/operations/$_operationId/',
+      );
+      expect(requests.single.body, isEmpty);
+      final found = result as ReceiptFound;
+      expect(found.receipt.operationId, _operationId);
+      expect(found.receipt.status, ApiReceiptStatus.confirmed);
+      expect(found.receipt.resourceId, animalIdOne);
+    });
+
+    test('404 NOT_FOUND: el servidor no tiene acuse', () async {
+      final service = serviceFor((_) => failure(404, 'NOT_FOUND'));
+      expect(
+        await service.lookupRegistration(_operationId),
+        isA<ReceiptAbsent>(),
+      );
+    });
+
+    test('acuse de otra operación, 5xx o sin conexión: consulta fallida, no '
+        'ausencia', () async {
+      for (final handler in <FutureOr<http.Response> Function(http.Request)>[
+        (_) => success(
+          receipt(
+            'CONFIRMED',
+            operationId: _otherOperation,
+            resourceId: animalIdOne,
+          ),
+          200,
+        ),
+        (_) => failure(503, 'SERVICE_UNAVAILABLE'),
+        (_) => throw http.ClientException('sin conexión ficticia'),
+      ]) {
+        final result = await serviceFor(handler)
+            .lookupRegistration(_operationId);
+        expect(result, isA<ReceiptLookupFailed>());
+      }
+    });
+
+    test('usa la consulta de acuses que se le entrega', () async {
+      final lookup = _RecordingLookup();
+      final service = ApiAnimalService(
+        ApiClient(
+          config: _config,
+          httpClient: MockClient((_) async => fail('no debe pedir nada')),
+        ),
+        receipts: lookup,
+      );
+      expect(
+        await service.lookupRegistration(_operationId),
+        isA<ReceiptAbsent>(),
+      );
+      expect(lookup.calls, [_operationId]);
+    });
+  });
+
+  group('GET R/ (referencia del propietario)', () {
+    Map<String, Object?> ranchJson({
+      String id = _ranchId,
+      Map<String, Object?> extra = const {},
+    }) => {
+      'id': id,
+      'version': 1,
+      'created_at': '2026-11-20T18:00:00Z',
+      'updated_at': '2026-11-20T18:00:00Z',
+      'nombre': 'Rancho Ficticio de Prueba',
+      'pais': 'MX',
+      'estado': 'Jalisco',
+      'municipio': 'Municipio Ficticio',
+      'localidad': 'Localidad Ficticia',
+      'ubicacion_descriptiva': 'Predio ficticio de prueba',
+      'timezone': 'America/Mexico_City',
+      'upp': null,
+      'affiliation': null,
+      ...extra,
+    };
+
+    test('lee official_owner_id del rancho consultado', () async {
+      final service = serviceFor(
+        (_) => success(
+          ranchJson(extra: {'official_owner_id': officialOwnerIdFixture}),
+          200,
+        ),
+      );
+      final result = await service.loadOwnerReference(ranchId: _ranchId);
+      expect(requests.single.method, 'GET');
+      expect(requests.single.url.path, '/api/v1/ranches/$_ranchId/');
+      expect(requests.single.url.query, isEmpty);
+      expect((result as OwnerReferenceLoaded).ownerId, officialOwnerIdFixture);
+    });
+
+    test('rancho sin official_owner_id: el servidor no la entrega a esta '
+        'cuenta', () async {
+      final service = serviceFor((_) => success(ranchJson(), 200));
+      final result = await service.loadOwnerReference(ranchId: _ranchId);
+      expect(result, isA<OwnerReferenceWithheld>());
+      expect((result as OwnerReferenceWithheld).supportReference, _requestId);
+    });
+
+    test(
+      'otro rancho, referencia nula o que no es un identificador, o '
+      'respuesta que no es un Rancho: falla sin inventar propietario',
+      () async {
+        for (final data in <Object?>[
+          ranchJson(
+            id: '6f708192-0009-4f60-9b72-000000000059',
+            extra: {'official_owner_id': officialOwnerIdFixture},
+          ),
+          ranchJson(extra: {'official_owner_id': null}),
+          ranchJson(extra: {'official_owner_id': 'dueño'}),
+          ranchJson(extra: {'official_owner_id': 7}),
+          [ranchJson()],
+          null,
+        ]) {
+          final result = await serviceFor((_) => success(data, 200))
+              .loadOwnerReference(ranchId: _ranchId);
+          expect(result, isA<OwnerReferenceFailed>(), reason: '$data');
+        }
+      },
+    );
+
+    test('403, 404, 5xx y sin conexión: consulta fallida con el mensaje del '
+        'catálogo, nunca «no entregada»', () async {
+      for (final handler in <FutureOr<http.Response> Function(http.Request)>[
+        (_) => failure(403, 'PERMISSION_DENIED'),
+        (_) => failure(404, 'NOT_FOUND'),
+        (_) => failure(503, 'SERVICE_UNAVAILABLE'),
+        (_) => throw http.ClientException('sin conexión ficticia'),
+      ]) {
+        final result = await serviceFor(handler)
+            .loadOwnerReference(ranchId: _ranchId);
+        expect(result, isA<OwnerReferenceFailed>());
+        expect(
+          (result as OwnerReferenceFailed).message.title,
+          isNot(contains('Mensaje del servidor')),
+        );
+      }
+    });
+  });
+}
+
+class _RecordingLookup implements OperationReceiptLookup {
+  final List<String> calls = [];
+
+  @override
+  Future<ReceiptLookupResult> lookup(String operationId) async {
+    calls.add(operationId);
+    return const ReceiptAbsent();
+  }
 }

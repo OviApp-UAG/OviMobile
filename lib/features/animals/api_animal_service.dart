@@ -1,9 +1,10 @@
 /// Implementación de [AnimalService] contra OviAPI (`CONTRATOS_API.md`
-/// 1.6.3, 1.6.5, ADR-001, ADR-002, ADR-003 y ADR-005).
+/// 1.6.3, 1.6.4, 1.6.5, 1.6.13, ADR-001, ADR-002, ADR-003 y ADR-005).
 library;
 
 import '../../api/api_client.dart';
 import '../../api/api_result.dart';
+import '../../api/operation_receipts.dart';
 import '../../api/user_messages.dart';
 import 'animal_catalogs.dart';
 import 'animal_draft.dart';
@@ -18,11 +19,63 @@ const String catalogsPath = 'catalogs/';
 String animalsPath(String ranchId) =>
     'ranches/${Uri.encodeComponent(ranchId)}/animals/';
 
+/// Ruta del rancho [ranchId] (`GET R/`), relativa a `/api/v1/`.
+String ranchPath(String ranchId) => 'ranches/${Uri.encodeComponent(ranchId)}/';
+
+/// Campo del Rancho con la referencia de su dueño oficial
+/// (`MODELO_DE_DATOS.md`: `Rancho.official_owner_id`). El servidor lo omite
+/// a quien no puede recibirlo (1.6.1: «campos sin permiso se omiten»).
+const String officialOwnerField = 'official_owner_id';
+
 /// Consulta y registra animales con [ApiClient]. No reintenta por su cuenta.
 final class ApiAnimalService implements AnimalService {
-  ApiAnimalService(this._client);
+  /// [receipts] consulta los acuses de ADR-005; por omisión, con el mismo
+  /// cliente.
+  ApiAnimalService(this._client, {OperationReceiptLookup? receipts})
+    : _receipts = receipts ?? ApiOperationReceiptLookup(_client);
 
   final ApiClient _client;
+  final OperationReceiptLookup _receipts;
+
+  @override
+  Future<ReceiptLookupResult> lookupRegistration(String operationId) =>
+      _receipts.lookup(operationId);
+
+  /// Lee la referencia del dueño oficial en `GET R/`.
+  ///
+  /// La referencia solo vale si viene del rancho consultado y con forma de
+  /// identificador. Si el Rancho llega sin ese campo, el servidor no se la
+  /// entrega a esta cuenta: [OwnerReferenceWithheld].
+  @override
+  Future<OwnerReferenceResult> loadOwnerReference({
+    required String ranchId,
+  }) async {
+    final result = await _client.get(ranchPath(ranchId));
+    switch (result) {
+      case ApiSuccess(statusCode: 200, data: final Map<String, Object?> data):
+        final id = data['id'];
+        if (id is! String || id.toLowerCase() != ranchId.toLowerCase()) {
+          break;
+        }
+        if (!data.containsKey(officialOwnerField)) {
+          return OwnerReferenceWithheld(supportReference: result.requestId);
+        }
+        final owner = data[officialOwnerField];
+        if (!isUuidV4(owner)) break;
+        return OwnerReferenceLoaded(owner as String);
+      case ApiSuccess():
+        break;
+      case ApiFailure():
+        return OwnerReferenceFailed(
+          message: describeApiFailure(result),
+          supportReference: result.requestId,
+        );
+    }
+    return OwnerReferenceFailed(
+      message: _unrecognizedResponse,
+      supportReference: result.requestId,
+    );
+  }
 
   @override
   Future<AnimalCatalogResult> loadCatalog(CatalogKind kind) async {
@@ -269,26 +322,12 @@ final class ApiAnimalService implements AnimalService {
   AnimalRegistrationRejected _readRejected(
     ApiNormalizedError error,
     AnimalRegistrationDraft draft,
-  ) {
-    final byField = <AnimalFormField, List<String>>{};
-    final general = <String>[];
-    for (final detail in error.details) {
-      final field = formFieldForPath(detail.field, draft);
-      final target = field == null
-          ? general
-          : byField.putIfAbsent(field, () => <String>[]);
-      if (!target.contains(detail.message)) target.add(detail.message);
-    }
-    if (byField.isEmpty && general.isEmpty) general.add(error.message);
-    return AnimalRegistrationRejected(
-      fieldMessages: Map.unmodifiable({
-        for (final MapEntry(:key, :value) in byField.entries)
-          key: value.join('\n'),
-      }),
-      generalMessages: List.unmodifiable(general),
-      supportReference: error.requestId,
-    );
-  }
+  ) => animalRejectedFrom(
+    message: error.message,
+    details: error.details,
+    draft: draft,
+    supportReference: error.requestId,
+  );
 
   static AnimalRegistrationFailed _unknown(String? requestId) =>
       AnimalRegistrationFailed(

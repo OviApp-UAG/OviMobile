@@ -6,6 +6,8 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/api/api_result.dart';
+import 'package:ovimobile/api/operation_receipts.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/features/animals/animal_catalogs.dart';
 import 'package:ovimobile/features/animals/animal_draft.dart';
@@ -26,6 +28,10 @@ const responsibleIdFixture = '2b3c4d5e-0001-4b2c-8d3e-000000000010';
 const evidenceIdFixture = '3c4d5e6f-0001-4c3d-9e4f-000000000020';
 const corralIdFixture = '4d5e6f70-0001-4d4e-af50-000000000030';
 
+/// Dueño oficial ficticio del rancho, tal como lo entregaría el servidor a
+/// una cuenta que no es dueña.
+const officialOwnerIdFixture = '5e6f7081-0001-4e5f-8a61-000000000040';
+
 /// Todos los UUID de las fichas de prueba, para comprobar que no se ven.
 const fixtureUuids = [
   animalIdOne,
@@ -34,6 +40,7 @@ const fixtureUuids = [
   responsibleIdFixture,
   evidenceIdFixture,
   corralIdFixture,
+  officialOwnerIdFixture,
 ];
 
 /// Faltante pendiente válido en JSON.
@@ -168,6 +175,11 @@ typedef RegisterCall = ({
 
 /// Servicio falso: registra cada llamada y responde con lo programado o,
 /// en su defecto, con un inventario en memoria por rancho.
+///
+/// Sin respuestas programadas se comporta como el registro central de
+/// operaciones de ADR-005: una operación aplicada tiene un acuse que se
+/// puede consultar después, aunque su respuesta se haya perdido
+/// ([loseNextResponse]).
 class FakeAnimalService implements AnimalService {
   /// Inventario por rancho para las respuestas por omisión.
   final Map<String, List<AnimalRecord>> animals = {};
@@ -184,6 +196,51 @@ class FakeAnimalService implements AnimalService {
   Completer<AnimalRegistrationResult>? pendingRegistration;
 
   final List<String> detailCalls = [];
+
+  /// Si no es `null`, la consulta de la ficha responde con esto.
+  AnimalDetailResult? detailResult;
+
+  /// Animal que quedó registrado por cada operación aplicada.
+  final Map<String, String> applied = {};
+
+  /// El siguiente alta se aplica, pero su respuesta no llega al teléfono.
+  bool loseNextResponse = false;
+
+  /// Consultas de acuse recibidas, en orden.
+  final List<String> lookupCalls = [];
+
+  /// Respuestas programadas de la consulta del acuse. Sin ellas responde el
+  /// registro de operaciones aplicadas.
+  final List<ReceiptLookupResult> lookupResults = [];
+
+  /// Llamadas en el orden en que ocurrieron: `register`, `lookup` o
+  /// `detail`.
+  final List<String> order = [];
+
+  /// Respuesta de la referencia del propietario.
+  OwnerReferenceResult ownerReference = const OwnerReferenceLoaded(
+    officialOwnerIdFixture,
+  );
+  final List<String> ownerReferenceCalls = [];
+
+  @override
+  Future<OwnerReferenceResult> loadOwnerReference({
+    required String ranchId,
+  }) async {
+    ownerReferenceCalls.add(ranchId);
+    return ownerReference;
+  }
+
+  @override
+  Future<ReceiptLookupResult> lookupRegistration(String operationId) async {
+    lookupCalls.add(operationId);
+    order.add('lookup');
+    if (lookupResults.isNotEmpty) return lookupResults.removeAt(0);
+    final animalId = applied[operationId];
+    return animalId == null
+        ? const ReceiptAbsent()
+        : animalReceipt(operationId, resourceId: animalId);
+  }
 
   @override
   Future<AnimalCatalogResult> loadCatalog(CatalogKind kind) async =>
@@ -239,6 +296,9 @@ class FakeAnimalService implements AnimalService {
     required String animalId,
   }) async {
     detailCalls.add(animalId);
+    order.add('detail');
+    final programmed = detailResult;
+    if (programmed != null) return programmed;
     for (final animal in animals[ranchId] ?? const <AnimalRecord>[]) {
       if (animal.id == animalId) return AnimalDetailLoaded(animal);
     }
@@ -261,6 +321,7 @@ class FakeAnimalService implements AnimalService {
       operationId: operationId,
       responsibleId: responsibleId,
     ));
+    order.add('register');
     final waiting = pendingRegistration;
     if (waiting != null) {
       pendingRegistration = null;
@@ -269,11 +330,58 @@ class FakeAnimalService implements AnimalService {
     if (registerResults.isNotEmpty) {
       return Future.value(registerResults.removeAt(0));
     }
+    // Registro central: la misma operación no crea otro animal.
+    final existing = applied[operationId];
+    if (existing != null) {
+      return Future.value(
+        AnimalRegistered(
+          animal: animals[ranchId]!.firstWhere((a) => a.id == existing),
+        ),
+      );
+    }
     final animal = registeredFrom(draft, id: animalIdThree);
     (animals[ranchId] ??= []).add(animal);
+    applied[operationId] = animal.id;
+    if (loseNextResponse) {
+      loseNextResponse = false;
+      return Future.value(lostResponse);
+    }
     return Future.value(AnimalRegistered(animal: animal));
   }
 }
+
+/// Respuesta perdida: no se sabe si el servidor registró el animal.
+const AnimalRegistrationFailed lostResponse = AnimalRegistrationFailed(
+  message: UserMessageFixture.timeout,
+  kind: AnimalRegistrationFailureKind.outcomeUnknown,
+);
+
+/// Acuse de [operationId] con el estado y el animal indicados.
+ReceiptFound animalReceipt(
+  String operationId, {
+  String? resourceId = animalIdThree,
+  ApiReceiptStatus status = ApiReceiptStatus.confirmed,
+  ReceiptError? error,
+}) => ReceiptFound(
+  receipt: ApiReceipt(
+    operationId: operationId,
+    status: status,
+    receivedAt: DateTime.utc(2026, 11, 23, 18),
+    resourceId: resourceId,
+    resourceVersion: resourceId == null ? null : 1,
+  ),
+  error: error,
+);
+
+/// Consulta de acuse que no pudo completarse (sin conexión).
+const ReceiptLookupFailed animalLookupUnavailable = ReceiptLookupFailed(
+  problem: ReceiptLookupProblem.unavailable,
+  message: UserMessage(
+    title: 'No fue posible comunicarse con el servidor de OviApp.',
+    action: 'Revisa la conexión e intenta de nuevo.',
+  ),
+  supportReference: 'req-ficticia-acuse',
+);
 
 /// Mensajes de prueba con la forma de [UserMessage].
 abstract final class UserMessageFixture {
@@ -358,11 +466,11 @@ SessionController animalSession({
     ],
   );
 
-/// Botón principal del formulario: «Registrar animal», «Enviando…» o
-/// «Reintentar el envío».
+/// Botón principal del formulario: «Registrar animal», «Enviando…»,
+/// «Consultando…» o «Reintentar el envío».
 Finder registerSubmit() => find.ancestor(
   of: find.textContaining(
-    RegExp(r'^(Registrar animal|Enviando…|Reintentar el envío)$'),
+    RegExp(r'^(Registrar animal|Enviando…|Consultando…|Reintentar el envío)$'),
   ),
   matching: find.byWidgetPredicate((widget) => widget is FilledButton),
 );
@@ -407,9 +515,12 @@ Future<void> chooseAnimalOption(
 }
 
 /// Captura una compra con fecha exacta, peso y padres desconocidos.
+/// [ownerLabel] es el texto de la confirmación del propietario: el del
+/// dueño por omisión.
 Future<void> fillCompleteForm(
   WidgetTester tester, {
   String folio = 'OV-010',
+  String ownerLabel = 'Soy el propietario de este animal',
 }) async {
   await enterAnimalField(tester, 'Folio', folio);
   await chooseAnimalOption(tester, 'Sexo', 'Hembra');
@@ -442,7 +553,7 @@ Future<void> fillCompleteForm(
     'Por qué se desconoce el padre',
     'Comprado sin registro del padre',
   );
-  final owner = find.text('Soy el propietario de este animal');
+  final owner = find.text(ownerLabel);
   await scrollIntoView(tester, owner);
   await tester.tap(owner);
   await tester.pump();
