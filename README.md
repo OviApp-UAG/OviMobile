@@ -226,6 +226,24 @@ Un acuse que no cumple el contrato o que es de otra operación no se aplica: cue
 - **El alta en duda vive en memoria.** Si el proceso de la aplicación termina, se pierde y con ella la posibilidad de consultar su acuse. A diferencia del alta de ranchos, no se guarda en el almacén de intenciones de la cuenta (`PendingIntentStore`): su contenido son datos de un rancho, que pertenecen a la base cifrada de MOB-006 (por rancho, con autorización offline y con la purga de 4.3), y guardarla ahí es el alta por la cola local (`ANIMAL_CREATE`), que no forma parte de esta entrega. Si se pierde, hay que buscar el folio en la lista antes de capturarlo de nuevo; un segundo envío con el mismo folio lo detiene el servidor con `409 ANIMAL_FOLIO_CONFLICT`.
 - **Ambigüedades del contrato resueltas sin inventar campos:** forma de `data` en `GET catalogs/` (se lee como lista de elementos; si un elemento trae `kind`, debe coincidir); tipo de `valid_from`/`valid_until` (se acepta fecha o instante); contenido de un `202` (se exige el acuse `UNDER_REVIEW`); rutas de los faltantes (`sexo`, `fecha_nacimiento`, `peso_actual_kg`, `madre`, `padre`); `etapa` nula cuando el servidor no la puede calcular; certeza de un progenitor `UNKNOWN` (se envía `DECLARED`); y la fotografía faltante, que no se declara como faltante sino que se deja al estado «Pendiente de evidencia».
 
+## Pendientes del rancho (MOB-018)
+
+«Cuenta y rancho» → **«Pendientes del rancho»** (`lib/features/pending_reviews/`). Parte móvil en línea de RF-06, RF-16 y RF-19 (reglas 3.5; escenarios A-11 y A-12). El detalle —rutas, tablas de resultados, dudas y pruebas— está en [docs/MOB-018.md](docs/MOB-018.md).
+
+- **Una lista, tres cosas que no se mezclan:** fichas provisionales y fichas con fotografía pendiente (animales reales del inventario, cada uno contado una sola vez) y posibles duplicados de parto (capturas en revisión cuyas crías **no** están en el inventario y nunca se suman a las fichas).
+- **Resolver un posible duplicado** (`POST R/duplicate-reviews/{id}/resolve/`): quien tiene la concesión `corrections.review` compara el primer envío con la segunda captura y decide, con motivo de 10 a 1,000 caracteres, enlazarlos como el mismo parto o admitir el segundo. El primer parto nunca se borra. En un rancho afiliado la sección explica que resuelve la asociación y no ofrece ninguna acción.
+- **Completar la fotografía** (`POST files/`, ADR-006): se adjunta al registro que ya existe —la ficha, o el parto que se acaba de admitir—, con el procesador de imágenes de MOB-014. No crea otro animal ni otro parto, y después se vuelve a leer la ficha para mostrar la calidad que calculó el servidor.
+- **Por concesión, no por perfil:** `animals.view` para las fichas, `corrections.review` para los duplicados, `animals.create` y `reproduction.capture` para adjuntar.
+- **ADR-005:** resolver y adjuntar se guardan en el teléfono antes de enviarse (`PendingIntentStore`, entrada `review_ops`). Si quedan en duda, solo se retoman consultando su acuse; solo con 404 se reenvía la misma operación, y si la consulta falla se conservan. Al volver a la pantalla el acuse se consulta solo, sin enviar nada.
+- **No cambia el esquema de SQLite** (sigue en la versión 1) y las pantallas se abren dentro de la puerta de protección de sesión de MOB-006.
+
+Límites principales (todos en [docs/MOB-018.md](docs/MOB-018.md)):
+
+- **Anular o consolidar una ficha errónea (A-14) no está implementado:** depende de las solicitudes de corrección de API-025 y API-026, que no existen. La lista lo dice y no ofrece la acción.
+- **No hay selector de cámara ni de galería** (MOB-014 no trae un adaptador de plataforma): en la aplicación instalada adjuntar todavía no se ofrece; las pruebas inyectan un origen de prueba. Esto reemplaza, para las fichas ya registradas, lo que «Animales (MOB-010)» dice sobre la fotografía: la carga existe, el selector no.
+- **La fotografía del parto de una cría ya registrada no se puede adjuntar desde su ficha:** la app no conoce el parto de una ficha (`GET R/births/` no existe en OviAPI).
+- **Sin integración probada:** las rutas de duplicados (API-027) y de archivos (API-020) están en ramas de OviAPI sin integrar, y la consulta de acuses (API-028) no existe en `testing`. Una interfaz con datos simulados no sustituye la integración aceptada.
+
 ## Almacenamiento local
 
 Implementa la parte de dispositivo de RF-14, RNF-02 y RNF-07 (reglas de negocio 4.2–4.4, ADR-005 y ADR-007). Código en `lib/storage/`.
@@ -476,6 +494,10 @@ lib/features/animals/           Animales (MOB-010): validación, modelos y
                                 catálogos, borrador del alta, puerto
                                 AnimalService, conexión con OviAPI, altas en
                                 duda, lista, ficha y alta
+lib/features/pending_reviews/   Pendientes del rancho (MOB-018): modelos,
+                                puerto PendingReviewService, conexión con
+                                OviAPI, escrituras sin resultado conocido,
+                                lista, revisión de duplicado y fotografía
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
 lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
@@ -500,6 +522,9 @@ test/features/animals/          Pruebas de validación, modelos, borrador,
                                 conexión con OviAPI (respuestas simuladas),
                                 altas en duda de MOB-010 y consulta de su
                                 acuse antes de reenviar
+test/features/pending_reviews/  Pruebas de modelos, conexión con OviAPI
+                                (respuestas simuladas), escrituras en duda
+                                y textos de MOB-018
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos
@@ -519,6 +544,7 @@ tool/restart_rehearsal/         Herramienta de pruebas que usa el ensayo; no es
 tool/src/environment.dart       Localiza Flutter y adb, y ejecuta procesos
 tool/src/device_guard.dart      Protección compartida: no tocar un dispositivo
                                 que ya tiene OviApp sin autorización
+docs/MOB-018.md                 Pendientes del rancho: reglas, rutas y límites
 docs/VERIFICACIONES.md          Comprobaciones, evidencia y dispositivos ensayados
 docs/evidencia/                 Evidencia conservada de los ensayos
 .github/workflows/              Verificación automática en cada Pull Request
