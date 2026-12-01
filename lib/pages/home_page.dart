@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/connection_status.dart';
 import '../api/user_messages.dart';
 import '../ui/status_views.dart';
+import '../features/exports/export_entry_button.dart';
 
 /// Texto de bienvenida de la pantalla de inicio.
 const String welcomeText = 'El trabajo de tu rancho, en un solo lugar.';
@@ -26,6 +27,11 @@ class HomePage extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 20),
+        const Align(
+          alignment: Alignment.centerLeft,
+          child: ExportEntryButton(),
+        ),
+        const SizedBox(height: 16),
         const Divider(height: 1),
         const SizedBox(height: 16),
         const SectionHeading('Conexión con el servidor'),

@@ -12,6 +12,11 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules">
+        <provider
+            android:name=".ExportFileProvider"
+            android:authorities="com.oviapp.ovimobile.exports"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

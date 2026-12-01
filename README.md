@@ -512,6 +512,8 @@ lib/features/animals/           Animales (MOB-010): validación, modelos y
                                 catálogos, borrador del alta, puerto
                                 AnimalService, conexión con OviAPI, altas en
                                 duda, lista, ficha y alta
+lib/features/exports/           Exportación móvil (MOB-040): XLSX, filtro por
+                                permiso, copia local con corte y compartir
 lib/features/health/            Sanidad (MOB-025): modelos y validación, puerto
                                 HealthService, conexión con OviAPI, capturas
                                 pendientes, formulario, revisión y «Sanidad»
@@ -545,6 +547,8 @@ test/features/animals/          Pruebas de validación, modelos, borrador,
 test/features/health/           Pruebas de MOB-025: validación, contenido del
                                 contrato, respuestas simuladas de OviAPI y
                                 acuse antes de reenviar
+test/features/exports/          Pruebas MOB-040 de permisos, copia offline,
+                                metadatos y acción explícita de compartir
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos
@@ -568,6 +572,7 @@ tool/src/device_guard.dart      Protección compartida: no tocar un dispositivo
 docs/VERIFICACIONES.md          Comprobaciones, evidencia y dispositivos ensayados
 docs/MOB-008.md                 Personas, invitaciones y permisos: reglas,
                                 rutas, diferencias con el contrato y límites
+docs/MOB-040.md                 Exportación móvil y estado de integración API
 docs/evidencia/                 Evidencia conservada de los ensayos
 .github/workflows/              Verificación automática en cada Pull Request
 android/                        Proyecto nativo, Android 10+, wrappers de Gradle,

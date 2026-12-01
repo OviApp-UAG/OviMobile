@@ -128,6 +128,33 @@ class ApiClient {
     );
   }
 
+  /// Envía JSON y recibe un archivo, para las partes temporales de API-053.
+  Future<ApiBytesResult> postBytes(
+    String relativePath, {
+    required Map<String, Object?> body,
+  }) async {
+    final request = http.Request('POST', _resolveRequest(relativePath))
+      ..followRedirects = false
+      ..headers['Content-Type'] = 'application/json; charset=utf-8'
+      ..bodyBytes = utf8.encode(jsonEncode(body));
+    return _send<ApiBytesResult>(
+      request,
+      (response) {
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          return _readJson(response) as ApiFailure;
+        }
+        return ApiBytesResponse(
+          statusCode: response.statusCode,
+          bytes: response.bodyBytes,
+          headers: response.headers,
+          requestId: response.headers[requestIdHeader],
+        );
+      },
+      (error) => error,
+      accept: 'application/octet-stream, application/json',
+    );
+  }
+
   Future<ApiResult> uploadPhoto(
     String relativePath, {
     required Map<String, String> fields,
