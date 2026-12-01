@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../people/people_entry.dart';
 import '../ranches/create_ranch_page.dart';
 import '../ranches/pending_ranch_creations.dart';
 import '../ranches/ranch_change_notices.dart';
@@ -388,6 +389,7 @@ class _SessionViewState extends State<_SessionView> {
             label: const Text('Crear rancho'),
           ),
         ],
+        const PeopleEntry(),
       ],
     );
   }

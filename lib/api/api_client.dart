@@ -44,8 +44,21 @@ class ApiClient {
   Future<ApiResult> post(
     String relativePath, {
     required Map<String, Object?> body,
-  }) async {
-    final request = http.Request('POST', _resolveRequest(relativePath))
+  }) => _sendJson('POST', relativePath, body);
+
+  /// Modifica un recurso con JSON, una sola vez (`PATCH`). Igual que
+  /// [post]: un error de transporte no indica si el cambio se aplicó.
+  Future<ApiResult> patch(
+    String relativePath, {
+    required Map<String, Object?> body,
+  }) => _sendJson('PATCH', relativePath, body);
+
+  Future<ApiResult> _sendJson(
+    String method,
+    String relativePath,
+    Map<String, Object?> body,
+  ) async {
+    final request = http.Request(method, _resolveRequest(relativePath))
       ..followRedirects = false
       ..headers['Content-Type'] = 'application/json; charset=utf-8'
       ..bodyBytes = utf8.encode(jsonEncode(body));

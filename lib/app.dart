@@ -11,6 +11,9 @@ import 'config/api_config.dart';
 import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
+import 'people/api_people_service.dart';
+import 'people/pending_people_operations.dart';
+import 'people/people_service.dart';
 import 'ranches/api_ranch_service.dart';
 import 'ranches/pending_ranch_creations.dart';
 import 'ranches/ranch_change_notices.dart';
@@ -46,6 +49,7 @@ class OviApp extends StatefulWidget {
     this.requireSignIn = true,
     this.openLocalStore,
     this.ranchService,
+    this.peopleService,
     this.pendingIntentStore,
     this.sessionNavigation,
     this.destinations,
@@ -73,8 +77,13 @@ class OviApp extends StatefulWidget {
   /// interfaz no ofrece «Crear rancho».
   final RanchService? ranchService;
 
-  /// Dónde se guardan las altas de rancho sin resultado para que sobrevivan
-  /// al cierre de la aplicación. Por omisión, el almacén seguro del sistema;
+  /// Servicio de personas, invitaciones y permisos. Si no se proporciona y
+  /// la API está configurada, se usa OviAPI; sin API configurada no hay
+  /// servicio y la interfaz no ofrece «Personas».
+  final PeopleService? peopleService;
+
+  /// Dónde se guardan las altas de rancho y las acciones sobre personas sin
+  /// resultado para que sobrevivan al cierre de la aplicación. Por omisión, el almacén seguro del sistema;
   /// las pruebas de widgets, que no tienen plugins nativos, pasan uno en
   /// memoria.
   final PendingIntentStore? pendingIntentStore;
@@ -100,10 +109,15 @@ class _OviAppState extends State<OviApp> {
   /// de la aplicación.
   late final PendingRanchCreations _pendingRanchCreations;
 
+  /// Acciones sobre personas sin resultado conocido, por cuenta. Igual que
+  /// las altas de rancho: fuera de las pantallas y guardadas en el teléfono.
+  late final PendingPeopleOperations _pendingPeopleOperations;
+
   /// Confirmaciones de cambio de rancho y de alta. Viven fuera del
   /// [MaterialApp] porque todo cambio de sesión reinicia el navegador.
   late final RanchChangeNotices _ranchChangeNotices;
   RanchService? _apiRanchService;
+  PeopleService? _apiPeopleService;
   late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
@@ -113,9 +127,10 @@ class _OviAppState extends State<OviApp> {
   void initState() {
     super.initState();
     _session = widget.sessionController ?? SessionController();
-    _pendingRanchCreations = PendingRanchCreations(
-      store: widget.pendingIntentStore ?? const SecurePendingIntentStore(),
-    );
+    final intentStore =
+        widget.pendingIntentStore ?? const SecurePendingIntentStore();
+    _pendingRanchCreations = PendingRanchCreations(store: intentStore);
+    _pendingPeopleOperations = PendingPeopleOperations(store: intentStore);
     _ranchChangeNotices = RanchChangeNotices(_session);
     _navigation = SessionNavigationCoordinator(
       _session,
@@ -139,6 +154,7 @@ class _OviAppState extends State<OviApp> {
       // escrituras en línea con `operation_id`.
       final receipts = ApiOperationReceiptLookup(apiClient);
       _apiRanchService = ApiRanchService(apiClient, receipts: receipts);
+      _apiPeopleService = ApiPeopleService(apiClient, receipts: receipts);
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {
@@ -165,6 +181,7 @@ class _OviAppState extends State<OviApp> {
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
     _pendingRanchCreations.dispose();
+    _pendingPeopleOperations.dispose();
     _ranchChangeNotices.dispose();
     _navigation.dispose();
     if (widget.sessionController == null) {
@@ -175,8 +192,18 @@ class _OviAppState extends State<OviApp> {
     super.dispose();
   }
 
+  /// Los ámbitos de personas envuelven a todos los demás para no anidar un
+  /// nivel más el árbol que arma [_buildApp].
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PeopleServiceScope(
+    service: widget.peopleService ?? _apiPeopleService,
+    child: PendingPeopleOperationsScope(
+      operations: _pendingPeopleOperations,
+      child: _buildApp(context),
+    ),
+  );
+
+  Widget _buildApp(BuildContext context) {
     return SessionScope(
       controller: _session,
       child: LocalStoreScope(

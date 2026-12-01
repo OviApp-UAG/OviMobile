@@ -18,6 +18,7 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 - Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
 - Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usa el alta de ranchos antes de reenviar un alta en duda.
+- Personas del rancho (RF-04): en «Cuenta y rancho», «Personas e invitaciones» permite invitar por teléfono, gestionar las invitaciones enviadas, ajustar permisos individuales, retirar accesos y aceptar o rechazar las invitaciones propias. Se habilita por la concesión del vínculo activo y todo es en línea. Ver «Personas» y [docs/MOB-008.md](docs/MOB-008.md).
 
 Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
 
@@ -136,6 +137,16 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 - **Con vínculos y sin protección de sesión no hay contenido.** `lib/main.dart` no pasa dependencias de protección de sesión (`sessionNavigation` es `null` hasta que existan API-028 y los adaptadores nativos de reloj y desbloqueo), así que la puerta de MOB-006 bloquea toda sesión que tenga algún vínculo. Una cuenta sin vínculos sí llega a «Crear rancho»; después de crear su primer rancho queda, como cualquier otra, en «Acceso offline no disponible» hasta que exista esa autorización. Una cuenta que ya tiene vínculos y no tiene autorización offline tampoco llega a «Crear rancho» para dar de alta otro; si esa cuenta tiene un alta en duda guardada en el teléfono, la intención se conserva, pero su acuse no se consulta ni se puede retomar hasta que la cuenta vuelva a tener acceso.
 - `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
 - No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
+
+## Personas
+
+«Personas e invitaciones» (`lib/people/`) es el mismo menú para toda cuenta con sesión, también para la que todavía no tiene ningún rancho:
+
+- **Invitaciones para ti:** las invitaciones dirigidas al teléfono verificado de la cuenta, con «Aceptar» y «Rechazar». Una invitación pendiente no da acceso; el rancho solo se agrega a la sesión cuando el servidor responde a la aceptación.
+- **Personas del rancho e invitaciones enviadas:** solo con la concesión `members.manage` en el rancho activo. Invitar por teléfono con perfil y facultades, reenviar, cancelar, ajustar permisos dentro de lo que el perfil admite y retirar accesos (a un codueño, solo el dueño oficial).
+- Cada acción pide confirmar con un texto que dice qué va a pasar, necesita conexión y lleva `operation_id`. Si su resultado queda en duda se conserva en el teléfono y, antes de reenviarla, se consulta su acuse (ADR-005).
+
+Las reglas, las rutas, lo que OviAPI expone hoy, las diferencias con el contrato y los límites están en [docs/MOB-008.md](docs/MOB-008.md). No hay integración probada con OviAPI: las pruebas usan respuestas simuladas. No cambia el esquema de la base local.
 
 ## Almacenamiento local
 
@@ -381,6 +392,10 @@ lib/ranches/                    Alta de ranchos: modelos y validación, puerto
                                 RanchService, conexión con OviAPI, formulario,
                                 altas sin resultado conocido por cuenta y
                                 avisos de un solo uso del cambio de rancho
+lib/people/                     Personas del rancho: invitaciones, permisos
+                                individuales y retiro de acceso; puerto
+                                PeopleService, conexión con OviAPI y acciones
+                                sin resultado conocido por cuenta
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
 lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
@@ -390,6 +405,8 @@ test/support/ranch_fakes.dart   Dobles del servicio de ranchos, incluido un
                                 servidor ficticio con registro de operaciones
 test/support/pending_intent_fakes.dart
                                 Doble en memoria del almacén de intenciones
+test/support/people_fakes.dart  Servidor ficticio de personas e invitaciones
+                                con registro de operaciones
 test/config/                    Pruebas de configuración
 test/api/                       Pruebas del cliente, del lector del contrato y
                                 de la consulta de acuses
@@ -400,6 +417,10 @@ test/ranches/                   Pruebas de los modelos de rancho, de la
                                 de las altas en duda, de la consulta del acuse
                                 antes de reenviar, de su conservación entre
                                 reinicios y de los avisos
+test/people/                    Pruebas de los modelos de personas, de las
+                                concesiones, de la conexión con OviAPI
+                                (respuestas simuladas) y de las acciones en
+                                duda con consulta del acuse
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos
@@ -420,6 +441,8 @@ tool/src/environment.dart       Localiza Flutter y adb, y ejecuta procesos
 tool/src/device_guard.dart      Protección compartida: no tocar un dispositivo
                                 que ya tiene OviApp sin autorización
 docs/VERIFICACIONES.md          Comprobaciones, evidencia y dispositivos ensayados
+docs/MOB-008.md                 Personas, invitaciones y permisos: reglas,
+                                rutas, diferencias con el contrato y límites
 docs/evidencia/                 Evidencia conservada de los ensayos
 .github/workflows/              Verificación automática en cada Pull Request
 android/                        Proyecto nativo, Android 10+, wrappers de Gradle,
