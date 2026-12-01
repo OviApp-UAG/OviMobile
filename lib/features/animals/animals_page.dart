@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../session/session_controller.dart';
 import '../../session/session_models.dart';
 import '../../ui/status_views.dart';
+import '../diets/diets_page.dart';
 import '../health/health_page.dart';
 import 'animal_catalogs.dart';
 import 'animal_display.dart';
@@ -480,6 +481,8 @@ class _AnimalsViewState extends State<_AnimalsView> {
         // Acceso a la captura de sanidad (MOB-025); solo se dibuja con la
         // concesión de captura sanitaria.
         padded(const HealthEntryButton()),
+        // Perfiles y dietas (MOB-033); solo con concesiones de nutrición.
+        padded(const DietsEntryButton()),
         if (_canRegister)
           padded(
             FilledButton.icon(
