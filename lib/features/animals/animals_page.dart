@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../session/session_controller.dart';
 import '../../session/session_models.dart';
 import '../../ui/status_views.dart';
+import '../health/health_page.dart';
 import 'animal_catalogs.dart';
 import 'animal_display.dart';
 import 'animal_fields.dart';
@@ -476,6 +477,9 @@ class _AnimalsViewState extends State<_AnimalsView> {
           ),
         ),
         const SizedBox(height: 16),
+        // Acceso a la captura de sanidad (MOB-025); solo se dibuja con la
+        // concesión de captura sanitaria.
+        padded(const HealthEntryButton()),
         if (_canRegister)
           padded(
             FilledButton.icon(

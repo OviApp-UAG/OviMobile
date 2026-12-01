@@ -11,6 +11,9 @@ import 'config/api_config.dart';
 import 'features/animals/animal_service.dart';
 import 'features/animals/api_animal_service.dart';
 import 'features/animals/pending_animal_registrations.dart';
+import 'features/health/api_health_service.dart';
+import 'features/health/health_service.dart';
+import 'features/health/pending_health_captures.dart';
 import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
@@ -50,6 +53,7 @@ class OviApp extends StatefulWidget {
     this.openLocalStore,
     this.ranchService,
     this.animalService,
+    this.healthService,
     this.pendingIntentStore,
     this.sessionNavigation,
     this.destinations,
@@ -81,6 +85,11 @@ class OviApp extends StatefulWidget {
   /// API está configurada, se usa OviAPI; sin API configurada no hay
   /// servicio y «Animales» lo explica.
   final AnimalService? animalService;
+
+  /// Servicio para capturar sanidad (MOB-025). Si no se proporciona y la
+  /// API está configurada, se usa OviAPI; sin API configurada no hay
+  /// servicio y «Sanidad» lo explica.
+  final HealthService? healthService;
 
   /// Dónde se guardan las altas de rancho sin resultado para que sobrevivan
   /// al cierre de la aplicación. Por omisión, el almacén seguro del sistema;
@@ -120,6 +129,11 @@ class _OviAppState extends State<OviApp> {
   final PendingAnimalRegistrations _pendingAnimalRegistrations =
       PendingAnimalRegistrations();
   AnimalService? _apiAnimalService;
+
+  /// Capturas de sanidad confirmadas y sin resultado conocido, por cuenta y
+  /// rancho. Viven fuera del [MaterialApp] por la misma razón (MOB-025).
+  final PendingHealthCaptures _pendingHealthCaptures = PendingHealthCaptures();
+  HealthService? _apiHealthService;
   late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
@@ -156,6 +170,7 @@ class _OviAppState extends State<OviApp> {
       final receipts = ApiOperationReceiptLookup(apiClient);
       _apiRanchService = ApiRanchService(apiClient, receipts: receipts);
       _apiAnimalService = ApiAnimalService(apiClient, receipts: receipts);
+      _apiHealthService = ApiHealthService(apiClient, receipts: receipts);
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {
@@ -183,6 +198,7 @@ class _OviAppState extends State<OviApp> {
     _localStore.dispose();
     _pendingRanchCreations.dispose();
     _pendingAnimalRegistrations.dispose();
+    _pendingHealthCaptures.dispose();
     _ranchChangeNotices.dispose();
     _navigation.dispose();
     if (widget.sessionController == null) {
@@ -193,8 +209,18 @@ class _OviAppState extends State<OviApp> {
     super.dispose();
   }
 
+  /// Los ámbitos de sanidad (MOB-025) envuelven toda la aplicación: no
+  /// dependen de la sesión y deben sobrevivir al reinicio del navegador.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => HealthServiceScope(
+    service: widget.healthService ?? _apiHealthService,
+    child: PendingHealthCapturesScope(
+      captures: _pendingHealthCaptures,
+      child: _buildApp(context),
+    ),
+  );
+
+  Widget _buildApp(BuildContext context) {
     return SessionScope(
       controller: _session,
       child: LocalStoreScope(

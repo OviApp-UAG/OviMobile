@@ -226,6 +226,12 @@ Un acuse que no cumple el contrato o que es de otra operación no se aplica: cue
 - **El alta en duda vive en memoria.** Si el proceso de la aplicación termina, se pierde y con ella la posibilidad de consultar su acuse. A diferencia del alta de ranchos, no se guarda en el almacén de intenciones de la cuenta (`PendingIntentStore`): su contenido son datos de un rancho, que pertenecen a la base cifrada de MOB-006 (por rancho, con autorización offline y con la purga de 4.3), y guardarla ahí es el alta por la cola local (`ANIMAL_CREATE`), que no forma parte de esta entrega. Si se pierde, hay que buscar el folio en la lista antes de capturarlo de nuevo; un segundo envío con el mismo folio lo detiene el servidor con `409 ANIMAL_FOLIO_CONFLICT`.
 - **Ambigüedades del contrato resueltas sin inventar campos:** forma de `data` en `GET catalogs/` (se lee como lista de elementos; si un elemento trae `kind`, debe coincidir); tipo de `valid_from`/`valid_until` (se acepta fecha o instante); contenido de un `202` (se exige el acuse `UNDER_REVIEW`); rutas de los faltantes (`sexo`, `fecha_nacimiento`, `peso_actual_kg`, `madre`, `padre`); `etapa` nula cuando el servidor no la puede calcular; certeza de un progenitor `UNKNOWN` (se envía `DECLARED`); y la fotografía faltante, que no se declara como faltante sino que se deja al estado «Pendiente de evidencia».
 
+## Sanidad (MOB-025)
+
+Captura de aplicaciones sanitarias individuales y por lote con exclusiones (RF-08; `lib/features/health/`). En «Animales», «Registrar sanidad» aparece solo con la concesión `health.capture`. Nada viene marcado; antes de enviar se revisa a quién se aplicó, a quién se excluyó y por qué, la cantidad con su unidad, quién aplicó y quién transcribe. El periodo de retiro solo se ofrece con `health.validate_clinical`. Una captura sin resultado se conserva por cuenta y rancho y nunca se reenvía sin consultar antes su acuse (ADR-005).
+
+Reglas, rutas, pendientes por dependencias (API-033 no está en `testing`; la captura pendiente vive en memoria hasta que la cola local admita sus tipos) y dudas del contrato: [docs/MOB-025.md](docs/MOB-025.md). No hay integración probada con OviAPI.
+
 ## Almacenamiento local
 
 Implementa la parte de dispositivo de RF-14, RNF-02 y RNF-07 (reglas de negocio 4.2–4.4, ADR-005 y ADR-007). Código en `lib/storage/`.
@@ -476,6 +482,9 @@ lib/features/animals/           Animales (MOB-010): validación, modelos y
                                 catálogos, borrador del alta, puerto
                                 AnimalService, conexión con OviAPI, altas en
                                 duda, lista, ficha y alta
+lib/features/health/            Sanidad (MOB-025): modelos y validación, puerto
+                                HealthService, conexión con OviAPI, capturas
+                                pendientes, formulario, revisión y «Sanidad»
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
 lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
@@ -499,6 +508,9 @@ test/ranches/                   Pruebas de los modelos de rancho, de la
 test/features/animals/          Pruebas de validación, modelos, borrador,
                                 conexión con OviAPI (respuestas simuladas),
                                 altas en duda de MOB-010 y consulta de su
+                                acuse antes de reenviar
+test/features/health/           Pruebas de MOB-025: validación, contenido del
+                                contrato, respuestas simuladas de OviAPI y
                                 acuse antes de reenviar
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y

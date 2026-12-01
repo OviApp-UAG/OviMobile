@@ -1,0 +1,371 @@
+/// «Sanidad» (MOB-025): acceso a la captura individual y por lote, y
+/// capturas del rancho activo que esta cuenta confirmó y siguen sin
+/// resultado.
+///
+/// Se abre desde «Animales», dentro del navegador que protege la puerta de
+/// sesión de MOB-006: queda bajo el bloqueo local de 5 minutos (ADR-004) y
+/// se cierra con cualquier cambio de sesión.
+library;
+
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../session/session_controller.dart';
+import '../../session/session_models.dart';
+import '../../ui/status_views.dart';
+import '../animals/animal_service.dart';
+import 'health_capture_page.dart';
+import 'health_grants.dart';
+import 'health_models.dart';
+import 'health_service.dart';
+import 'pending_health_captures.dart';
+
+/// Texto del acceso a «Sanidad».
+const String healthEntryLabel = 'Registrar sanidad';
+
+/// Acceso a «Sanidad» para colocar en otra pantalla. Solo se dibuja si el
+/// vínculo activo tiene la concesión de captura sanitaria, sea cual sea su
+/// perfil.
+class HealthEntryButton extends StatelessWidget {
+  const HealthEntryButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final session = SessionScope.of(context).state;
+    if (session is! ActiveSession ||
+        !session.effectivePermissions.contains(healthCapturePermission)) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: OutlinedButton.icon(
+        onPressed: () => Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(builder: (_) => const HealthPage()),
+        ),
+        icon: const Icon(Icons.vaccines_outlined),
+        label: const Text(healthEntryLabel),
+      ),
+    );
+  }
+}
+
+class HealthPage extends StatelessWidget {
+  const HealthPage({super.key, this.today});
+
+  /// Reloj para las pruebas; por omisión, el del teléfono.
+  final DateTime Function()? today;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = SessionScope.of(context).state;
+    Widget info(String title, String message) => ListView(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+      children: [
+        StatusPanel(kind: StatusKind.info, title: title, message: message),
+      ],
+    );
+    final Widget body;
+    switch (session) {
+      case NoSession():
+        body = info(
+          'Todavía no hay una sesión iniciada.',
+          'Inicia sesión y elige un rancho para capturar sanidad.',
+        );
+      case ActiveSession(activeMembership: null):
+        body = info(
+          'No hay un rancho activo.',
+          'Elige el rancho con el que vas a trabajar en «Cuenta y rancho».',
+        );
+      case ActiveSession(:final account, activeMembership: final membership?):
+        final service = HealthServiceScope.maybeOf(context);
+        final animals = AnimalServiceScope.maybeOf(context);
+        final captures = PendingHealthCapturesScope.maybeOf(context);
+        if (!membership.permissions.contains(healthCapturePermission)) {
+          body = info(
+            'Tu vínculo con este rancho no incluye capturar sanidad.',
+            'Si lo necesitas, pide al dueño de ${membership.ranch.name} que '
+                'te conceda ese permiso.',
+          );
+        } else if (service == null || animals == null || captures == null) {
+          body = info(
+            'Esta versión no tiene configurado el servidor de OviApp.',
+            'La captura de sanidad necesita el servidor para elegir los '
+                'animales y el producto. Pide a quien te entregó la '
+                'aplicación que la configure.',
+          );
+        } else {
+          body = _HealthView(
+            key: ValueKey('${account.id}\u0000${membership.ranch.id}'),
+            account: account,
+            membership: membership,
+            service: service,
+            animals: animals,
+            captures: captures,
+            today: today,
+          );
+        }
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('Sanidad')),
+      body: SafeArea(child: body),
+    );
+  }
+}
+
+final class _Notice {
+  const _Notice(this.kind, this.title, this.message, {this.supportReference});
+
+  final StatusKind kind;
+  final String title;
+  final String message;
+  final String? supportReference;
+}
+
+class _HealthView extends StatefulWidget {
+  const _HealthView({
+    super.key,
+    required this.account,
+    required this.membership,
+    required this.service,
+    required this.animals,
+    required this.captures,
+    required this.today,
+  });
+
+  final Account account;
+  final RanchMembership membership;
+  final HealthService service;
+  final AnimalService animals;
+  final PendingHealthCaptures captures;
+  final DateTime Function()? today;
+
+  @override
+  State<_HealthView> createState() => _HealthViewState();
+}
+
+class _HealthViewState extends State<_HealthView> {
+  _Notice? _notice;
+
+  String get _ranchId => widget.membership.ranch.id;
+
+  Future<void> _openCapture(HealthCaptureKind kind) async {
+    final outcome = await Navigator.of(context).push<HealthCaptureOutcome>(
+      MaterialPageRoute<HealthCaptureOutcome>(
+        builder: (_) => HealthCapturePage(
+          kind: kind,
+          account: widget.account,
+          membership: widget.membership,
+          service: widget.service,
+          animals: widget.animals,
+          captures: widget.captures,
+          today: widget.today,
+        ),
+      ),
+    );
+    if (outcome != null && mounted) {
+      setState(() => _notice = _describe(outcome.capture, outcome.result));
+    }
+  }
+
+  Future<void> _retry(PendingHealthCapture pending) async {
+    setState(() => _notice = null);
+    final result = await widget.captures.retry(
+      widget.service,
+      accountId: widget.account.id,
+      ranchId: _ranchId,
+      operationId: pending.operationId,
+    );
+    if (mounted) {
+      setState(() => _notice = _describe(pending.capture, result));
+    }
+  }
+
+  /// Aviso del resultado. `null` si la captura sigue pendiente: entonces la
+  /// describe su propio aviso en la lista.
+  static _Notice? _describe(HealthCapture capture, HealthSubmitResult result) {
+    final subject = capture.subject;
+    final excluded = capture.excluded.length;
+    switch (result) {
+      case HealthCaptureAccepted(:final membersDiffer, :final supportReference):
+        if (membersDiffer) {
+          return _Notice(
+            StatusKind.warning,
+            'El servidor registró la captura ($subject) con animales '
+                'distintos de los que confirmaste.',
+            'No la captures de nuevo. Avisa a soporte para revisarla.',
+            supportReference: supportReference,
+          );
+        }
+        return _Notice(
+          StatusKind.success,
+          'El servidor registró la aplicación ($subject).',
+          [
+            if (capture.kind == HealthCaptureKind.batch)
+              excluded == 0
+                  ? 'No hubo animales excluidos.'
+                  : excluded == 1
+                  ? 'Al animal excluido no se le registró nada.'
+                  : 'A los $excluded animales excluidos no se les registró '
+                        'nada.',
+            'Es una captura: no queda validada por un profesional.',
+          ].join(' '),
+          supportReference: supportReference,
+        );
+      case HealthCaptureUnderReview(:final supportReference):
+        return _Notice(
+          StatusKind.info,
+          'La captura ($subject) quedó en revisión.',
+          'El servidor la recibió, pero todavía no la aplicó. No la '
+              'captures de nuevo.',
+          supportReference: supportReference,
+        );
+      case HealthCaptureRejected(:final generalMessages, :final fieldMessages):
+        return _Notice(
+          StatusKind.error,
+          'El servidor rechazó la captura ($subject). No se registró nada.',
+          [
+            ...generalMessages,
+            ...fieldMessages.values,
+            'Revisa los datos y captúrala de nuevo.',
+          ].join(' '),
+        );
+      case HealthCaptureConflict(:final message, :final supportReference):
+        return _Notice(
+          StatusKind.warning,
+          message.title,
+          '${message.action} No se sabe si la captura ($subject) se aplicó: '
+          'revisa la cartilla antes de capturarla de nuevo.',
+          supportReference: supportReference,
+        );
+      case HealthCaptureFailed(
+        kind: HealthFailureKind.knownRejection,
+        :final message,
+        :final supportReference,
+      ):
+        return _Notice(
+          StatusKind.error,
+          message.title,
+          message.action,
+          supportReference: supportReference,
+        );
+      case HealthCaptureFailed():
+        return null;
+    }
+  }
+
+  static String _pendingTitle(PendingHealthCapture pending) {
+    final subject = pending.capture.subject;
+    return pending.inDoubt
+        ? 'No sabemos si el servidor registró la captura ($subject).'
+        : pending.lastFailure == null
+        ? 'Enviando la captura ($subject)…'
+        : 'La captura ($subject) sigue en este teléfono: el servidor no la '
+              'procesó.';
+  }
+
+  static String _pendingMessage(PendingHealthCapture pending) {
+    final capture = pending.capture;
+    final failure = pending.lastFailure;
+    return [
+      '${capture.product.name}, ${capture.quantity.format()} ${capture.unit}, '
+          'el ${capture.effectiveDate.toWire()}.',
+      if (capture.kind == HealthCaptureKind.batch)
+        'Excluidos: ${capture.excluded.length}.',
+      if (failure != null) '${failure.message.title} ${failure.message.action}',
+      if (pending.inDoubt)
+        'Se conserva tal como la confirmaste. No la captures de nuevo: al '
+            'reintentar se consulta primero si ya quedó registrada.'
+      else if (failure != null)
+        'Se conserva tal como la confirmaste y se enviará la misma.',
+      'Si cierras la aplicación antes de enviarla, se pierde.',
+    ].join(' ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final captures = widget.captures;
+    final canValidate = widget.membership.permissions.contains(
+      healthValidateClinicalPermission,
+    );
+    return ListenableBuilder(
+      listenable: captures,
+      builder: (context, _) {
+        final pending = captures.pendingFor(widget.account.id, _ranchId);
+        final notice = _notice;
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          children: [
+            if (notice != null) ...[
+              StatusPanel(
+                kind: notice.kind,
+                title: notice.title,
+                message: notice.message,
+                supportReference: notice.supportReference,
+                liveRegion: true,
+              ),
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: TextButton(
+                  onPressed: () => setState(() => _notice = null),
+                  child: const Text('Entendido'),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            for (final item in pending) ...[
+              if (captures.isBusy(item.operationId))
+                StatusPanel(
+                  kind: StatusKind.info,
+                  title: captures.isConsulting(item.operationId)
+                      ? 'Consultando si la captura '
+                            '(${item.capture.subject}) ya quedó registrada…'
+                      : 'Enviando la captura (${item.capture.subject})…',
+                  message: 'No cierres la aplicación.',
+                )
+              else
+                StatusPanel(
+                  kind: StatusKind.warning,
+                  title: _pendingTitle(item),
+                  message: _pendingMessage(item),
+                  supportReference: item.lastFailure?.supportReference,
+                  actionLabel: item.inDoubt
+                      ? 'Consultar y reintentar'
+                      : 'Reintentar el envío',
+                  actionIcon: Icons.refresh,
+                  onAction: () => unawaited(_retry(item)),
+                ),
+              const SizedBox(height: 16),
+            ],
+            SectionHeading(
+              'Sanidad de ${widget.membership.ranch.name}',
+              large: true,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              canValidate
+                  ? 'Captura lo que se aplicó. Puedes registrar el periodo '
+                        'de retiro.'
+                  : 'Captura lo que se aplicó. El periodo de retiro y la '
+                        'validación clínica los registra el veterinario.',
+              style: theme.textTheme.bodyLarge,
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () => _openCapture(HealthCaptureKind.individual),
+              icon: const Icon(Icons.vaccines_outlined),
+              label: const Text('Aplicación individual'),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: () => _openCapture(HealthCaptureKind.batch),
+              icon: const Icon(Icons.groups_outlined),
+              label: const Text('Aplicación por lote'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
