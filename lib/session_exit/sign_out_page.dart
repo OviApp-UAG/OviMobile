@@ -133,7 +133,10 @@ class _SignOutPageState extends State<SignOutPage> {
                       const SizedBox(height: 8),
                     ],
                     FilledButton.icon(
-                      onPressed: closing || _copyStep == _CopyStep.working
+                      // Reglas 2.5: primero se indica cuántos hay. Contar
+                      // tiene límite de tiempo, así que no impide cerrar.
+                      onPressed:
+                          closing || _counting || _copyStep == _CopyStep.working
                           ? null
                           : controller.signOut,
                       icon: const Icon(Icons.logout),

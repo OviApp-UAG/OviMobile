@@ -36,7 +36,9 @@ class SessionExitScope extends InheritedNotifier<SessionExitController> {
 ///   verificable, o bloqueo local sin desbloqueo disponible) ofrece cerrar
 ///   sesión o cambiar de cuenta: de otro modo esa persona no podría dejar el
 ///   teléfono a otra cuenta (A-22). Mientras el desbloqueo local sí esté
-///   disponible no se ofrece desde fuera: primero se desbloquea.
+///   disponible no se ofrece desde fuera: primero se desbloquea. La sesión
+///   no dice si la autorización se está leyendo o falta: mientras se lee,
+///   también cuenta como «sin forma de entrar».
 /// - **Con sesión y con acceso** solo expone el controlador; la entrada está
 ///   en «Cuenta y rancho», dentro del área protegida.
 class SessionExitFrame extends StatefulWidget {

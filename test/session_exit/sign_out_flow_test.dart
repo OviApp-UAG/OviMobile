@@ -186,6 +186,45 @@ void main() {
     expect(participant.counted.single.accountId, fakeAccount.id);
   });
 
+  testWidgets('no se puede confirmar antes de ver el conteo, y contar no '
+      'impide cerrar', (tester) async {
+    useTallSurface(tester);
+    establish();
+    participant
+      ..work = const PendingWork(unsent: 2)
+      ..gate = Completer<void>();
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await unlockTestSession(tester);
+    await tester.tap(find.text('Cuenta y rancho'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(signOutEntryLabel));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // Reglas 2.5: primero se indica cuántos hay.
+    expect(find.text(signOutCountingLabel), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirmButton).onPressed, isNull);
+
+    participant.gate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 capturas sin enviar'), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirmButton).onPressed, isNotNull);
+
+    // Si un módulo no responde, el conteo se rinde y se puede cerrar.
+    await tester.tap(find.text(signOutCancelLabel));
+    await tester.pumpAndSettle();
+    participant.gate = Completer<void>();
+    await tester.tap(find.text(signOutEntryLabel));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.widget<FilledButton>(confirmButton).onPressed, isNull);
+    await tester.pump(SessionExitController.stepLimit);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No se pudo contar'), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirmButton).onPressed, isNotNull);
+  });
+
   testWidgets('«Seguir en mi cuenta» no cierra nada', (tester) async {
     useTallSurface(tester);
     establish();

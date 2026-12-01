@@ -28,11 +28,11 @@ final class ApiSessionRevoker implements RemoteSessionRevoker {
       // ADR-004: renovación inválida, consumida, vencida o de una sesión ya
       // revocada. Con ella no queda nada que cerrar.
       ApiNormalizedError(statusCode: 401) => RemoteRevocation.notRecognized,
-      ApiNormalizedError(statusCode: 408 || 425 || 429) =>
-        RemoteRevocation.unreachable,
-      ApiNormalizedError(:final statusCode) when statusCode >= 500 =>
-        RemoteRevocation.unreachable,
-      ApiNormalizedError() => RemoteRevocation.refused,
+      // Validación o denegación: repetir la misma solicitud no cambia nada.
+      ApiNormalizedError(statusCode: 400 || 403) => RemoteRevocation.refused,
+      // 404 (ruta ausente en ese despliegue), 408, 429, 5xx…: no dicen nada
+      // de la sesión. Se conserva para reintentar.
+      ApiNormalizedError() => RemoteRevocation.unreachable,
       // Sin red, tiempo agotado o una respuesta que no es de OviAPI: no se
       // sabe si la sesión se revocó. Se conserva para reintentar.
       ApiTransportError() || ApiOutOfContract() => RemoteRevocation.unreachable,

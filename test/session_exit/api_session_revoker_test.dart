@@ -54,17 +54,22 @@ void main() {
     expect(await revoker.revoke(_token), RemoteRevocation.notRecognized);
   });
 
-  for (final status in [408, 429, 500, 503]) {
+  for (final status in [404, 408, 429, 500, 503]) {
     test('$status: se reintenta después', () async {
       final revoker = _revoker((_) async => _error(status, 'ERROR_FICTICIO'));
       expect(await revoker.revoke(_token), RemoteRevocation.unreachable);
     });
   }
 
-  test('400: repetirlo no cambia nada', () async {
-    final revoker = _revoker((_) async => _error(400, 'VALIDATION_ERROR'));
-    expect(await revoker.revoke(_token), RemoteRevocation.refused);
-  });
+  for (final (status, code) in [
+    (400, 'VALIDATION_ERROR'),
+    (403, 'PERMISSION_DENIED'),
+  ]) {
+    test('$status: repetirlo no cambia nada', () async {
+      final revoker = _revoker((_) async => _error(status, code));
+      expect(await revoker.revoke(_token), RemoteRevocation.refused);
+    });
+  }
 
   test('sin red no se da por revocada', () async {
     final revoker = _revoker(

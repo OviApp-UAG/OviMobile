@@ -90,6 +90,10 @@ abstract interface class SessionCredentialPort {
   /// La renovación entregada solo se usa para revocar esa sesión en el
   /// servidor (`auth/logout/`): nunca vuelve a servir de acceso ni se asocia
   /// a otra cuenta.
+  ///
+  /// El puerto es por cuenta, no por sesión: quien lo implemente no debe
+  /// dejar que esta llamada se cruce con el guardado de un inicio de sesión
+  /// nuevo de la misma cuenta, porque retiraría las credenciales nuevas.
   Future<String?> surrender(String accountId);
 }
 
@@ -102,11 +106,12 @@ enum RemoteRevocation {
   /// entrar ni queda nada que revocar con ella.
   notRecognized,
 
-  /// Sin respuesta utilizable (sin red, tiempo agotado, 5xx, 429 o una
-  /// respuesta fuera de contrato). Se reintenta al reconectar.
+  /// Sin respuesta utilizable (sin red, tiempo agotado, 404, 408, 429, 5xx o
+  /// una respuesta fuera de contrato). Se reintenta al reconectar.
   unreachable,
 
-  /// El servidor rechazó la solicitud por una razón que repetirla no cambia.
+  /// El servidor rechazó la solicitud por validación o permiso (400 o 403):
+  /// repetirla no cambia nada.
   refused,
 }
 

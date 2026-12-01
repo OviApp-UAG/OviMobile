@@ -584,9 +584,26 @@ void main() {
         SessionExitRecords.workEntry(accountA.id),
       ]);
       expect(phone.exit.deviceWork, RetainedWork.possible);
-      // Nadie pidió cerrar la sesión de A: sus credenciales no se tocan.
+      // ADR-004: las credenciales de A tampoco se quedan en el cliente y su
+      // sesión se revoca; las de B no se tocan.
+      expect(phone.credentials.surrendered, [accountA.id]);
+      expect(phone.credentials.tokens, {accountB.id: tokenB});
+      expect(phone.revoker.revoked, [tokenA]);
+      expect(phone.session.state, isA<ActiveSession>());
+    });
+
+    test('si otro módulo retira la sesión sin que entre otra cuenta, las '
+        'credenciales no se tocan', () async {
+      await phone.signIn(accountA);
+      phone.session.clear();
+      await pumpEventQueue();
+      await phone.localStore.idle;
+
+      expect(phone.participant.released, [accountA.id]);
+      expect(phone.exit.deviceWork, RetainedWork.possible);
       expect(phone.credentials.surrendered, isEmpty);
       expect(phone.revoker.revoked, isEmpty);
+      expect(exitStore.named('creds_'), isEmpty);
     });
 
     test(
@@ -1130,6 +1147,48 @@ void main() {
       expect(phone.credentials.surrendered, isEmpty);
       expect(phone.credentials.tokens[accountA.id], tokenA);
       expect(phone.revoker.revoked, isEmpty);
+    });
+
+    test('el inicio de sesión puede retirar antes las credenciales que '
+        'quedaron de un cierre anterior', () async {
+      await phone.signIn(accountA);
+      phone.credentials.fail = true;
+      await phone.exit.signOut();
+      expect(exitStore.named('creds_'), hasLength(1));
+
+      // Antes de guardar las credenciales nuevas de A.
+      phone.credentials.fail = false;
+      await phone.exit.retireStaleCredentials(accountA.id);
+      expect(phone.credentials.surrendered, [accountA.id]);
+      expect(phone.revoker.revoked, [tokenA]);
+      expect(exitStore.named('creds_'), isEmpty);
+      expect(exitStore.named('logout_'), isEmpty);
+      expect(phone.exit.pendingRemoteClosures, 0);
+
+      // Sin nada pendiente no hace nada.
+      await phone.exit.retireStaleCredentials(accountB.id);
+      expect(phone.credentials.surrendered, [accountA.id]);
+      expect(phone.credentials.tokens, {accountB.id: tokenB});
+    });
+
+    test('un reintento simultáneo no revoca dos veces la misma '
+        'renovación', () async {
+      await phone.signIn(accountA);
+      exitStore.failWrites = true;
+      phone.revoker.pending = Completer<void>();
+
+      final closing = phone.exit.signOut();
+      await until(() => phone.revoker.revoked.isNotEmpty);
+      // Vuelve la conexión mientras el cierre espera al servidor.
+      final retry = phone.exit.flushPendingClosures();
+      await pumpEventQueue();
+      expect(phone.revoker.revoked, [tokenA]);
+
+      phone.revoker.pending!.complete();
+      await Future.wait([closing, retry]);
+      expect(phone.revoker.revoked, [tokenA]);
+      expect(phone.exit.outcome!.remote, RemoteExit.confirmed);
+      expect(phone.exit.pendingRemoteClosures, 0);
     });
 
     test(

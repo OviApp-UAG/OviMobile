@@ -95,9 +95,14 @@ final class FakeParticipant implements SessionExitParticipant {
   final List<String> released = [];
   bool fail = false;
 
+  /// Si se asigna, el conteo espera a que se complete.
+  Completer<void>? gate;
+
   @override
   Future<PendingWork> pendingWork(ExitingSession session) async {
     counted.add(session);
+    final gate = this.gate;
+    if (gate != null) await gate.future;
     if (fail) throw StateError('módulo de prueba sin conteo');
     return work;
   }

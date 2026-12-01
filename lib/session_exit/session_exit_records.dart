@@ -166,14 +166,19 @@ final class SessionExitRecords {
     );
   }
 
-  /// Retiene [token] hasta que el servidor confirme la revocación. Devuelve
-  /// el nombre de la entrada.
-  Future<String> retainLogout(String token) async {
+  /// Nombre nuevo para una renovación retenida. No dice de quién es.
+  String newLogoutEntry() {
     final id = List.generate(
       16,
       (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
-    final entry = '$_logoutPrefix$id';
+    return '$_logoutPrefix$id';
+  }
+
+  /// Retiene [token] hasta que el servidor confirme la revocación. Devuelve
+  /// el nombre de la entrada ([entry], o uno nuevo).
+  Future<String> retainLogout(String token, {String? entry}) async {
+    entry ??= newLogoutEntry();
     await _store.write(
       entry,
       jsonEncode({'v': 1, 'token': token, 'at': _now()}),

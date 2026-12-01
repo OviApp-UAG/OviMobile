@@ -319,30 +319,28 @@ class _OviAppState extends State<OviApp> {
                   final identity = _navigation.identity;
                   final permission = _navigation.shellPermission;
                   if (identity == null || permission == null) {
-                    return _exitFramed(
-                      OfflineAccessBlockedPage(
-                        status: OfflineAccessStatus.unverifiable,
-                        onReconnect: identity != null && _deliveryApi != null
-                            ? _reconnect
-                            : null,
-                      ),
+                    final blocked = OfflineAccessBlockedPage(
+                      status: OfflineAccessStatus.unverifiable,
+                      onReconnect: identity != null && _deliveryApi != null
+                          ? _reconnect
+                          : null,
                     );
+                    return _exitFramed(blocked);
                   }
-                  return _exitFramed(
-                    SessionProtectionGate(
-                      controller: _navigation.protection,
-                      backGuard: _backGuard,
-                      policy: _navigation.policy,
-                      identity: identity,
-                      permission: permission,
-                      metadata: _navigation.metadata,
-                      onReconnect: _deliveryApi != null ? _reconnect : null,
-                      contentBuilder: (_) => SessionNavigationScope(
-                        coordinator: _navigation,
-                        child: navigator!,
-                      ),
+                  final gate = SessionProtectionGate(
+                    controller: _navigation.protection,
+                    backGuard: _backGuard,
+                    policy: _navigation.policy,
+                    identity: identity,
+                    permission: permission,
+                    metadata: _navigation.metadata,
+                    onReconnect: _deliveryApi != null ? _reconnect : null,
+                    contentBuilder: (_) => SessionNavigationScope(
+                      coordinator: _navigation,
+                      child: navigator!,
                     ),
                   );
+                  return _exitFramed(gate);
                 },
                 home: widget.requireSignIn && !_navigation.hasSession
                     ? const AuthPage.signIn()

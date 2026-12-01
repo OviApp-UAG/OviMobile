@@ -191,8 +191,10 @@ final class SessionExitController extends ChangeNotifier {
   /// Renovaciones que no se pudieron guardar: solo viven en esta ejecución.
   final _volatileLogouts = <String>[];
 
-  /// Entradas que el cierre en curso está atendiendo.
+  /// Entradas y renovaciones que algún paso está atendiendo ahora mismo.
   final _busy = <String>{};
+  final _busyTokens = <String>{};
+  int _exitSerial = 0;
   Future<void>? _flush;
 
   String? get _currentAccountId => switch (_session.state) {
@@ -267,10 +269,10 @@ final class SessionExitController extends ChangeNotifier {
     final exiting = _exiting(state);
     final accountId = exiting.accountId;
     final credentials = _credentials;
+    final removalEntry = SessionExitRecords.removalEntry(accountId);
     _closing = true;
     _outcome = null;
     _notify();
-    String? entry;
     try {
       // 1. Contar mientras el almacenamiento sigue abierto.
       var work = await _count(exiting);
@@ -287,7 +289,6 @@ final class SessionExitController extends ChangeNotifier {
 
       // 2. Dejar anotado que hay credenciales por retirar: si el proceso
       // muere después de cerrar, se retiran al volver a abrir.
-      final removalEntry = SessionExitRecords.removalEntry(accountId);
       if (credentials != null) {
         _busy.add(removalEntry);
         await _attempt(() => _records.markCredentialRemoval(accountId));
@@ -312,11 +313,12 @@ final class SessionExitController extends ChangeNotifier {
         storageClosed: true,
       );
       _notify();
+      // El cierre de la base puede tardar más que el límite (una escritura
+      // larga): se sigue observando para avisar si no se pudo confirmar.
+      final serial = ++_exitSerial;
+      unawaited(_watchStorageClose(serial));
       await _attempt(() => _localStore.idle);
-      if (_localStore.closeFailure != null) {
-        _outcome = _outcome?._with(storageClosed: false);
-        _notify();
-      }
+      _noteStorageClose(serial);
 
       // 4. Registro durable de lo que se queda, sin contenido.
       await _attempt(() => _records.markWork(accountId, RetainedWork.of(work)));
@@ -330,39 +332,17 @@ final class SessionExitController extends ChangeNotifier {
         _setRemote(RemoteExit.notNeeded);
         return;
       }
-      final String? surrendered;
-      try {
-        surrendered = await credentials.surrender(accountId).timeout(stepLimit);
-      } catch (_) {
+      final retired = await _surrender(accountId);
+      if (retired.failed) {
         _setRemote(RemoteExit.credentialsRetained);
         return;
       }
-      final token = surrendered ?? '';
-      if (token.isEmpty) {
-        await _attempt(() => _records.forget(removalEntry));
+      final token = retired.token;
+      if (token == null) {
         _setRemote(RemoteExit.notNeeded);
         return;
       }
-      // Se retiene antes de hablar con el servidor: si la respuesta se
-      // pierde o el proceso muere, la revocación se completa después.
-      entry = await _attemptValue(() => _records.retainLogout(token));
-      if (entry != null) {
-        _busy.add(entry);
-        await _attempt(() => _records.forget(removalEntry));
-      } else {
-        _volatileLogouts.add(token);
-      }
-      final remote = await _revoke(token);
-      if (remote != RemoteRevocation.unreachable) {
-        _volatileLogouts.remove(token);
-        if (entry != null) {
-          final retained = entry;
-          await _attempt(() => _records.forget(retained));
-        }
-        // Sin entrada durable, la anotación de «credenciales por retirar»
-        // seguía en pie: ya no hace falta.
-        await _attempt(() => _records.forget(removalEntry));
-      }
+      final remote = await _settle(accountId, token, retired.entry);
       _setRemote(switch (remote) {
         RemoteRevocation.confirmed => RemoteExit.confirmed,
         RemoteRevocation.notRecognized => RemoteExit.notRecognized,
@@ -370,9 +350,41 @@ final class SessionExitController extends ChangeNotifier {
         RemoteRevocation.refused => RemoteExit.refused,
       });
     } finally {
-      _busy.clear();
+      _busy.remove(removalEntry);
       _closing = false;
       _notify();
+      await _loadDeviceState();
+    }
+  }
+
+  /// Para el inicio de sesión: antes de guardar las credenciales nuevas de
+  /// [accountId], retira y revoca las que un cierre anterior no pudo retirar.
+  ///
+  /// Sin esta llamada, cuando la misma cuenta vuelve a entrar la anotación
+  /// pendiente se descarta (sus credenciales ya son las nuevas) y la sesión
+  /// anterior del servidor queda sin revocar hasta que venza.
+  Future<void> retireStaleCredentials(String accountId) async {
+    final entry = SessionExitRecords.removalEntry(accountId);
+    if (_disposed ||
+        _credentials == null ||
+        _currentAccountId == accountId ||
+        _busy.contains(entry)) {
+      return;
+    }
+    try {
+      final snapshot = await _records.read();
+      if (!snapshot.removals.any((removal) => removal.entry == entry)) return;
+    } catch (_) {
+      return;
+    }
+    _busy.add(entry);
+    try {
+      final retired = await _surrender(accountId);
+      if (retired.token case final token?) {
+        await _settle(accountId, token, retired.entry);
+      }
+    } finally {
+      _busy.remove(entry);
       await _loadDeviceState();
     }
   }
@@ -384,7 +396,6 @@ final class SessionExitController extends ChangeNotifier {
 
   Future<void> _runFlush() async {
     if (_disposed) return;
-    final credentials = _credentials;
     final ExitSnapshot first;
     try {
       first = await _records.read();
@@ -392,7 +403,7 @@ final class SessionExitController extends ChangeNotifier {
       await _flushVolatile();
       return;
     }
-    if (credentials != null) {
+    if (_credentials != null) {
       for (final removal in first.removals) {
         if (_disposed) return;
         // Las credenciales de la cuenta en sesión son las vigentes.
@@ -400,22 +411,15 @@ final class SessionExitController extends ChangeNotifier {
             removal.accountId == _currentAccountId) {
           continue;
         }
-        final String? token;
+        _busy.add(removal.entry);
         try {
-          token = await credentials
-              .surrender(removal.accountId)
-              .timeout(stepLimit);
-        } catch (_) {
-          continue;
-        }
-        if (token != null && token.isNotEmpty) {
-          try {
-            await _records.retainLogout(token);
-          } catch (_) {
-            _volatileLogouts.add(token);
+          final retired = await _surrender(removal.accountId);
+          if (retired.token case final token?) {
+            await _settle(removal.accountId, token, retired.entry);
           }
+        } finally {
+          _busy.remove(removal.entry);
         }
-        await _background(() => _records.forget(removal.entry));
       }
     }
     await _flushVolatile();
@@ -446,10 +450,112 @@ final class SessionExitController extends ChangeNotifier {
     if (_revoker == null) return;
     for (final token in List.of(_volatileLogouts)) {
       if (_disposed) return;
+      // Otro paso ya está revocando esta misma renovación.
+      if (_busyTokens.contains(token)) continue;
       final remote = await _revoke(token);
       if (remote == RemoteRevocation.unreachable) break;
       _volatileLogouts.remove(token);
     }
+    _notify();
+  }
+
+  /// Retira del cliente las credenciales ordinarias de [accountId] y retiene
+  /// su renovación antes de hablar con el servidor: si la respuesta se pierde
+  /// o el proceso muere, la revocación se completa después.
+  ///
+  /// Lo retenido queda marcado como «en atención» hasta [_settle], para que
+  /// un reintento simultáneo no lo revoque dos veces.
+  Future<({bool failed, String? token, String? entry})> _surrender(
+    String accountId,
+  ) async {
+    final removalEntry = SessionExitRecords.removalEntry(accountId);
+    final String token;
+    try {
+      token = await _credentials!.surrender(accountId).timeout(stepLimit) ?? '';
+    } catch (_) {
+      return (failed: true, token: null, entry: null);
+    }
+    if (token.isEmpty) {
+      await _attempt(() => _records.forget(removalEntry));
+      return (failed: false, token: null, entry: null);
+    }
+    final entry = _records.newLogoutEntry();
+    _busy.add(entry);
+    _busyTokens.add(token);
+    try {
+      await _records.retainLogout(token, entry: entry).timeout(stepLimit);
+    } catch (_) {
+      // Sin registro durable, la renovación solo vive en esta ejecución y la
+      // anotación de «credenciales por retirar» se conserva.
+      _busy.remove(entry);
+      _volatileLogouts.add(token);
+      return (failed: false, token: token, entry: null);
+    }
+    await _attempt(() => _records.forget(removalEntry));
+    return (failed: false, token: token, entry: entry);
+  }
+
+  /// Revoca [token] en el servidor y, con respuesta definitiva, borra lo
+  /// retenido.
+  Future<RemoteRevocation> _settle(
+    String accountId,
+    String token,
+    String? entry,
+  ) async {
+    try {
+      final remote = await _revoke(token);
+      if (remote != RemoteRevocation.unreachable) {
+        _volatileLogouts.remove(token);
+        if (entry != null) await _attempt(() => _records.forget(entry));
+        await _attempt(
+          () => _records.forget(SessionExitRecords.removalEntry(accountId)),
+        );
+      }
+      return remote;
+    } finally {
+      _busy.remove(entry);
+      _busyTokens.remove(token);
+    }
+  }
+
+  /// Otra cuenta entró sin que la anterior cerrara sesión: sus credenciales
+  /// ordinarias también se retiran del cliente y su sesión se revoca.
+  Future<void> _retireAfterSwitch(String accountId) async {
+    if (_credentials == null) return;
+    final removalEntry = SessionExitRecords.removalEntry(accountId);
+    if (_busy.contains(removalEntry)) return;
+    _busy.add(removalEntry);
+    try {
+      await _attempt(() => _records.markCredentialRemoval(accountId));
+      final retired = await _surrender(accountId);
+      if (retired.token case final token?) {
+        await _settle(accountId, token, retired.entry);
+      }
+    } finally {
+      _busy.remove(removalEntry);
+      await _loadDeviceState();
+    }
+  }
+
+  Future<void> _watchStorageClose(int serial) async {
+    try {
+      await _localStore.idle;
+    } catch (_) {
+      // El controlador del almacenamiento ya recordó su propio fallo.
+    }
+    _noteStorageClose(serial);
+  }
+
+  void _noteStorageClose(int serial) {
+    final outcome = _outcome;
+    if (_disposed ||
+        serial != _exitSerial ||
+        outcome == null ||
+        !outcome.storageClosed ||
+        _localStore.closeFailure == null) {
+      return;
+    }
+    _outcome = outcome._with(storageClosed: false);
     _notify();
   }
 
@@ -516,6 +622,10 @@ final class SessionExitController extends ChangeNotifier {
             ),
           ),
         );
+        // ADR-004: al cambiar de cuenta, las credenciales ordinarias de la
+        // anterior tampoco se quedan en el cliente. Si la sesión solo se
+        // retiró (sin otra cuenta), las credenciales son de quien la retiró.
+        if (current != null) unawaited(_retireAfterSwitch(previous));
       }
     }
     if (current != null) {
@@ -588,14 +698,6 @@ final class SessionExitController extends ChangeNotifier {
       await step();
     } catch (_) {
       // Se reintenta en la siguiente ocasión.
-    }
-  }
-
-  Future<T?> _attemptValue<T>(Future<T> Function() step) async {
-    try {
-      return await step().timeout(stepLimit);
-    } catch (_) {
-      return null;
     }
   }
 
