@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../pages/account_ranch_page.dart';
 import '../pages/home_page.dart';
+import '../sync/sync_status_page.dart';
 
 /// Sección de la navegación principal.
 final class AppDestination {
@@ -32,5 +33,11 @@ final List<AppDestination> appDestinations = [
     icon: Icons.manage_accounts_outlined,
     selectedIcon: Icons.manage_accounts,
     builder: (_) => const AccountRanchPage(),
+  ),
+  AppDestination(
+    label: 'Sincronización',
+    icon: Icons.sync_outlined,
+    selectedIcon: Icons.sync,
+    builder: (_) => const SyncStatusPage(),
   ),
 ];

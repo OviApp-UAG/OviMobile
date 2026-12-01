@@ -25,6 +25,10 @@ import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
 import 'storage/pending_intent_store.dart';
+import 'sync/queue_sync_engine.dart';
+import 'sync/sync_http.dart';
+import 'sync/sync_queue_port.dart';
+import 'sync/sync_status_page.dart';
 import 'ui/ovi_theme.dart';
 
 export 'ui/ovi_theme.dart' show buildOviTheme, oviSeedColor;
@@ -109,6 +113,9 @@ class _OviAppState extends State<OviApp> {
   int? _navigatorGeneration;
   late ProtectedBackGuard _backGuard;
 
+  /// Sincronización de la cola de capturas del rancho activo (MOB-020).
+  late final QueueSyncEngine _queueSync;
+
   @override
   void initState() {
     super.initState();
@@ -127,8 +134,10 @@ class _OviAppState extends State<OviApp> {
     );
 
     final config = widget.apiConfig ?? ApiConfig.fromEnvironment();
+    SyncTransport? syncTransport;
     if (config is ApiConfigured) {
       final client = widget.httpClient ?? (_ownedHttpClient = http.Client());
+      syncTransport = ApiSyncTransport(config: config, httpClient: client);
       final apiClient = ApiClient(config: config, httpClient: client);
       _connection = ConnectionController(client: apiClient);
       // Mismo cliente y configuración que la comprobación de conexión. Va
@@ -144,6 +153,17 @@ class _OviAppState extends State<OviApp> {
     } else {
       _connection = ConnectionController.notConfigured(config);
     }
+    // MOB-020. Lee la cola del almacenamiento que ya abre `_localStore`, con
+    // sus mismas reglas de cuenta, rancho y bloqueo, y anota sus envíos en
+    // el almacén de intenciones, en una entrada propia por cuenta.
+    _queueSync = QueueSyncEngine(
+      queue: LocalStoreSyncQueue(() => _localStore.store),
+      transport: syncTransport,
+      attempts: widget.pendingIntentStore ?? const SecurePendingIntentStore(),
+      accessChanges: _localStore,
+      serverChecks: _connection,
+      serverReachable: () => _connection.status is ConnectionAvailable,
+    );
     _session.addListener(_restorePendingRanchCreation);
     _restorePendingRanchCreation();
   }
@@ -162,6 +182,8 @@ class _OviAppState extends State<OviApp> {
   @override
   void dispose() {
     _session.removeListener(_restorePendingRanchCreation);
+    // Antes que el almacenamiento y la conexión: deja de escucharlos.
+    _queueSync.dispose();
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
     _pendingRanchCreations.dispose();
@@ -248,7 +270,7 @@ class _OviAppState extends State<OviApp> {
           ),
         ),
       ),
-    );
+    ).withQueueSync(_queueSync);
   }
 }
 

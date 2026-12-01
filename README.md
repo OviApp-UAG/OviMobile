@@ -25,7 +25,7 @@ Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, 
 
 - Integración de inicio de sesión, renovación y cierre de sesión con OviAPI. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`).
 - Consulta de `auth/me/` y `ranches/` para llenar el contexto de cuenta y rancho con datos reales.
-- Sincronización: envío de la cola, reintentos automáticos con espera y el estado «Enviando» (ADR-005). Hoy la cola guarda y conserva, pero nada la envía. La consulta de acuses ya existe como cliente (`lib/api/operation_receipts.dart`) y la usa el alta de ranchos, que es una escritura en línea; la cola de capturas offline todavía no.
+- Sincronización contra un servidor real. El envío de la cola, los estados por registro y los reintentos ya existen (ver «Sincronización de la cola»), pero hoy no se entrega ninguna captura: faltan las rutas `sync/operations/` en OviAPI, la sesión real, que el almacenamiento abierto por la app permita guardar acuses y que algún módulo de captura encole. La consulta de acuses (`lib/api/operation_receipts.dart`) la usan el alta de ranchos y la sincronización.
 - Descarga real de paquetes de consulta (ADR-007): existe dónde guardarlos y cómo activarlos, pero no se descargan.
 - Autorización offline de 7 días, contraste de reloj y bloqueo por vencimiento (4.3).
 - Bloqueo local con PIN o biometría y recuperación de borradores en pantalla.
@@ -203,6 +203,18 @@ El manifiesto principal desactiva la copia de seguridad y la transferencia entre
 - La retirada de copias por revocación de permisos, la purga tras acuse de entrega restringida y la autorización offline son de issues posteriores.
 
 Una interfaz con datos simulados no sustituye la integración aceptada con OviAPI.
+
+## Sincronización de la cola
+
+MOB-020 agrega el envío de la cola de capturas (RF-14, reglas 4.4 y ADR-005). El detalle, los límites y lo que falta para que funcione contra un servidor están en [docs/MOB-020.md](docs/MOB-020.md).
+
+- **Destino «Sincronización»** en el área operativa, detrás del bloqueo local: totales del rancho activo por estado, cada registro con su estado (En dispositivo, Enviando, Confirmado, Pendiente de evidencia, En revisión, Conflicto o Rechazado), su motivo y su siguiente paso, y las acciones «Sincronizar ahora» y «Reintentar».
+- **Motor** (`lib/sync/queue_sync_engine.dart`): entrega a `POST /api/v1/sync/operations/` una operación a la vez, en orden de captura, siempre con el mismo `operation_id` y el mismo contenido, y guarda el acuse en la cola antes de seguir. No borra operaciones.
+- **Consulta antes de reenviar.** Lo que ya salió y no tiene acuse guardado se consulta primero (`GET sync/operations/{operation_id}/`): si hay acuse se aplica, con 404 se reenvía la misma operación y, si la consulta falla, se conserva y se espera. Cada envío se anota antes de salir en el almacén seguro (`lib/sync/sync_ledger.dart`) y, además, el primer envío sin anotación de cada arranque se consulta antes de salir, así que la regla vale también tras cerrar la app a media entrega (los casos que no cubre están en «Límites» de `docs/MOB-020.md`).
+- **Reintentos** a los 5, 15 y 60 segundos y después cada 5 minutos con variación. Un `Retry-After` mayor en un 429 o un 503 se respeta sin recortarlo, también si la app se desbloquea antes. Un acceso vencido, una denegación, una validación, un conflicto o un rechazo no se reintentan solos.
+- **Solo en primer plano.** Trabaja con la app abierta, desbloqueada y con rancho activo; lo pendiente de otra cuenta, de otro rancho o de una sección sin permiso no se muestra ni se envía.
+
+Hoy la pantalla lee la cola, pero **no se entrega ninguna captura**: el almacenamiento que abre la app todavía no permite guardar acuses (el motor lo detecta y no envía), OviAPI no tiene las rutas de `sync/operations/`, no hay sesión real y ningún módulo de captura encola. Las pruebas usan la cola real en SQLite y un servidor simulado (`flutter test test/sync`).
 
 ## Preparar el equipo
 
