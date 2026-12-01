@@ -11,6 +11,11 @@ import 'config/api_config.dart';
 import 'features/animals/animal_service.dart';
 import 'features/animals/api_animal_service.dart';
 import 'features/animals/pending_animal_registrations.dart';
+import 'features/evidence/evidence_source.dart';
+import 'features/pending_reviews/api_pending_review_service.dart';
+import 'features/pending_reviews/pending_review_operations.dart';
+import 'features/pending_reviews/pending_review_scope.dart';
+import 'features/pending_reviews/pending_review_service.dart';
 import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
@@ -50,6 +55,8 @@ class OviApp extends StatefulWidget {
     this.openLocalStore,
     this.ranchService,
     this.animalService,
+    this.pendingReviewService,
+    this.evidenceSource,
     this.pendingIntentStore,
     this.sessionNavigation,
     this.destinations,
@@ -81,6 +88,16 @@ class OviApp extends StatefulWidget {
   /// API está configurada, se usa OviAPI; sin API configurada no hay
   /// servicio y «Animales» lo explica.
   final AnimalService? animalService;
+
+  /// Servicio de «Pendientes del rancho» (MOB-018). Si no se proporciona y
+  /// la API está configurada, se usa OviAPI; sin API configurada no hay
+  /// servicio y la entrada no aparece.
+  final PendingReviewService? pendingReviewService;
+
+  /// De dónde sale una fotografía de evidencia (cámara o galería). Sin
+  /// selector de plataforma (MOB-014) queda en `null` y adjuntar no se
+  /// ofrece.
+  final EvidenceSource? evidenceSource;
 
   /// Dónde se guardan las altas de rancho sin resultado para que sobrevivan
   /// al cierre de la aplicación. Por omisión, el almacén seguro del sistema;
@@ -120,6 +137,12 @@ class _OviAppState extends State<OviApp> {
   final PendingAnimalRegistrations _pendingAnimalRegistrations =
       PendingAnimalRegistrations();
   AnimalService? _apiAnimalService;
+
+  /// Resoluciones de duplicados y cargas de fotografías sin resultado
+  /// conocido, por cuenta (MOB-018). Fuera del [MaterialApp] y guardadas en
+  /// el teléfono, igual que las altas de rancho.
+  late final PendingReviewOperations _pendingReviewOperations;
+  PendingReviewService? _apiPendingReviewService;
   late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
@@ -130,6 +153,9 @@ class _OviAppState extends State<OviApp> {
     super.initState();
     _session = widget.sessionController ?? SessionController();
     _pendingRanchCreations = PendingRanchCreations(
+      store: widget.pendingIntentStore ?? const SecurePendingIntentStore(),
+    );
+    _pendingReviewOperations = PendingReviewOperations(
       store: widget.pendingIntentStore ?? const SecurePendingIntentStore(),
     );
     _ranchChangeNotices = RanchChangeNotices(_session);
@@ -156,6 +182,11 @@ class _OviAppState extends State<OviApp> {
       final receipts = ApiOperationReceiptLookup(apiClient);
       _apiRanchService = ApiRanchService(apiClient, receipts: receipts);
       _apiAnimalService = ApiAnimalService(apiClient, receipts: receipts);
+      _apiPendingReviewService = ApiPendingReviewService(
+        apiClient,
+        httpClient: client,
+        receipts: receipts,
+      );
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {
@@ -183,6 +214,7 @@ class _OviAppState extends State<OviApp> {
     _localStore.dispose();
     _pendingRanchCreations.dispose();
     _pendingAnimalRegistrations.dispose();
+    _pendingReviewOperations.dispose();
     _ranchChangeNotices.dispose();
     _navigation.dispose();
     if (widget.sessionController == null) {
@@ -193,8 +225,17 @@ class _OviAppState extends State<OviApp> {
     super.dispose();
   }
 
+  /// El ámbito de «Pendientes del rancho» envuelve a los demás para no
+  /// anidar un nivel más el árbol que arma [_buildApp].
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PendingReviewScope(
+    service: widget.pendingReviewService ?? _apiPendingReviewService,
+    operations: _pendingReviewOperations,
+    evidenceSource: widget.evidenceSource,
+    child: _buildApp(context),
+  );
+
+  Widget _buildApp(BuildContext context) {
     return SessionScope(
       controller: _session,
       child: LocalStoreScope(

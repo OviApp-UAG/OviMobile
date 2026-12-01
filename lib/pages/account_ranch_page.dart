@@ -8,6 +8,7 @@ import '../ranches/ranch_service_scope.dart';
 import '../session/session_controller.dart';
 import '../session/session_models.dart';
 import '../ui/status_views.dart';
+import '../features/pending_reviews/pending_reviews_entry.dart';
 
 export '../ranches/ranch_change_notices.dart'
     show coincidenceMessage, coincidenceTitle;
@@ -379,6 +380,8 @@ class _SessionViewState extends State<_SessionView> {
               ],
             ),
           ),
+          // Pendientes del rancho activo (MOB-018).
+          const PendingReviewsEntry(),
         ],
         if (canCreate) ...[
           const SizedBox(height: 16),
