@@ -132,6 +132,10 @@ class _OviAppState extends State<OviApp> {
     super.dispose();
   }
 
+  /// Avisos de reloj y de retiro de acceso sobre el contenido (MOB-021).
+  Widget _framed(Widget navigator) =>
+      OfflineTrustFrame(controller: _offlineTrust, child: navigator);
+
   @override
   Widget build(BuildContext context) {
     return SessionScope(
@@ -160,12 +164,8 @@ class _OviAppState extends State<OviApp> {
                 supportedLocales: const [oviLocale],
                 localizationsDelegates: GlobalMaterialLocalizations.delegates,
                 theme: buildOviTheme(),
-                builder: (context, child) {
-                  final navigator = OfflineTrustFrame(
-                    controller: _offlineTrust,
-                    child: child!,
-                  );
-                  if (!_navigation.hasSession) return navigator;
+                builder: (context, navigator) {
+                  if (!_navigation.hasSession) return _framed(navigator!);
                   final identity = _navigation.identity;
                   final permission = _navigation.shellPermission;
                   if (identity == null || permission == null) {
@@ -182,7 +182,7 @@ class _OviAppState extends State<OviApp> {
                     metadata: _navigation.metadata,
                     contentBuilder: (_) => SessionNavigationScope(
                       coordinator: _navigation,
-                      child: navigator,
+                      child: _framed(navigator!),
                     ),
                   );
                 },

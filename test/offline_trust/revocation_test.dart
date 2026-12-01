@@ -622,6 +622,44 @@ void main() {
     });
   });
 
+  test(
+    'una autorización que la sesión descarta no termina el bloqueo',
+    () async {
+      establish();
+      store(fakeAccount, [ranchOne]);
+      await start();
+      await trust.reportRevocation(
+        AccessRevocation(
+          kind: RevocationKind.session,
+          accountId: fakeAccount.id,
+        ),
+      );
+
+      final refresh = coordinator.refreshAuthorization();
+      provider.last.complete(
+        OfflineAuthorizationVerified(
+          grantFor(
+            _identityOf(fakeAccount),
+            clock,
+            id: 'autorizacion-sin-vigencia',
+            ranchIds: [ranchOne.id],
+            validity: Duration.zero,
+          ),
+        ),
+      );
+      await refresh;
+      await settle();
+
+      expect(coordinator.metadata, isNull);
+      final ledger = saved(fakeAccount);
+      expect(ledger.hold, isNotNull);
+      expect(
+        ledger.allowsStoredAuthorization('autorizacion-sin-vigencia'),
+        isFalse,
+      );
+    },
+  );
+
   group('dispositivo retirado', () {
     test('el servidor retira la autorización del dispositivo: se bloquea '
         'todo y la cola se conserva', () async {

@@ -16,6 +16,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../session/offline_access_policy.dart';
 import '../session/session_controller.dart';
 import '../session/session_navigation_coordinator.dart';
 import '../session/session_protection_ports.dart';
@@ -422,13 +423,34 @@ final class OfflineTrustController extends ChangeNotifier {
         if (authorization.identity != identity) return;
         if (authorization.revoked || authorization.permissions.isEmpty) {
           await _track(() => _withdrawn(accountId, previous));
-        } else {
+        } else if (_usable(identity, metadata)) {
           await _track(() => _granted(accountId, previous, metadata));
+        } else {
+          // La sesión la descartará (vencida o sin contador comparable):
+          // no termina un bloqueo ni cambia lo registrado.
+          return;
         }
     }
     _notify();
     // La entrega puede tardar: no detiene la respuesta a la sesión.
     unawaited(_track(() => _deliver(accountId)));
+  }
+
+  /// Misma comprobación con la que la sesión acepta una autorización nueva.
+  bool _usable(
+    OfflineIdentity identity,
+    OfflineAuthorizationMetadata metadata,
+  ) {
+    final clock = _clock;
+    return clock != null &&
+        OfflineAccessPolicy(clock)
+                .evaluate(
+                  metadata: metadata,
+                  identity: identity,
+                  permission: metadata.authorization.permissions.first,
+                )
+                .status ==
+            OfflineAccessStatus.valid;
   }
 
   /// El servidor retiró la autorización offline de esta cuenta en este
