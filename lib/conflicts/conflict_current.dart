@@ -69,20 +69,15 @@ final class ConflictCurrentUnavailable extends ConflictCurrent {
 abstract interface class ConflictCurrentReader {
   /// Ficha vigente del animal [animalId] del rancho [ranchId] (`GET A/`).
   ///
-  /// Nunca lanza por fallos de comunicación.
+  /// De la ficha solo se conservan los campos de [fields]; todo lo demás
+  /// que entregue el servidor se descarta al leer. Nunca lanza por fallos
+  /// de comunicación.
   Future<ConflictCurrent> readAnimal({
     required String ranchId,
     required String animalId,
+    required List<String> fields,
   });
 }
-
-/// Campos de la ficha del animal que esta pantalla puede mostrar. Todo lo
-/// demás que entregue el servidor se descarta al leer.
-const List<String> conflictAnimalFields = [
-  'folio',
-  'estado_inventario',
-  'estado_registro',
-];
 
 final RegExp _uuid = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
@@ -99,6 +94,7 @@ final class ApiConflictCurrentReader implements ConflictCurrentReader {
   Future<ConflictCurrent> readAnimal({
     required String ranchId,
     required String animalId,
+    required List<String> fields,
   }) async {
     // Nunca se arma una ruta con un texto que no sea un identificador.
     if (!_uuid.hasMatch(ranchId) || !_uuid.hasMatch(animalId)) {
@@ -110,6 +106,7 @@ final class ApiConflictCurrentReader implements ConflictCurrentReader {
         data,
         ranchId: ranchId,
         animalId: animalId,
+        fields: fields,
         requestId: result.requestId,
       ),
       ApiSuccess() => _unexpected(result.requestId),
@@ -128,6 +125,7 @@ final class ApiConflictCurrentReader implements ConflictCurrentReader {
     Object? data, {
     required String ranchId,
     required String animalId,
+    required List<String> fields,
     required String? requestId,
   }) {
     if (data is! Map<String, Object?>) return _unexpected(requestId);
@@ -150,8 +148,8 @@ final class ApiConflictCurrentReader implements ConflictCurrentReader {
       version: version,
       updatedAt: updated is String ? DateTime.tryParse(updated)?.toUtc() : null,
       values: {
-        for (final field in conflictAnimalFields)
-          if (data[field] is String) field: data[field],
+        for (final field in fields)
+          if (data[field] case String() || num() || bool()) field: data[field],
       },
     );
   }

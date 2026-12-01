@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ovimobile/api/api_client.dart';
 import 'package:ovimobile/conflicts/conflict_current.dart';
+import 'package:ovimobile/conflicts/conflict_kinds.dart';
 
 import '../support/fixtures.dart';
 
@@ -74,6 +75,7 @@ void main() {
     final result = await reader.readAnimal(
       ranchId: ranchId,
       animalId: animalId,
+      fields: conflictAnimalFields,
     );
 
     expect(requests.single.method, 'GET');
@@ -91,6 +93,22 @@ void main() {
     });
   });
 
+  test('solo conserva los campos que pide el tipo de captura', () async {
+    final reader = readerWith((_) async => envelope(200, data: animal()));
+
+    final result = await reader.readAnimal(
+      ranchId: ranchId,
+      animalId: animalId,
+      fields: const ['folio', 'precio_compra', 'sanidad', 'campo_ausente'],
+    );
+
+    // Texto y número se conservan; un objeto anidado, no.
+    expect((result as ConflictCurrentFound).values, {
+      'folio': 'OV-FICTICIO-7',
+      'precio_compra': 1234.5,
+    });
+  });
+
   test('tolera que el servidor no entregue rancho ni fecha', () async {
     final data = animal(ranch: null)..remove('updated_at');
     final reader = readerWith((_) async => envelope(200, data: data));
@@ -98,6 +116,7 @@ void main() {
     final result = await reader.readAnimal(
       ranchId: ranchId,
       animalId: animalId,
+      fields: conflictAnimalFields,
     );
 
     final found = result as ConflictCurrentFound;
@@ -126,6 +145,7 @@ void main() {
         final result = await reader.readAnimal(
           ranchId: ranchId,
           animalId: animalId,
+          fields: conflictAnimalFields,
         );
 
         expect(result, isA<ConflictCurrentNotVisible>(), reason: '$status');
@@ -156,8 +176,11 @@ void main() {
       (_) async => http.Response('<html>proxy</html>', 502),
     ];
     for (final failure in failures) {
-      final result = await readerWith(failure)
-          .readAnimal(ranchId: ranchId, animalId: animalId);
+      final result = await readerWith(failure).readAnimal(
+        ranchId: ranchId,
+        animalId: animalId,
+        fields: conflictAnimalFields,
+      );
 
       final unavailable = result as ConflictCurrentUnavailable;
       expect(unavailable.message.title, isNotEmpty);
@@ -181,6 +204,7 @@ void main() {
       final result = await reader.readAnimal(
         ranchId: ranchId,
         animalId: animalId,
+        fields: conflictAnimalFields,
       );
 
       expect(result, isA<ConflictCurrentUnavailable>(), reason: '$data');
@@ -191,7 +215,11 @@ void main() {
     final reader = readerWith((_) async => envelope(201, data: animal()));
 
     expect(
-      await reader.readAnimal(ranchId: ranchId, animalId: animalId),
+      await reader.readAnimal(
+        ranchId: ranchId,
+        animalId: animalId,
+        fields: conflictAnimalFields,
+      ),
       isA<ConflictCurrentUnavailable>(),
     );
   });
@@ -208,6 +236,7 @@ void main() {
       final result = await reader.readAnimal(
         ranchId: ranch,
         animalId: animalRef,
+        fields: conflictAnimalFields,
       );
       expect(result, isA<ConflictCurrentUnavailable>());
     }

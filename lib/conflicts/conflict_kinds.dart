@@ -54,8 +54,9 @@ final class ConflictField {
   /// un valor de un tipo inesperado).
   final String? Function(Object? value) format;
 
-  /// Clave del mismo dato en el recurso vigente, si existe allí. Permite
-  /// mostrar «vigente» y «propuesto» lado a lado.
+  /// Clave del mismo dato en el registro vigente, cuando la captura edita
+  /// un dato que ya existe. Con ella la pantalla muestra el valor vigente y
+  /// el propuesto juntos. Debe estar también en [ConflictKind.currentFields].
   final String? currentKey;
 }
 
@@ -75,14 +76,25 @@ final class ConflictKind {
     required this.captureGrant,
     required this.route,
     required this.fields,
+    this.versioned = false,
     this.subject,
     this.viewGrant,
+    this.currentFields = conflictAnimalFields,
     this.routeNote,
     this.correction,
   });
 
   /// `kind` del contrato, por ejemplo `WEIGHT_CREATE`.
   final String code;
+
+  /// Indica si la captura edita una versión concreta de un registro que ya
+  /// existe (lleva `base_version`).
+  ///
+  /// DOC-002 §1.6.13: «Para una escritura nueva de evento independiente
+  /// `base_version` es null; una modificación usa la versión de su recurso
+  /// concreto». Solo una edición versionada puede resolverse confirmando la
+  /// captura sobre la versión vigente; un alta nunca.
+  final bool versioned;
 
   /// Nombre visible del tipo de captura.
   final String label;
@@ -94,11 +106,17 @@ final class ConflictKind {
   final ConflictRoute route;
   final List<ConflictField> fields;
 
-  /// Recurso que se consulta como valor vigente, o `null` si no hay uno.
+  /// Registro que se consulta al servidor, o `null` si no hay uno. En una
+  /// edición versionada es el registro editado; en un alta es el registro
+  /// al que se refiere el hecho (su estado explica un conflicto de estado).
   final ConflictSubject? subject;
 
-  /// Concesión de consulta necesaria para pedir el valor vigente.
+  /// Concesión de consulta necesaria para pedir ese registro.
   final String? viewGrant;
+
+  /// Campos del registro vigente que este tipo necesita. El lector descarta
+  /// cualquier otro que entregue el servidor.
+  final List<String> currentFields;
 
   /// Por qué este tipo no sigue la ruta del dueño, para la pantalla.
   final String? routeNote;
@@ -114,17 +132,33 @@ final class ConflictKind {
         captureGrant: captureGrant,
         route: route,
         fields: fields,
+        versioned: versioned,
         subject: subject,
         viewGrant: viewGrant,
+        currentFields: currentFields,
         routeNote: routeNote,
         correction: launcher,
       );
 }
 
+/// Campos de la ficha del animal que se muestran como estado vigente cuando
+/// el tipo no pide otros.
+const List<String> conflictAnimalFields = [
+  'folio',
+  'estado_inventario',
+  'estado_registro',
+];
+
 /// Tipos de captura que la cola local admite hoy (`draftSections`).
 ///
+/// Los dos son **altas** de eventos independientes: se envían sin
+/// `base_version`, así que ninguno puede resolverse confirmando una versión.
+/// Su conflicto posible es de estado (por ejemplo, el animal ya no está
+/// activo) y la ficha del animal se consulta solo para explicarlo.
+///
 /// Los demás tipos del contrato (corral, sanidad, destete, bajas, finanzas)
-/// llegan con su módulo de captura, que agrega aquí su descripción.
+/// llegan con su módulo de captura, que agrega aquí su descripción; una
+/// edición versionada, como el cambio de corral, declara `versioned: true`.
 const List<ConflictKind> defaultConflictKinds = [
   ConflictKind(
     code: 'WEIGHT_CREATE',
@@ -134,8 +168,9 @@ const List<ConflictKind> defaultConflictKinds = [
     subject: ConflictSubject.animal,
     viewGrant: 'animals.view',
     fields: [
+      // `hito` es un código de catálogo: no se muestra hasta tener sus
+      // etiquetas (10.2: sin códigos en pantalla).
       ConflictField(key: 'peso_kg', label: 'Peso', format: formatKilograms),
-      ConflictField(key: 'hito', label: 'Hito', format: formatPlainText),
       ConflictField(key: 'motivo', label: 'Motivo', format: formatPlainText),
     ],
   ),

@@ -29,8 +29,27 @@ const String conflictsEntryAction = 'Ver conflictos y rechazos';
 /// No se muestra sin acceso a las capturas del teléfono (sin rancho activo,
 /// sin autorización para trabajar sin conexión o con la app bloqueada): no
 /// hay nada de ese rancho que enseñar.
-class ConflictsEntry extends StatelessWidget {
+class ConflictsEntry extends StatefulWidget {
   const ConflictsEntry({super.key});
+
+  @override
+  State<ConflictsEntry> createState() => _ConflictsEntryState();
+}
+
+class _ConflictsEntryState extends State<ConflictsEntry> {
+  bool _requested = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_requested) return;
+    _requested = true;
+    // La cola no avisa cuando la sincronización guarda un acuse: el conteo
+    // se vuelve a leer cada vez que se abre «Cuenta y rancho». Fuera de la
+    // construcción, porque la lectura notifica.
+    final center = ConflictScope.maybeOf(context);
+    if (center != null) Future<void>.microtask(center.refresh);
+  }
 
   @override
   Widget build(BuildContext context) {

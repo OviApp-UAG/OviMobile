@@ -342,9 +342,13 @@ class ConflictCenter extends ChangeNotifier {
       var followUp = next != null
           ? _followUpOf(next.state, next.operationId)
           : await _linkedFollowUp(access, links[op.operationId], byId);
-      // Sin poder leer las decisiones guardadas no se sabe si esta captura
-      // ya tiene una resolución confirmada.
-      if (followUp == null && !linksReadable) {
+      final cause = conflictCauseOf(op.state, receipt?.errorCode);
+      // Sin poder leer las decisiones guardadas no se sabe si un conflicto
+      // de versión ya tiene una resolución confirmada. Solo ellos tienen
+      // enlace: un rechazo o un conflicto de estado no quedan en duda.
+      if (followUp == null &&
+          !linksReadable &&
+          cause == ConflictCause.version) {
         followUp = const ConflictFollowUp(
           status: ConflictFollowUpStatus.inDoubt,
         );
@@ -354,7 +358,7 @@ class ConflictCenter extends ChangeNotifier {
           scope: scope,
           operation: op,
           receipt: receipt,
-          cause: conflictCauseOf(op.state, receipt?.errorCode),
+          cause: cause,
           kind: _kinds[op.kind],
           followUp: followUp,
           attempt: _attemptOf(op, byId),
@@ -451,12 +455,6 @@ class ConflictCenter extends ChangeNotifier {
         canCorrect: false,
       );
     }
-    if (!_snapshot.linksReadable) {
-      return const ConflictOptions(
-        block: ConflictBlock.resolutionInDoubt,
-        canCorrect: false,
-      );
-    }
     return conflictOptions(
       record: record,
       actor: context.actor,
@@ -492,6 +490,7 @@ class ConflictCenter extends ChangeNotifier {
       ConflictSubject.animal => await reader.readAnimal(
         ranchId: record.scope.ranchId,
         animalId: resourceId,
+        fields: kind.currentFields,
       ),
     };
     final after = _context();
@@ -578,9 +577,16 @@ class ConflictCenter extends ChangeNotifier {
         // La fecha del hecho no cambia por resolver después.
         effectiveDate: op.effectiveDate,
         authorizationRef: access.authorizationId,
-        // La decisión se toma ahora: solo se declara la hora del teléfono.
-        // Lo que no se puede comprobar no se inventa (DOC-002 §1.6.13).
-        captureContext: {'declared_at': formatInstant(_clock())},
+        // La decisión se toma ahora: se declara la hora del teléfono y lo
+        // que no se puede comprobar viaja como `null`, sin inventarlo
+        // (DOC-002 §1.6.13: «los campos no comprobables pueden ser null»).
+        captureContext: {
+          'declared_at': formatInstant(_clock()),
+          'server_reference_at': null,
+          'monotonic_elapsed_ms': null,
+          'boot_context_id': null,
+          'time_confidence': null,
+        },
       );
 
       var link = (await _links.read(

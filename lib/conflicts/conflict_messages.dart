@@ -168,8 +168,8 @@ String conflictStageLabel(ConflictRecord record) => switch (record.stage) {
     ConflictBlock.notVersioned => (
       title: 'Esta captura no se resuelve confirmando una versión.',
       message:
-          'No editaba una versión concreta de un registro. Si corresponde, '
-          'corrígela y captúrala de nuevo desde su formulario.',
+          'Es un registro nuevo, no un cambio a un dato que ya existía. Tu '
+          'captura sigue guardada en este teléfono y no se envía de nuevo.',
     ),
     ConflictBlock.protectedAssociation => (
       title: 'Este conflicto no se resuelve desde el teléfono.',
@@ -185,10 +185,10 @@ String conflictStageLabel(ConflictRecord record) => switch (record.stage) {
           'No se resuelve desde esta pantalla. Tu captura sigue guardada.',
     ),
     ConflictBlock.notOwner => (
-      title: 'Solo el dueño del rancho puede resolver este conflicto.',
+      title: 'Resolver este conflicto corresponde al dueño del rancho.',
       message:
-          'Avísale. Tu captura de $kind sigue guardada en este teléfono y '
-          'no se envía de nuevo.',
+          'Desde tu cuenta no se puede resolver. Tu captura de $kind sigue '
+          'guardada en este teléfono y no se envía de nuevo.',
     ),
     ConflictBlock.missingGrant => (
       title: 'Tu acceso en este rancho no incluye capturar este registro.',
@@ -291,10 +291,11 @@ String conflictCurrentValueLabel(String field, String value) => switch (field) {
   _ => looksLikeIdentifier(value) ? '' : value,
 };
 
-/// Nombre visible de un campo de la ficha vigente.
-String conflictCurrentFieldLabel(String field) => switch (field) {
+/// Nombre visible de un campo de la ficha vigente, o `null` si esta
+/// versión no sabe nombrarlo (entonces no se muestra).
+String? conflictCurrentFieldLabel(String field) => switch (field) {
   'folio' => 'Folio',
   'estado_inventario' => 'Situación en el inventario',
   'estado_registro' => 'Estado del registro',
-  _ => field,
+  _ => null,
 };

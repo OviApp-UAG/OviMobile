@@ -1,4 +1,7 @@
-// MOB-023: pantallas de conflictos y rechazos. Usan una cola en memoria con
+// MOB-023: pantallas de conflictos y rechazos. La resolución se prueba con
+// una edición versionada ficticia (`fictionalEditKind`): los tipos reales de
+// la cola son altas sin versión base y nunca la ofrecen. Usan una cola en
+// memoria con
 // el mismo contrato que la real; el comportamiento contra SQLite está en
 // conflict_center_test.dart.
 
@@ -50,6 +53,7 @@ void main() {
       actorChanges: actor,
       intents: intents,
       currentReader: reader,
+      kinds: pageTestKinds(),
       clock: () => DateTime.utc(2026, 11, 20, 9),
     );
     addTearDown(center.dispose);
@@ -98,7 +102,7 @@ void main() {
 
       await pump(tester);
 
-      expect(find.text('Peso'), findsNWidgets(2));
+      expect(find.text('Cambio de corral ficticio'), findsNWidgets(2));
       expect(
         find.text('En conflicto\nFecha del hecho: 18 de noviembre de 2026'),
         findsOneWidget,
@@ -149,10 +153,17 @@ void main() {
         findsOneWidget,
       );
       // Propuesto.
-      expect(find.text('41.5 kg'), findsOneWidget);
-      expect(find.text('Destete'), findsOneWidget);
+      expect(find.text('Corral ficticio B'), findsOneWidget);
       // Vigente.
       expect(find.text('Valor vigente en el servidor'), findsOneWidget);
+      // El mismo dato, tal como está hoy en el servidor.
+      expect(find.text('Corral ficticio A'), findsOneWidget);
+      expect(find.text('Corral'), findsNWidgets(2));
+      expect(reader.lastFields, [
+        'folio',
+        'estado_inventario',
+        'corral_nombre',
+      ]);
       expect(find.text('OV-FICTICIO-7'), findsOneWidget);
       expect(find.text('Activo en el rancho'), findsOneWidget);
       expect(find.text('5 (tu captura se hizo sobre la 3)'), findsOneWidget);
@@ -187,7 +198,7 @@ void main() {
       expect(find.text(conflictConfirmAction), findsNothing);
       final created = successorsOf(id).single;
       expect(created.baseVersion, 5);
-      expect(created.payload, {'peso_kg': 41.5, 'hito': 'Destete'});
+      expect(created.payload, editPayload);
       expect(queue.operations.first.state, OperationState.conflict);
 
       // Al volver a entrar, la captura aparece como ya atendida.
@@ -231,10 +242,10 @@ void main() {
       await pump(tester);
       await openFirst(tester);
 
-      expect(find.text('41.5 kg'), findsOneWidget);
+      expect(find.text('Corral ficticio B'), findsOneWidget);
       expect(find.text('OV-FICTICIO-7'), findsOneWidget);
       expect(
-        find.text('Solo el dueño del rancho puede resolver este conflicto.'),
+        find.text('Resolver este conflicto corresponde al dueño del rancho.'),
         findsOneWidget,
       );
       expect(find.text(conflictConfirmAction), findsNothing);
@@ -257,13 +268,13 @@ void main() {
       expect(find.textContaining('tu captura se hizo sobre'), findsNothing);
       expect(find.text(conflictConfirmAction), findsNothing);
       // Lo capturado sigue a la vista.
-      expect(find.text('41.5 kg'), findsOneWidget);
+      expect(find.text('Corral ficticio B'), findsOneWidget);
     });
 
     testWidgets('sin la concesión de consulta ni siquiera se pregunta al '
         'servidor', (tester) async {
       queue.add();
-      actor.actor = ownerActor(permissions: {'weights.capture'});
+      actor.actor = ownerActor(permissions: {'animals.edit'});
       await pump(tester);
       await openFirst(tester);
 
@@ -340,6 +351,9 @@ void main() {
     testWidgets('una captura rechazada muestra el motivo y lo capturado, sin '
         'reenvío ni valor vigente', (tester) async {
       final id = queue.add(
+        kind: 'WEIGHT_CREATE',
+        baseVersion: null,
+        payload: const {'peso_kg': 41.5, 'hito': 'CODIGO_DE_HITO'},
         state: OperationState.rejected,
         errorCode: 'VALIDATION_ERROR',
         errorMessage: 'El peso está fuera de los límites permitidos.',
@@ -360,7 +374,10 @@ void main() {
         find.text('Esta captura no se puede volver a enviar igual.'),
         findsOneWidget,
       );
-      expect(find.text('Valor vigente en el servidor'), findsNothing);
+      // Un código de catálogo no se muestra como si fuera un texto.
+      expect(find.textContaining('CODIGO_DE_HITO'), findsNothing);
+      expect(find.text(conflictCurrentValueTitle), findsNothing);
+      expect(find.text(conflictCurrentStateTitle), findsNothing);
       expect(find.text(conflictConfirmAction), findsNothing);
       expect(find.text(conflictCorrectAction), findsNothing);
       expect(reader.requests, isEmpty);
@@ -370,7 +387,13 @@ void main() {
     testWidgets('un conflicto de estado se explica y no se confirma', (
       tester,
     ) async {
-      queue.add(errorCode: 'STATE_CONFLICT', errorMessage: null);
+      final id = queue.add(
+        kind: 'WEIGHT_CREATE',
+        baseVersion: null,
+        payload: const {'peso_kg': 41.5},
+        errorCode: 'STATE_CONFLICT',
+        errorMessage: null,
+      );
       reader.result = currentAnimal(
         values: const {'folio': 'OV-FICTICIO-7', 'estado_inventario': 'DEAD'},
       );
@@ -381,7 +404,13 @@ void main() {
         find.text('El estado actual del registro no admite esta captura.'),
         findsOneWidget,
       );
+      expect(find.text('Peso'), findsNWidgets(2));
+      expect(find.text('41.5 kg'), findsOneWidget);
+      // La ficha del animal solo da contexto: no es «el valor vigente».
+      expect(find.text(conflictCurrentStateTitle), findsOneWidget);
+      expect(find.text(conflictCurrentValueTitle), findsNothing);
       expect(find.text('Muerto'), findsOneWidget);
+      expect(successorsOf(id), isEmpty);
       expect(find.text('Revisa el estado del registro.'), findsOneWidget);
       expect(find.text('Motivo que dio el servidor'), findsNothing);
       expect(find.text(conflictConfirmAction), findsNothing);
@@ -392,6 +421,8 @@ void main() {
     ) async {
       queue.add(
         kind: 'BIRTH_CREATE',
+        baseVersion: null,
+        errorCode: 'STATE_CONFLICT',
         payload: const {
           'madre_id': '00000000-0000-4000-8000-000000000001',
           'crias': [
@@ -448,7 +479,7 @@ void main() {
         ),
       );
 
-      expect(find.text('41.5 kg'), findsOneWidget);
+      expect(find.text('Corral ficticio B'), findsOneWidget);
       expect(find.text('OV-FICTICIO-7'), findsOneWidget);
       expect(reader.requests, hasLength(1));
       expect(find.text(conflictConfirmAction), findsOneWidget);
@@ -467,7 +498,7 @@ void main() {
         ),
       );
 
-      expect(find.text('41.5 kg'), findsNothing);
+      expect(find.text('Corral ficticio B'), findsNothing);
       expect(reader.requests, isEmpty);
       expect(
         find.textContaining('ya no está en la lista del rancho activo'),
@@ -480,7 +511,10 @@ void main() {
       queue.add(supersedes: first, baseVersion: 5);
       await pump(tester);
 
-      expect(find.text('Peso · intento 2'), findsOneWidget);
+      expect(
+        find.text('Cambio de corral ficticio · intento 2'),
+        findsOneWidget,
+      );
       expect(
         find.text(
           'Sustituida por otro intento\n'
@@ -500,13 +534,13 @@ void main() {
       queue.add();
       await pump(tester);
       await openFirst(tester);
-      expect(find.text('41.5 kg'), findsOneWidget);
+      expect(find.text('Corral ficticio B'), findsOneWidget);
 
       queue.reopen(scope: (accountId: conflictAccount, ranchId: otherRanch));
       actor.actor = ownerActor(ranchId: otherRanch);
       await tester.pumpAndSettle();
 
-      expect(find.text('41.5 kg'), findsNothing);
+      expect(find.text('Corral ficticio B'), findsNothing);
       expect(find.text('OV-FICTICIO-7'), findsNothing);
       expect(find.text(conflictConfirmAction), findsNothing);
       expect(
@@ -616,10 +650,13 @@ void main() {
         expect(tester.takeException(), isNull);
 
         final button = find.text(conflictConfirmAction);
+        // La lista sigue montada debajo: se desplaza la del detalle. Con el
+        // texto al doble la página mide varios miles de puntos.
         await tester.scrollUntilVisible(
           button,
-          120,
-          scrollable: find.byType(Scrollable).first,
+          300,
+          scrollable: find.byType(Scrollable).last,
+          maxScrolls: 100,
         );
         await tester.pumpAndSettle();
         expect(button.hitTestable(), findsOneWidget);

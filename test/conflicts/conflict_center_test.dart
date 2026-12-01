@@ -1,10 +1,17 @@
 // MOB-023: conflictos de la cola y su resolución permitida, contra la cola
 // real (SQLite sin cifrar). Los acuses los registra la prueba con el permiso
 // de mantenimiento, como lo hará la sincronización (MOB-020).
+//
+// La resolución de ADR-005 solo aplica a una edición versionada, y la cola
+// de hoy solo admite dos altas (peso y parto, sin `base_version`). Por eso
+// las pruebas de resolución usan una edición ficticia guardada bajo el
+// código de un tipo que la cola admite (`queueVehicleCode`). Los pesos y
+// partos reales se prueban aparte, sin versión base, y nunca se resuelven.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/conflicts/conflict_center.dart';
 import 'package:ovimobile/conflicts/conflict_current.dart';
+import 'package:ovimobile/conflicts/conflict_kinds.dart';
 import 'package:ovimobile/conflicts/conflict_links.dart';
 import 'package:ovimobile/conflicts/conflict_models.dart';
 import 'package:ovimobile/conflicts/conflict_policy.dart';
@@ -39,13 +46,14 @@ void main() {
     return store;
   }
 
-  ConflictCenter center({ConflictQueuePort? queue}) {
+  ConflictCenter center({ConflictQueuePort? queue, List<ConflictKind>? kinds}) {
     final result = ConflictCenter(
       queue: queue ?? slot.port(),
       actor: () => actor.actor,
       actorChanges: actor,
       intents: intents,
       currentReader: reader,
+      kinds: kinds ?? queueTestKinds(),
       clock: () => DateTime.utc(2026, 11, 20, 9),
     );
     addTearDown(result.dispose);
@@ -120,11 +128,11 @@ void main() {
       final first = recordOf(subject, conflict);
       expect(first.cause, ConflictCause.version);
       expect(first.stage, ConflictStage.open);
-      expect(first.kind?.label, 'Peso');
+      expect(first.kind?.label, 'Cambio de corral ficticio');
       expect(first.receipt?.errorMessage, versionConflictMessage);
       expect(first.receipt?.receivedAt, DateTime.utc(2026, 11, 19, 15, 5));
       expect(first.operation.effectiveDate, '2026-11-18');
-      expect(first.operation.payload, {'peso_kg': 41.5, 'hito': 'Destete'});
+      expect(first.operation.payload, editPayload);
 
       final second = recordOf(subject, rejected);
       expect(second.cause, ConflictCause.validation);
@@ -183,15 +191,20 @@ void main() {
       expect(created.operationId, result.operationId);
       expect(created.operationId, isNot(conflict));
       expect(created.state, OperationState.onDevice);
-      expect(created.kind, 'WEIGHT_CREATE');
+      expect(created.kind, queueVehicleCode);
       expect(created.resourceId, conflictAnimal);
       expect(created.baseVersion, 5);
-      expect(created.payload, {'peso_kg': 41.5, 'hito': 'Destete'});
+      expect(created.payload, editPayload);
       expect(created.effectiveDate, '2026-11-18');
       expect(created.authorizationRef, conflictAuthorization);
       expect(created.deviceId, conflictDevice);
+      // Las cinco claves del sobre; lo que no se puede comprobar va nulo.
       expect(created.captureContext, {
         'declared_at': '2026-11-20T09:00:00.000Z',
+        'server_reference_at': null,
+        'monotonic_elapsed_ms': null,
+        'boot_context_id': null,
+        'time_confidence': null,
       });
 
       // Lo capturado se conserva tal cual, con su acuse de conflicto.
@@ -248,9 +261,8 @@ void main() {
       await subject.confirmOnCurrentVersion(record, currentAnimal());
 
       final stored = intents.entries.values.single;
-      expect(stored, isNot(contains('peso_kg')));
-      expect(stored, isNot(contains('41.5')));
-      expect(stored, isNot(contains('Destete')));
+      expect(stored, isNot(contains('corral_nombre')));
+      expect(stored, isNot(contains('Corral ficticio')));
       expect(stored, contains(record.operationId));
     });
 
@@ -337,31 +349,88 @@ void main() {
       expect(await successors(store, conflict), isEmpty);
     });
 
-    test('un parto en conflicto sigue su ruta institucional aunque sea el '
-        'dueño', () async {
+    test('un parto real (alta, sin versión base) sigue su ruta institucional '
+        'con cualquier motivo de conflicto, aunque sea el dueño', () async {
       final store = slot.store = await open();
-      final conflict = await seedQueued(
-        store,
-        capture: conflictCapture(
-          kind: 'BIRTH_CREATE',
-          payload: const {
-            'crias': [
-              {'sexo': 'FEMALE'},
-              {'sexo': 'MALE'},
-            ],
-          },
-        ),
-      );
+      final ids = <String>[];
+      for (final code in ['STATE_CONFLICT', 'VERSION_CONFLICT']) {
+        ids.add(
+          await seedQueued(
+            store,
+            errorCode: code,
+            capture: conflictCapture(
+              kind: 'BIRTH_CREATE',
+              baseVersion: null,
+              payload: const {
+                'crias': [
+                  {'sexo': 'FEMALE'},
+                  {'sexo': 'MALE'},
+                ],
+              },
+            ),
+          ),
+        );
+      }
       final subject = center();
-      final record = await only(subject);
+      await subject.refresh();
 
-      final result = await subject.confirmOnCurrentVersion(
-        record,
-        currentAnimal(),
+      for (final id in ids) {
+        final record = recordOf(subject, id);
+        expect(record.operation.baseVersion, isNull);
+        expect(
+          subject.optionsFor(record, currentAnimal()).block,
+          ConflictBlock.protectedAssociation,
+        );
+        final result = await subject.confirmOnCurrentVersion(
+          record,
+          currentAnimal(),
+        );
+        expect(result.block, ConflictBlock.protectedAssociation);
+        expect(await successors(store, id), isEmpty);
+      }
+    });
+
+    test('un peso real es un alta sin versión base: nunca se ofrece '
+        'confirmarlo sobre una versión', () async {
+      final store = slot.store = await open();
+      OperationCapture weight({int? baseVersion}) => conflictCapture(
+        kind: 'WEIGHT_CREATE',
+        baseVersion: baseVersion,
+        payload: const {'peso_kg': 41.5},
       );
+      final byState = await seedQueued(
+        store,
+        errorCode: 'STATE_CONFLICT',
+        capture: weight(),
+      );
+      // Aunque un servidor respondiera con un conflicto de versión, o la
+      // captura trajera una versión base, un alta no se confirma.
+      final byVersion = await seedQueued(store, capture: weight());
+      final withBase = await seedQueued(store, capture: weight(baseVersion: 3));
+      // Con los tipos reales de la aplicación, no con la edición ficticia.
+      final subject = center(kinds: defaultConflictKinds);
+      await subject.refresh();
 
-      expect(result.block, ConflictBlock.protectedAssociation);
-      expect(await successors(store, conflict), isEmpty);
+      expect(recordOf(subject, byState).kind?.label, 'Peso');
+      expect(
+        subject.optionsFor(recordOf(subject, byState), currentAnimal()).block,
+        ConflictBlock.stateConflict,
+      );
+      for (final id in [byVersion, withBase]) {
+        final record = recordOf(subject, id);
+        expect(
+          subject.optionsFor(record, currentAnimal()).block,
+          ConflictBlock.notVersioned,
+        );
+        final result = await subject.confirmOnCurrentVersion(
+          record,
+          currentAnimal(),
+        );
+        expect(result.status, ConflictResolutionStatus.notAllowed);
+        expect(result.block, ConflictBlock.notVersioned);
+        expect(await successors(store, id), isEmpty);
+      }
+      expect(intents.entries, isEmpty);
     });
 
     test('si la autorización offline no permite capturar, la cola lo niega y '
@@ -423,14 +492,14 @@ void main() {
           store,
           status: ReceiptStatus.rejected,
           errorCode: 'VALIDATION_ERROR',
-          errorMessage: 'El peso está fuera de los límites permitidos.',
+          errorMessage: 'Revisa los datos enviados.',
         );
         final subject = center();
         final record = await only(subject);
 
         expect(record.cause, ConflictCause.validation);
         expect(record.needsAttention, isTrue);
-        expect(record.operation.payload, {'peso_kg': 41.5, 'hito': 'Destete'});
+        expect(record.operation.payload, editPayload);
         expect(
           subject.optionsFor(record, currentAnimal()).block,
           ConflictBlock.rejection,
@@ -459,7 +528,7 @@ void main() {
         'ofrece resolver', () async {
       final store = slot.store = await open();
       final conflict = await seedQueued(store);
-      actor.actor = ownerActor(permissions: {'weights.capture'});
+      actor.actor = ownerActor(permissions: {'animals.edit'});
       final subject = center();
       final record = await only(subject);
 
@@ -488,10 +557,10 @@ void main() {
       final options = subject.optionsFor(record, current);
       expect(options.canConfirmOnCurrentVersion, isFalse);
       expect(options.block, ConflictBlock.currentNotVisible);
-      expect((await store.queue.find(conflictRanch, conflict))!.payload, {
-        'peso_kg': 41.5,
-        'hito': 'Destete',
-      });
+      expect(
+        (await store.queue.find(conflictRanch, conflict))!.payload,
+        editPayload,
+      );
     });
 
     test('sin conexión no se confirma a ciegas', () async {
@@ -603,7 +672,7 @@ void main() {
       expect(second.status, ConflictResolutionStatus.saved);
       final next = (await successors(store, first.operationId!)).single;
       expect(next.baseVersion, 6);
-      expect(next.payload, {'peso_kg': 41.5, 'hito': 'Destete'});
+      expect(next.payload, editPayload);
       // La primera captura conserva un solo sucesor.
       expect(await successors(store, conflict), hasLength(1));
       expect(await store.queue.pending(conflictRanch), hasLength(3));
@@ -656,11 +725,25 @@ void main() {
       final key = intents.entries.keys.single;
       expect(key, startsWith(entry));
       final second = await seedQueued(store);
+      final rejected = await seedQueued(
+        store,
+        status: ReceiptStatus.rejected,
+        errorCode: 'VALIDATION_ERROR',
+      );
+      final byState = await seedQueued(store, errorCode: 'STATE_CONFLICT');
 
       intents.entries[key] = '{ilegible';
       await subject.refresh();
 
       expect(subject.snapshot.linksReadable, isFalse);
+      // Solo un conflicto de versión puede tener una decisión guardada: un
+      // rechazo o un conflicto de estado no quedan en duda.
+      expect(recordOf(subject, rejected).stage, ConflictStage.open);
+      expect(
+        subject.optionsFor(recordOf(subject, rejected), null).block,
+        ConflictBlock.rejection,
+      );
+      expect(recordOf(subject, byState).stage, ConflictStage.open);
       final record = recordOf(subject, second);
       expect(record.stage, ConflictStage.inDoubt);
       expect(
@@ -781,6 +864,44 @@ void main() {
   });
 
   group('cambio de cuenta o de rancho con conflictos abiertos', () {
+    test('si el acceso se retira a media resolución, entre leer la cola y '
+        'guardar, la cola no admite la captura nueva', () async {
+      final seed = await open();
+      final conflict = await seedQueued(seed);
+      await seed.close();
+      var current = true;
+      final store = await openConflictStore(phone, current: () => current);
+      addTearDown(store.close);
+      slot.store = store;
+      // Justo antes de guardar: bloqueo, otra sesión u otro rancho.
+      final faulty = FaultyQueue(slot.port())
+        ..beforeConfirm = () => current = false;
+      final subject = center(queue: faulty);
+      final record = await only(subject);
+
+      final result = await subject.confirmOnCurrentVersion(
+        record,
+        currentAnimal(),
+      );
+
+      expect(faulty.confirmCalls, 1);
+      expect(result.status, ConflictResolutionStatus.notAllowed);
+      expect(result.block, ConflictBlock.captureNotAllowedHere);
+      // Con el acceso de vuelta: no se guardó ninguna operación nueva y el
+      // conflicto sigue abierto con su misma intención.
+      current = true;
+      expect(await successors(store, conflict), isEmpty);
+      faulty.beforeConfirm = null;
+      await subject.refresh();
+      final again = await subject.confirmOnCurrentVersion(
+        recordOf(subject, conflict),
+        currentAnimal(),
+      );
+      expect(again.status, ConflictResolutionStatus.saved);
+      expect(await successors(store, conflict), hasLength(1));
+      expect(faulty.registeredIntents, 1);
+    });
+
     test('al cambiar de rancho no se muestra ni se resuelve lo del rancho '
         'anterior', () async {
       final first = slot.store = await open();

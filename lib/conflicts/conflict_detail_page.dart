@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../ui/status_views.dart';
 import 'conflict_center.dart';
 import 'conflict_current.dart';
+import 'conflict_kinds.dart';
 import 'conflict_messages.dart';
 import 'conflict_models.dart';
 import 'conflict_policy.dart';
@@ -13,6 +14,13 @@ import 'conflict_scope.dart';
 /// Etiqueta del botón que guarda la resolución de ADR-005.
 const String conflictConfirmAction =
     'Confirmar mi captura sobre la versión vigente';
+
+/// Título de la sección del registro vigente cuando la captura lo edita.
+const String conflictCurrentValueTitle = 'Valor vigente en el servidor';
+
+/// Título de esa sección cuando la captura es un alta: el registro vigente
+/// solo da contexto.
+const String conflictCurrentStateTitle = 'Estado vigente del registro';
 
 /// Etiqueta del botón que vuelve a pedir el valor vigente.
 const String conflictReloadCurrentAction = 'Consultar de nuevo';
@@ -149,16 +157,22 @@ class _ConflictDetailPageState extends State<ConflictDetailPage> {
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
               children: center == null || record == null
                   ? [
-                      StatusPanel(
-                        kind: StatusKind.info,
-                        title: _result?.status == ConflictResolutionStatus.saved
-                            ? 'Tu captura quedó guardada en este teléfono.'
-                            : 'Esta captura ya no está en la lista del '
-                                  'rancho activo.',
-                        message:
-                            'Vuelve a la lista para ver las capturas de este '
-                            'rancho.',
-                      ),
+                      if (center != null &&
+                          center.snapshot.phase == ConflictPhase.loading &&
+                          center.snapshot.scope == widget.scope)
+                        const LoadingView(label: 'Revisando las capturas…')
+                      else
+                        StatusPanel(
+                          kind: StatusKind.info,
+                          title:
+                              _result?.status == ConflictResolutionStatus.saved
+                              ? 'Tu captura quedó guardada en este teléfono.'
+                              : 'Esta captura ya no está en la lista del '
+                                    'rancho activo.',
+                          message:
+                              'Vuelve a la lista para ver las capturas de este '
+                              'rancho.',
+                        ),
                     ]
                   : _content(context, center, record),
             ),
@@ -252,21 +266,37 @@ class _ConflictDetailPageState extends State<ConflictDetailPage> {
     }
     if (current is ConflictCurrentNotApplicable) return const [];
     final body = <Widget>[];
+    final kind = record.kind;
     if (_loadingCurrent || current == null) {
       body.add(const LoadingView(label: 'Consultando el valor vigente…'));
     } else {
       switch (current) {
         case ConflictCurrentFound():
           final base = record.operation.baseVersion;
+          // Datos que la captura cambia: vigente y propuesto, juntos.
+          final compared = [
+            for (final field in kind?.fields ?? const <ConflictField>[])
+              if (field.currentKey != null) field,
+          ];
+          final comparedKeys = {for (final field in compared) field.currentKey};
           body.addAll([
+            // Lo propuesto está arriba, en «Lo que capturaste», con el mismo
+            // nombre de campo.
+            for (final field in compared)
+              _Value(
+                label: field.label,
+                value:
+                    field.format(current.values[field.currentKey]) ??
+                    'Sin dato',
+              ),
+            // El resto de la ficha: contexto para entender el conflicto.
             for (final entry in current.values.entries)
-              if (entry.value case final String raw)
-                if (conflictCurrentValueLabel(entry.key, raw) case final text
-                    when text.isNotEmpty)
-                  _Value(
-                    label: conflictCurrentFieldLabel(entry.key),
-                    value: text,
-                  ),
+              if (!comparedKeys.contains(entry.key))
+                if (entry.value case final String raw)
+                  if (conflictCurrentFieldLabel(entry.key) case final label?)
+                    if (conflictCurrentValueLabel(entry.key, raw)
+                        case final text when text.isNotEmpty)
+                      _Value(label: label, value: text),
             _Value(
               label: 'Versión vigente del registro',
               value: base == null
@@ -311,7 +341,11 @@ class _ConflictDetailPageState extends State<ConflictDetailPage> {
     }
     return [
       const SizedBox(height: 24),
-      const SectionHeading('Valor vigente en el servidor'),
+      SectionHeading(
+        kind?.versioned == true
+            ? conflictCurrentValueTitle
+            : conflictCurrentStateTitle,
+      ),
       const SizedBox(height: 12),
       ...body,
     ];

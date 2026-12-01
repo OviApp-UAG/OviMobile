@@ -10,11 +10,15 @@ import 'package:ovimobile/storage/operation_queue.dart';
 
 import '../support/conflict_fakes.dart';
 
-ConflictKind kindOf(String code) =>
-    defaultConflictKinds.singleWhere((kind) => kind.code == code);
+/// Descripción del tipo: la edición versionada ficticia o un tipo real.
+ConflictKind kindOf(String code) => code == fictionalEditCode
+    ? fictionalEditKind()
+    : defaultConflictKinds.singleWhere((kind) => kind.code == code);
 
+/// Por omisión, una edición versionada (ficticia) sobre la versión 3. Los
+/// tipos reales de la cola son altas y se prueban con `baseVersion: null`.
 ConflictRecord record({
-  String kind = 'WEIGHT_CREATE',
+  String kind = fictionalEditCode,
   ConflictCause cause = ConflictCause.version,
   int? baseVersion = 3,
   String? resourceId = conflictAnimal,
@@ -28,7 +32,7 @@ ConflictRecord record({
     ranchId: conflictRanch,
     deviceId: conflictDevice,
     kind: kind,
-    payload: const {'peso_kg': 41.5},
+    payload: editPayload,
     resourceId: resourceId,
     baseVersion: baseVersion,
     state: cause.isRejection
@@ -118,9 +122,30 @@ void main() {
   });
 
   test('un evento protegido conserva su ruta institucional o veterinaria', () {
+    // Un parto real es un alta: sin versión base. Su ruta se dice con
+    // cualquier motivo de conflicto, no solo con el de versión.
+    for (final cause in [
+      ConflictCause.version,
+      ConflictCause.state,
+      ConflictCause.folio,
+      ConflictCause.otherConflict,
+    ]) {
+      expect(
+        blockFor(record(kind: 'BIRTH_CREATE', baseVersion: null, cause: cause)),
+        ConflictBlock.protectedAssociation,
+        reason: cause.name,
+      );
+    }
+    // Un parto rechazado se corrige como cualquier rechazo.
     expect(
-      blockFor(record(kind: 'BIRTH_CREATE')),
-      ConflictBlock.protectedAssociation,
+      blockFor(
+        record(
+          kind: 'BIRTH_CREATE',
+          baseVersion: null,
+          cause: ConflictCause.validation,
+        ),
+      ),
+      ConflictBlock.rejection,
     );
     const veterinary = ConflictKind(
       code: 'WEIGHT_CREATE',
@@ -165,6 +190,16 @@ void main() {
       'ofrece nada', () {
     expect(blockFor(record(baseVersion: null)), ConflictBlock.notVersioned);
     expect(blockFor(record(resourceId: null)), ConflictBlock.notVersioned);
+    // Un alta (peso) no se confirma sobre una versión aunque el servidor
+    // respondiera conflicto de versión o la captura trajera versión base.
+    expect(
+      blockFor(record(kind: 'WEIGHT_CREATE', baseVersion: null)),
+      ConflictBlock.notVersioned,
+    );
+    expect(blockFor(record(kind: 'WEIGHT_CREATE')), ConflictBlock.notVersioned);
+    for (final kind in defaultConflictKinds) {
+      expect(kind.versioned, isFalse, reason: kind.code);
+    }
     expect(blockFor(record(known: false)), ConflictBlock.unknownKind);
   });
 
@@ -184,8 +219,8 @@ void main() {
   });
 
   test('«Corregir y volver a capturar» solo aparece con el formulario del '
-      'módulo de captura, para el dueño con concesión', () {
-    final withForm = kindOf('WEIGHT_CREATE').withCorrection((_, _) async {});
+      'módulo de captura y para quien puede hacerlo', () {
+    final withForm = fictionalEditKind().withCorrection((_, _) async {});
     ConflictOptions options(ConflictRecord record, [ConflictActor? actor]) =>
         conflictOptions(
           record: record,
@@ -203,6 +238,22 @@ void main() {
           .canCorrect,
       isTrue,
     );
+    // Corregir un rechazo es capturar de nuevo: basta la concesión.
+    expect(
+      options(
+        record(cause: ConflictCause.validation, describedBy: withForm),
+        ownerActor(profile: 'WORKER'),
+      ).canCorrect,
+      isTrue,
+    );
+    expect(
+      options(
+        record(cause: ConflictCause.validation, describedBy: withForm),
+        ownerActor(profile: 'WORKER', permissions: {'animals.view'}),
+      ).canCorrect,
+      isFalse,
+    );
+    // Corregir un conflicto es resolverlo: solo el dueño.
     expect(
       options(
         record(cause: ConflictCause.state, describedBy: withForm),

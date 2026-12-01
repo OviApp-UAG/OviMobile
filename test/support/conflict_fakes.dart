@@ -4,6 +4,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/conflicts/conflict_current.dart';
+import 'package:ovimobile/conflicts/conflict_kinds.dart';
 import 'package:ovimobile/conflicts/conflict_models.dart';
 import 'package:ovimobile/conflicts/conflict_policy.dart';
 import 'package:ovimobile/conflicts/conflict_queue_port.dart';
@@ -30,6 +31,7 @@ ConflictActor ownerActor({
   String ranchId = conflictRanch,
   String profile = 'OWNER',
   Set<String> permissions = const {
+    'animals.edit',
     'weights.capture',
     'reproduction.capture',
     'animals.view',
@@ -63,6 +65,7 @@ ConflictCurrentFound currentAnimal({
     'folio': 'OV-FICTICIO-7',
     'estado_inventario': 'ACTIVE',
     'estado_registro': 'COMPLETE',
+    'corral_nombre': 'Corral ficticio A',
   },
 }) => ConflictCurrentFound(
   version: version,
@@ -87,6 +90,9 @@ final class FakeCurrentReader implements ConflictCurrentReader {
   /// Consultas recibidas, en orden.
   final List<({String ranchId, String animalId})> requests = [];
 
+  /// Campos pedidos en la última consulta.
+  List<String> lastFields = const [];
+
   /// Se ejecuta antes de responder (por ejemplo, para cambiar de rancho a
   /// media consulta).
   void Function()? beforeAnswer;
@@ -95,8 +101,10 @@ final class FakeCurrentReader implements ConflictCurrentReader {
   Future<ConflictCurrent> readAnimal({
     required String ranchId,
     required String animalId,
+    required List<String> fields,
   }) async {
     requests.add((ranchId: ranchId, animalId: animalId));
+    lastFields = fields;
     beforeAnswer?.call();
     return result;
   }
@@ -125,6 +133,7 @@ Future<LocalStore> openConflictStore(
   String accountId = conflictAccount,
   String ranchId = conflictRanch,
   bool Function(OfflinePermission)? permits,
+  bool Function()? current,
 }) async {
   final store = await phone.factory().open(accountId);
   store.bindAccess(
@@ -139,21 +148,69 @@ Future<LocalStore> openConflictStore(
       generation: 1,
       lockGeneration: 1,
     ),
-    () => true,
+    current ?? () => true,
     permits ?? (_) => true,
     queueMaintenance: (_, _, _) => true,
   );
   return store;
 }
 
+/// Tipo de captura que solo existe en las pruebas: una edición versionada.
+const fictionalEditCode = 'EDICION_FICTICIA';
+
+/// La cola real solo admite los tipos de `draftSections`, y los dos son
+/// altas sin `base_version`. Para ejercitar la resolución contra SQLite,
+/// las pruebas del servicio guardan la edición ficticia bajo el código de
+/// uno de ellos y sustituyen su descripción por [fictionalEditKind]. Ningún
+/// peso real viaja con `base_version`.
+const queueVehicleCode = 'WEIGHT_CREATE';
+
+/// Contenido de la edición ficticia: cambia el corral de un animal.
+const editPayload = <String, Object?>{'corral_nombre': 'Corral ficticio B'};
+
+/// Edición versionada ficticia de la ficha de un animal, por la ruta del
+/// dueño. Compara el dato que cambia con su valor vigente.
+ConflictKind fictionalEditKind({String code = fictionalEditCode}) =>
+    ConflictKind(
+      code: code,
+      label: 'Cambio de corral ficticio',
+      captureGrant: 'animals.edit',
+      route: ConflictRoute.owner,
+      versioned: true,
+      subject: ConflictSubject.animal,
+      viewGrant: 'animals.view',
+      currentFields: const ['folio', 'estado_inventario', 'corral_nombre'],
+      fields: const [
+        ConflictField(
+          key: 'corral_nombre',
+          label: 'Corral',
+          format: formatPlainText,
+          currentKey: 'corral_nombre',
+        ),
+      ],
+    );
+
+/// Tipos que usan las pruebas contra la cola real.
+List<ConflictKind> queueTestKinds() => [
+  fictionalEditKind(code: queueVehicleCode),
+  defaultConflictKinds.singleWhere((kind) => kind.code == 'BIRTH_CREATE'),
+];
+
+/// Tipos que usan las pruebas de pantallas: los reales más la edición
+/// ficticia.
+List<ConflictKind> pageTestKinds() => [
+  ...defaultConflictKinds,
+  fictionalEditKind(),
+];
+
 /// Captura ficticia que edita la versión 3 de un registro.
 OperationCapture conflictCapture({
   String ranchId = conflictRanch,
-  String kind = 'WEIGHT_CREATE',
+  String kind = queueVehicleCode,
   int? baseVersion = 3,
   String? resourceId = conflictAnimal,
   String? supersedes,
-  Map<String, Object?> payload = const {'peso_kg': 41.5, 'hito': 'Destete'},
+  Map<String, Object?> payload = editPayload,
 }) => OperationCapture(
   ranchId: ranchId,
   deviceId: conflictDevice,
@@ -227,6 +284,10 @@ final class FaultyQueue implements ConflictQueuePort {
   /// Si es `true`, `confirm` falla antes de guardar nada.
   bool crashBeforeConfirm = false;
 
+  /// Se ejecuta justo antes de guardar (por ejemplo, para retirar el acceso
+  /// a media resolución).
+  void Function()? beforeConfirm;
+
   /// Lo que responde `intent` en lugar de leer; `null` lee de verdad.
   ConflictIntentStatus? intentAnswers;
 
@@ -293,6 +354,7 @@ final class _FaultyAccess implements ConflictQueueAccess {
   ) async {
     _owner.confirmCalls++;
     if (_owner.crashBeforeConfirm) throw StateError('cierre ficticio');
+    _owner.beforeConfirm?.call();
     final answer = _owner.confirmAnswers;
     if (answer != null) return ConflictWrite(answer);
     final result = await _inner.confirm(kind, intentId, capture);
@@ -344,14 +406,14 @@ final class MemoryConflictQueue extends ChangeNotifier
 
   String add({
     String? id,
-    String kind = 'WEIGHT_CREATE',
+    String kind = fictionalEditCode,
     OperationState state = OperationState.conflict,
     String? errorCode = 'VERSION_CONFLICT',
     String? errorMessage = versionConflictMessage,
     int? baseVersion = 3,
     String? resourceId = conflictAnimal,
     String? supersedes,
-    Map<String, Object?> payload = const {'peso_kg': 41.5, 'hito': 'Destete'},
+    Map<String, Object?> payload = editPayload,
   }) {
     final operationId = id ?? 'operacion-ficticia-${++_sequence}';
     operations.add(

@@ -222,9 +222,14 @@ final class _LocalStoreAccess implements ConflictQueueAccess {
       CaptureConfirmationStatus.unavailable => const ConflictIntentState(
         ConflictIntentStatus.unavailable,
       ),
-      // Cualquier otro resultado significa que hubo un guardado cuyo
-      // desenlace no se puede leer todavía.
-      _ => const ConflictIntentState(ConflictIntentStatus.inDoubt),
+      // Hubo un guardado cuyo desenlace no se puede leer todavía.
+      CaptureConfirmationStatus.conflict ||
+      CaptureConfirmationStatus.uncertain ||
+      CaptureConfirmationStatus.committedAccessRevoked ||
+      CaptureConfirmationStatus.committedVerificationUnavailable ||
+      CaptureConfirmationStatus.inProgress => const ConflictIntentState(
+        ConflictIntentStatus.inDoubt,
+      ),
     };
   }
 

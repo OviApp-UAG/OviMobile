@@ -135,17 +135,24 @@ ConflictOptions conflictOptions({
   ConflictCurrent? current,
 }) {
   final kind = record.kind;
-  final allowedHere =
-      kind != null &&
-      kind.route == ConflictRoute.owner &&
-      actor.profile == ownerProfile &&
-      actor.permissions.contains(kind.captureGrant);
+  final hasGrant =
+      kind != null && actor.permissions.contains(kind.captureGrant);
+  // Corregir un rechazo es capturar de nuevo: lo hace quien tiene la
+  // concesión de captura (reglas 2.3). Corregir un conflicto es resolverlo:
+  // el dueño con permiso, por la ruta del dueño (reglas 4.4).
   final canCorrect =
-      allowedHere &&
+      hasGrant &&
       kind.correction != null &&
       record.followUp == null &&
-      record.cause != ConflictCause.idempotency &&
-      record.cause != ConflictCause.denied;
+      switch (record.cause) {
+        ConflictCause.validation || ConflictCause.otherRejection => true,
+        ConflictCause.idempotency || ConflictCause.denied => false,
+        ConflictCause.version ||
+        ConflictCause.state ||
+        ConflictCause.folio ||
+        ConflictCause.otherConflict =>
+          kind.route == ConflictRoute.owner && actor.profile == ownerProfile,
+      };
 
   ConflictOptions blocked(ConflictBlock block) =>
       ConflictOptions(block: block, canCorrect: canCorrect, route: kind?.route);
@@ -154,12 +161,21 @@ ConflictOptions conflictOptions({
     return blocked(ConflictBlock.resolutionInDoubt);
   }
   if (record.followUp != null) return blocked(ConflictBlock.alreadyAnswered);
+  if (record.cause.isRejection) return blocked(ConflictBlock.rejection);
+
+  // Un evento protegido conserva su ruta sea cual sea el motivo del
+  // conflicto (ADR-005): se dice antes que cualquier otra cosa.
+  switch (kind?.route) {
+    case ConflictRoute.association:
+      return blocked(ConflictBlock.protectedAssociation);
+    case ConflictRoute.veterinary:
+      return blocked(ConflictBlock.protectedVeterinary);
+    case ConflictRoute.owner:
+    case null:
+      break;
+  }
 
   switch (record.cause) {
-    case ConflictCause.validation:
-    case ConflictCause.denied:
-    case ConflictCause.otherRejection:
-      return blocked(ConflictBlock.rejection);
     case ConflictCause.state:
       return blocked(ConflictBlock.stateConflict);
     case ConflictCause.folio:
@@ -169,26 +185,22 @@ ConflictOptions conflictOptions({
     case ConflictCause.otherConflict:
       return blocked(ConflictBlock.unknownCause);
     case ConflictCause.version:
+    case ConflictCause.validation:
+    case ConflictCause.denied:
+    case ConflictCause.otherRejection:
       break;
   }
 
   if (kind == null) return blocked(ConflictBlock.unknownKind);
-  if (record.operation.resourceId == null ||
+  // Solo una edición versionada se confirma sobre la versión vigente. Un
+  // alta viaja sin `base_version` (DOC-002 §1.6.13) y nunca llega aquí.
+  if (!kind.versioned ||
+      record.operation.resourceId == null ||
       record.operation.baseVersion == null) {
     return blocked(ConflictBlock.notVersioned);
   }
-  switch (kind.route) {
-    case ConflictRoute.association:
-      return blocked(ConflictBlock.protectedAssociation);
-    case ConflictRoute.veterinary:
-      return blocked(ConflictBlock.protectedVeterinary);
-    case ConflictRoute.owner:
-      break;
-  }
   if (actor.profile != ownerProfile) return blocked(ConflictBlock.notOwner);
-  if (!actor.permissions.contains(kind.captureGrant)) {
-    return blocked(ConflictBlock.missingGrant);
-  }
+  if (!hasGrant) return blocked(ConflictBlock.missingGrant);
   return switch (current) {
     null => blocked(ConflictBlock.currentNotLoaded),
     ConflictCurrentNotApplicable() => blocked(ConflictBlock.notVersioned),
