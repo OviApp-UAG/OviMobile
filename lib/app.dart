@@ -8,6 +8,10 @@ import 'api/connection_status.dart';
 import 'api/operation_receipts.dart';
 import 'auth/auth_page.dart';
 import 'config/api_config.dart';
+import 'conflicts/conflict_center.dart';
+import 'conflicts/conflict_current.dart';
+import 'conflicts/conflict_queue_port.dart';
+import 'conflicts/conflict_scope.dart';
 import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
@@ -104,6 +108,11 @@ class _OviAppState extends State<OviApp> {
   /// [MaterialApp] porque todo cambio de sesión reinicia el navegador.
   late final RanchChangeNotices _ranchChangeNotices;
   RanchService? _apiRanchService;
+
+  /// Conflictos y rechazos de la cola del rancho activo (MOB-023). Vive
+  /// fuera del [MaterialApp] por la misma razón que los avisos de rancho.
+  late final ConflictCenter _conflicts;
+  ConflictCurrentReader? _conflictCurrentReader;
   late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
@@ -139,11 +148,22 @@ class _OviAppState extends State<OviApp> {
       // escrituras en línea con `operation_id`.
       final receipts = ApiOperationReceiptLookup(apiClient);
       _apiRanchService = ApiRanchService(apiClient, receipts: receipts);
+      _conflictCurrentReader = ApiConflictCurrentReader(apiClient);
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {
       _connection = ConnectionController.notConfigured(config);
     }
+    _conflicts = ConflictCenter(
+      queue: LocalStoreConflictQueue(
+        store: () => _localStore.store,
+        changes: _localStore,
+      ),
+      actor: () => conflictActorOf(_session),
+      actorChanges: _session,
+      intents: widget.pendingIntentStore ?? const SecurePendingIntentStore(),
+      currentReader: _conflictCurrentReader,
+    );
     _session.addListener(_restorePendingRanchCreation);
     _restorePendingRanchCreation();
   }
@@ -163,6 +183,7 @@ class _OviAppState extends State<OviApp> {
   void dispose() {
     _session.removeListener(_restorePendingRanchCreation);
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
+    _conflicts.dispose();
     _localStore.dispose();
     _pendingRanchCreations.dispose();
     _ranchChangeNotices.dispose();
@@ -176,7 +197,10 @@ class _OviAppState extends State<OviApp> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ConflictScope(center: _conflicts, child: _buildSession(context));
+
+  Widget _buildSession(BuildContext context) {
     return SessionScope(
       controller: _session,
       child: LocalStoreScope(

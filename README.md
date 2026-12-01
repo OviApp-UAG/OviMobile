@@ -17,6 +17,7 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 - Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
+- Conflictos y rechazos de la cola (MOB-023): lista y detalle de las capturas que el servidor no aplicó, con motivo, fechas, lo capturado y el valor vigente si la persona aún puede verlo, y la resolución que ADR-005 permite desde el teléfono. Ver «Conflictos y rechazos» para sus límites: hasta que exista la sincronización, la lista está vacía.
 - Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usa el alta de ranchos antes de reenviar un alta en duda.
 
 Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
@@ -204,6 +205,26 @@ El manifiesto principal desactiva la copia de seguridad y la transferencia entre
 
 Una interfaz con datos simulados no sustituye la integración aceptada con OviAPI.
 
+## Conflictos y rechazos
+
+MOB-023 (RF-14, reglas 4.4, A-24). En «Cuenta y rancho», la sección «Conflictos y rechazos» abre la lista de capturas del rancho activo cuyo acuse quedó en conflicto (409) o rechazado (400 o 403). La sección solo aparece con acceso vigente a lo guardado en el teléfono. El detalle normativo y las diferencias con OviAPI están en [docs/MOB-023.md](docs/MOB-023.md).
+
+- **Qué muestra.** El motivo en lenguaje llano, el mensaje seguro del servidor, la fecha del hecho, cuándo se guardó y cuándo respondió el servidor (hora del centro de México), lo que se capturó y el valor vigente del registro. Nunca identificadores ni códigos.
+- **Valor vigente.** Se consulta al servidor al abrir el detalle. Si la persona ya no tiene la concesión de consulta, o el servidor responde 403 o 404, no se muestra nada del registro ni se ofrece resolver.
+- **Resolución.** Solo la que define ADR-005 para un conflicto de versión: el dueño con la concesión de captura revisa el valor vigente y confirma su captura como una operación nueva (`supersedes_operation_id` y la versión vigente como base). La captura en conflicto se conserva sin cambios. No hay «el último gana» ni «conservar el valor vigente».
+- **Quién no resuelve aquí.** Quien no es dueño, quien no tiene la concesión, y los eventos protegidos (un parto sigue su ruta institucional). Un conflicto de estado, de folio o un rechazo se explican y no se reenvían.
+- **Una sola vez.** Tocar dos veces, repetir o cerrar la aplicación a la mitad nunca crea una segunda operación para el mismo conflicto. Si no se sabe si quedó guardada, no se ofrece repetirla hasta comprobarlo.
+- **Cuenta y rancho.** Lo de una cuenta o de un rancho no se muestra ni se resuelve con otra cuenta u otro rancho activo, y nada es visible con la aplicación bloqueada.
+
+### Límites de esta entrega
+
+- **No envía nada.** La operación que resuelve queda guardada en el teléfono. Enviarla, consultar su acuse antes de reenviar y guardar acuses es trabajo de la sincronización (MOB-020).
+- **La lista está vacía sin sincronización.** Un conflicto aparece cuando la sincronización guarda en la cola un acuse `CONFLICT` o `REJECTED`. Nada en esta rama los produce; no se agregaron datos de demostración.
+- **Solo conoce los tipos de captura que la cola admite hoy** (`WEIGHT_CREATE` y `BIRTH_CREATE`). Un tipo desconocido se muestra sin valores y sin acciones.
+- **No corrige datos.** «Corregir y volver a capturar» necesita el formulario de cada módulo de captura; hay un punto de extensión que ninguno usa todavía.
+- **No recibe los 409 de las escrituras en línea** de ranchos, animales, personas o afiliación: cada módulo los atiende en su pantalla.
+- Sin recorrido en emulador ni contra un OviAPI real.
+
 ## Preparar el equipo
 
 Instala [Flutter 3.50.0](https://docs.flutter.dev/install/archive) y agrega su carpeta bin al PATH. Dart viene incluido en ese SDK. Comprueba:
@@ -381,6 +402,10 @@ lib/ranches/                    Alta de ranchos: modelos y validación, puerto
                                 RanchService, conexión con OviAPI, formulario,
                                 altas sin resultado conocido por cuenta y
                                 avisos de un solo uso del cambio de rancho
+lib/conflicts/                  Conflictos y rechazos de la cola: modelos,
+                                política de resolución permitida, consulta
+                                del valor vigente, enlaces durables, servicio
+                                y pantallas (MOB-023)
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
 lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
@@ -400,6 +425,11 @@ test/ranches/                   Pruebas de los modelos de rancho, de la
                                 de las altas en duda, de la consulta del acuse
                                 antes de reenviar, de su conservación entre
                                 reinicios y de los avisos
+test/support/conflict_fakes.dart
+                                Dobles y datos sintéticos de MOB-023
+test/conflicts/                 Pruebas de la política, del valor vigente, de
+                                los enlaces, del servicio contra la cola real
+                                y de las pantallas de conflictos
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos
@@ -420,6 +450,8 @@ tool/src/environment.dart       Localiza Flutter y adb, y ejecuta procesos
 tool/src/device_guard.dart      Protección compartida: no tocar un dispositivo
                                 que ya tiene OviApp sin autorización
 docs/VERIFICACIONES.md          Comprobaciones, evidencia y dispositivos ensayados
+docs/MOB-023.md                 Conflictos: reglas aplicadas, límites y
+                                diferencias con OviAPI
 docs/evidencia/                 Evidencia conservada de los ensayos
 .github/workflows/              Verificación automática en cada Pull Request
 android/                        Proyecto nativo, Android 10+, wrappers de Gradle,
