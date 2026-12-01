@@ -78,6 +78,10 @@ final class OfflineTrustController extends ChangeNotifier {
   String? _displayAccount;
   CaptureTimeContext? _clockCheck;
   final _ledgers = <String, RevocationLedger>{};
+
+  /// Cambios de cuentas cuyo registro guardado todavía no se pudo leer. No
+  /// se escriben: se combinan con lo guardado cuando la lectura funcione.
+  final _volatile = <String, RevocationLedger>{};
   final _unsaved = <String>{};
   final _knownRanches = <String, Set<String>>{};
   final _lastGrant = <String, OfflineAuthorizationMetadata>{};
@@ -95,12 +99,15 @@ final class OfflineTrustController extends ChangeNotifier {
   /// acceso y en cada captura sellada.
   CaptureTimeContext? get clockCheck => _clockCheck;
 
-  /// Bloqueo vigente de la cuenta en pantalla, o `null`.
-  AccessHold? get hold => _visibleLedger?.hold;
+  /// Bloqueo vigente de la cuenta en sesión o, sin sesión, de la última
+  /// cuenta de esta ejecución (para avisarle en el acceso que lo pendiente
+  /// se conserva), o `null`.
+  AccessHold? get hold => _view(_active?.accountId ?? _displayAccount)?.hold;
 
-  /// Ranchos retirados de la cuenta en pantalla.
+  /// Ranchos retirados de la cuenta **en sesión**. Sin sesión no se informa
+  /// nada de ellos: ni cuántos son ni cuántas capturas esperan.
   List<RevocationRecord> get records =>
-      List.unmodifiable(_visibleLedger?.records.values ?? const []);
+      List.unmodifiable(_view(_active?.accountId)?.records.values ?? const []);
 
   /// Un retiro detectado todavía no se pudo guardar en el almacén seguro.
   /// Sigue oculto mientras la aplicación esté abierta y se reintenta.
@@ -125,10 +132,10 @@ final class OfflineTrustController extends ChangeNotifier {
     }
   }
 
-  RevocationLedger? get _visibleLedger {
-    final account = _active?.accountId ?? _displayAccount;
-    return account == null ? null : _ledgers[account];
-  }
+  /// Registro conocido de [account]: el guardado o, si todavía no se pudo
+  /// leer, lo detectado en esta ejecución.
+  RevocationLedger? _view(String? account) =>
+      account == null ? null : _ledgers[account] ?? _volatile[account];
 
   CaptureTimeStamper get _stamper {
     final dependencies = _dependencies;
@@ -170,6 +177,12 @@ final class OfflineTrustController extends ChangeNotifier {
     _navigation = navigation;
     navigation.localStoreAccessChanges.addListener(_accessChanged);
     _accessChanged();
+    // Al abrir la aplicación: lo que quedó pendiente de una ejecución
+    // anterior se intenta entregar sin esperar otro cambio de sesión.
+    final account = _active?.accountId;
+    if (account != null && isActive) {
+      unawaited(_track(() => _deliver(account)));
+    }
   }
 
   /// Contexto temporal para una captura que se confirma ahora.
@@ -261,8 +274,10 @@ final class OfflineTrustController extends ChangeNotifier {
   }) {
     final now = _dependencies!.wallClock().toUtc();
     if (kind == RevocationKind.permission) {
-      // El retiro de un rancho no invalida la autorización de los demás: la
-      // lectura de la autorización guardada le quita los ranchos retirados.
+      // El retiro de un rancho no invalida de forma durable la autorización
+      // de los demás: al volver a leer la autorización guardada se le quitan
+      // los ranchos retirados. (Un retiro informado con `reportRevocation`
+      // sí bloquea todo en esta ejecución, hasta una autorización nueva.)
       var next = ledger;
       for (final ranchId in ranchIds) {
         next = next.withRecord(
@@ -331,18 +346,28 @@ final class OfflineTrustController extends ChangeNotifier {
       ..removeAll(lost);
     unawaited(
       _track(() async {
-        if (lost.isEmpty) {
-          await _ledgerOf(accountId);
-        } else {
-          await _mutate(
-            accountId,
-            (ledger) => _withRevocation(
-              ledger,
-              RevocationKind.permission,
-              ranchIds: lost,
-            ),
+        await _mutate(accountId, (ledger) {
+          // También los ranchos que la cuenta tenía cuando se bloqueó y que
+          // el servidor ya no entrega al volver a iniciar sesión.
+          final hold = ledger.hold;
+          final gone = {...lost, ...?hold?.ranchIds.difference(ranchIds)};
+          if (gone.isEmpty) return ledger;
+          final next = _withRevocation(
+            ledger,
+            RevocationKind.permission,
+            ranchIds: gone,
           );
-        }
+          return hold == null
+              ? next
+              : next.copyWith(
+                  hold: AccessHold(
+                    kind: hold.kind,
+                    detectedAt: hold.detectedAt,
+                    revokedAt: hold.revokedAt,
+                    ranchIds: hold.ranchIds.intersection(ranchIds),
+                  ),
+                );
+        });
         _notify();
         await _deliver(accountId);
       }),
@@ -474,8 +499,12 @@ final class OfflineTrustController extends ChangeNotifier {
   );
 
   /// El servidor entregó una autorización nueva: termina el bloqueo de la
-  /// cuenta, los ranchos que ya no concede pasan a retiro de permiso y los
-  /// que vuelve a conceder dejan de estar retirados.
+  /// cuenta y los ranchos que vuelve a conceder dejan de estar retirados.
+  ///
+  /// Un rancho que la autorización nueva no incluye **no** se toma por
+  /// retirado: `sync/authorization/` solo responde por los ranchos que se le
+  /// pidieron (DOC-002 §1.6.13). Sin permiso no se muestra, y su retiro se
+  /// registra cuando lo informa el servidor (vínculos o `reportRevocation`).
   Future<void> _granted(
     String accountId,
     OfflineAuthorizationMetadata? previous,
@@ -486,16 +515,8 @@ final class OfflineTrustController extends ChangeNotifier {
       for (final permission in authorization.permissions) permission.ranchId,
     };
     await _mutate(accountId, (ledger) {
-      final before = {
-        if (previous != null)
-          for (final permission in previous.authorization.permissions)
-            permission.ranchId,
-        ...?ledger.hold?.ranchIds,
-      };
-      final lost = before.difference(granted);
-      if (ledger.isEmpty && lost.isEmpty) return ledger;
-      final now = _dependencies!.wallClock().toUtc();
-      var next = ledger
+      if (ledger.isEmpty) return ledger;
+      return ledger
           .withoutRecords(ledger.records.keys.where(granted.contains).toList())
           .copyWith(
             clearHold: true,
@@ -504,12 +525,6 @@ final class OfflineTrustController extends ChangeNotifier {
               authorization.id,
             },
           );
-      for (final ranchId in lost) {
-        next = next.withRecord(
-          _recordFor(next.records[ranchId], ranchId, now, null),
-        );
-      }
-      return next;
     });
     _knownRanches[accountId] = {
       ...granted,
@@ -557,7 +572,7 @@ final class OfflineTrustController extends ChangeNotifier {
           isCurrent: () => _accountActive(accountId),
           delivery: dependencies.delivery,
         );
-      } on Exception {
+      } catch (_) {
         // Sin poder abrir o leer la cola no se concluye nada: se conserva.
         continue;
       }
@@ -588,7 +603,13 @@ final class OfflineTrustController extends ChangeNotifier {
       final stored = RevocationLedger.decode(
         await dependencies.records.read(accountId),
       );
-      return _ledgers[accountId] ??= stored;
+      final cachedMeanwhile = _ledgers[accountId];
+      if (cachedMeanwhile != null) return cachedMeanwhile;
+      final detected = _volatile.remove(accountId);
+      if (detected == null) return _ledgers[accountId] = stored;
+      // Lo detectado mientras no se podía leer se suma a lo guardado.
+      _unsaved.add(accountId);
+      return _ledgers[accountId] = _combined(stored, detected);
     } catch (_) {
       // Cualquier fallo del almacén seguro niega el acceso; no se supone
       // que no hay retiros.
@@ -596,15 +617,54 @@ final class OfflineTrustController extends ChangeNotifier {
     }
   }
 
-  /// Aplica [change] sobre el estado más reciente y lo guarda. Si el
-  /// registro guardado no se puede leer, parte de uno que desconfía de toda
-  /// autorización guardada.
+  /// Suma a lo guardado lo detectado sin poder leerlo. Lo detectado nunca
+  /// quita nada de lo guardado: ni un bloqueo ni un rancho retirado.
+  static RevocationLedger _combined(
+    RevocationLedger stored,
+    RevocationLedger detected,
+  ) {
+    final storedHold = stored.hold;
+    final reset = detected.distrustStored;
+    return RevocationLedger(
+      records: [
+        ...stored.records.values,
+        for (final record in detected.records.values)
+          if (stored.records[record.ranchId]?.stage !=
+              RevocationStage.pendingDelivery)
+            record,
+      ],
+      revokedAuthorizationIds: {
+        ...stored.revokedAuthorizationIds,
+        ...detected.revokedAuthorizationIds,
+      },
+      trustedAuthorizationIds: {
+        if (!reset) ...stored.trustedAuthorizationIds,
+        ...detected.trustedAuthorizationIds,
+      },
+      distrustStored: stored.distrustStored || reset,
+      hold: storedHold != null && storedHold.heldForSupport
+          ? storedHold
+          : detected.hold ?? storedHold,
+    );
+  }
+
+  /// Aplica [change] sobre el estado más reciente y lo guarda.
+  ///
+  /// Si el registro guardado no se puede leer, **no se escribe encima**: el
+  /// cambio queda en memoria y se combina con lo guardado cuando la lectura
+  /// funcione. Mientras tanto no se concede acceso con autorizaciones
+  /// guardadas ni se entrega nada.
   Future<void> _mutate(
     String accountId,
     RevocationLedger Function(RevocationLedger) change,
   ) async {
     await _ledgerOf(accountId);
-    final base = _ledgers[accountId] ?? RevocationLedger(distrustStored: true);
+    final base = _ledgers[accountId];
+    if (base == null) {
+      _volatile[accountId] = change(_volatile[accountId] ?? RevocationLedger());
+      _unsaved.add(accountId);
+      return;
+    }
     final next = change(base);
     _ledgers[accountId] = next;
     if (identical(next, base) && !_unsaved.contains(accountId)) return;

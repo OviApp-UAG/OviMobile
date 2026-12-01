@@ -99,7 +99,7 @@ void main() {
 
     expect(find.text('Revisa la fecha y hora del teléfono'), findsOneWidget);
     expect(find.textContaining('van adelantadas'), findsOneWidget);
-    expect(find.textContaining('revisión de tiempo'), findsOneWidget);
+    expect(find.textContaining('marcada como no verificable'), findsOneWidget);
     // El área operativa sigue disponible.
     expect(find.byType(AppShell), findsOneWidget);
     expect(find.text('Inicio').hitTestable(), findsOneWidget);
@@ -120,6 +120,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Revisa la fecha y hora del teléfono'), findsNothing);
     expect(find.byType(AppShell), findsOneWidget);
+  });
+
+  testWidgets('al salir de la aplicación los avisos quedan detrás del '
+      'bloqueo', (tester) async {
+    establish();
+    wall.advance(const Duration(minutes: 6));
+    await pumpApp(tester);
+    await unlockTestSession(tester);
+    final notice = find.text('Revisa la fecha y hora del teléfono');
+    expect(notice.hitTestable(), findsOneWidget);
+
+    // «inactive»: en «paused» el motor de pruebas ya no dibuja cuadros.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(notice, findsNothing);
+    expect(notice.hitTestable(), findsNothing);
+    expect(find.text('Sesión bloqueada'), findsOneWidget);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('dentro de la tolerancia no hay advertencia', (tester) async {

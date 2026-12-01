@@ -159,6 +159,9 @@ void main() {
   RevocationLedger saved(Account account) =>
       RevocationLedger.decode(records.entries[account.id]);
 
+  RevocationLedger? saved0(Account account) =>
+      records.entries.containsKey(account.id) ? saved(account) : null;
+
   setUp(() async {
     phone = await FakePhone.create();
     factory = phone.factory();
@@ -695,8 +698,8 @@ void main() {
       expect(canConsult(ranchOne), isFalse);
     });
 
-    test('la autorización nueva ya no concede un rancho: su cola se entrega '
-        'restringida y se purga tras el acuse', () async {
+    test('al volver a iniciar sesión el servidor ya no entrega un rancho: su '
+        'cola se entrega restringida y se purga tras el acuse', () async {
       establish();
       store(fakeAccount, [ranchOne, ranchTwo]);
       final kept = await capture(fakeAccount, ranchOne, 1);
@@ -708,6 +711,25 @@ void main() {
       await withdrawn;
       await settle();
       expect(await operations(fakeAccount, ranchTwo), hasLength(ids.length));
+      expect(delivery!.delivered, isEmpty);
+
+      // La persona cierra sesión y vuelve a entrar con la misma cuenta: los
+      // vínculos que entrega el servidor ya no incluyen el rancho dos.
+      session.clear();
+      establish(ranches: [ranchOne]);
+      await settle();
+
+      expect(delivery!.delivered, [
+        (accountId: fakeAccount.id, ranchId: ranchTwo.id, operations: 2),
+      ]);
+      expect(await operations(fakeAccount, ranchTwo), isEmpty);
+      expect(await operations(fakeAccount, ranchOne), {kept[0]: 'ON_DEVICE'});
+      var ledger = saved(fakeAccount);
+      expect(ledger.records.keys, [ranchTwo.id]);
+      expect(ledger.records[ranchTwo.id]!.stage, RevocationStage.purged);
+      // El bloqueo de la cuenta sigue hasta que el servidor autorice.
+      expect(ledger.hold!.kind, RevocationKind.device);
+      expect(ledger.hold!.ranchIds, {ranchOne.id});
 
       final granted = coordinator.refreshAuthorization();
       provider.last.complete(
@@ -722,16 +744,60 @@ void main() {
       );
       await granted;
       await settle();
-
-      expect(delivery!.delivered, [
-        (accountId: fakeAccount.id, ranchId: ranchTwo.id, operations: 2),
-      ]);
-      expect(await operations(fakeAccount, ranchTwo), isEmpty);
-      expect(await operations(fakeAccount, ranchOne), {kept[0]: 'ON_DEVICE'});
-      final ledger = saved(fakeAccount);
+      ledger = saved(fakeAccount);
       expect(ledger.hold, isNull);
       expect(ledger.records.keys, [ranchTwo.id]);
-      expect(ledger.records[ranchTwo.id]!.stage, RevocationStage.purged);
+    });
+
+    test('una autorización nueva que no incluye un rancho no lo da por '
+        'retirado: pudo no haberse pedido', () async {
+      establish();
+      store(fakeAccount, [ranchOne, ranchTwo]);
+      final ids = await capture(fakeAccount, ranchTwo, 2);
+      delivery = FakeRestrictedDelivery((_) => ReceiptStatus.confirmed);
+      await start();
+
+      // Con y sin bloqueo previo de la cuenta.
+      for (final blocked in [false, true]) {
+        if (blocked) {
+          await trust.reportRevocation(
+            AccessRevocation(
+              kind: RevocationKind.session,
+              accountId: fakeAccount.id,
+            ),
+          );
+        }
+        final refresh = coordinator.refreshAuthorization();
+        provider.last.complete(
+          OfflineAuthorizationVerified(
+            grantFor(
+              _identityOf(fakeAccount),
+              clock,
+              id: 'autorizacion-parcial-$blocked',
+              ranchIds: [ranchOne.id],
+            ),
+          ),
+        );
+        await refresh;
+        await settle();
+
+        expect(saved0(fakeAccount)?.records ?? const {}, isEmpty);
+        expect(trust.records, isEmpty);
+        expect(trust.hold, isNull);
+        expect(delivery!.delivered, isEmpty);
+        expect(await operations(fakeAccount, ranchTwo), {
+          for (final id in ids) id: 'ON_DEVICE',
+        });
+        // Sin permiso en la autorización vigente, el rancho no se muestra.
+        await coordinator.protection.unlock();
+        expect(canConsult(ranchOne), isTrue);
+        session.selectRanch(ranchTwo.id);
+        await settle();
+        await coordinator.protection.unlock();
+        expect(canConsult(ranchTwo), isFalse);
+        session.selectRanch(ranchOne.id);
+        await settle();
+      }
     });
 
     test('un rancho que el servidor vuelve a conceder deja de estar '
@@ -819,6 +885,155 @@ void main() {
   });
 
   group('registro de retiros', () {
+    test('un registro que no se puede leer no se sobrescribe: la suspensión '
+        'y los ranchos retirados guardados se conservan', () async {
+      final guarded = RevocationLedger(
+        records: [
+          RevocationRecord(
+            ranchId: ranchTwo.id,
+            detectedAt: DateTime.utc(2026, 11, 16),
+            awaitingReceipt: 2,
+          ),
+        ],
+        distrustStored: true,
+        hold: AccessHold(
+          kind: RevocationKind.accountSuspended,
+          detectedAt: DateTime.utc(2026, 11, 16),
+          ranchIds: [ranchOne.id, ranchTwo.id],
+        ),
+      ).encode();
+      records.entries[fakeAccount.id] = guarded;
+      records.failReads = true;
+      establish();
+      store(fakeAccount, [ranchOne, ranchTwo]);
+      final ids = await capture(fakeAccount, ranchTwo, 2);
+      delivery = FakeRestrictedDelivery((_) => ReceiptStatus.confirmed);
+      await start();
+
+      // Con el almacén seguro ilegible llegan una autorización del servidor
+      // y un retiro nuevo.
+      final refresh = coordinator.refreshAuthorization();
+      provider.last.complete(
+        OfflineAuthorizationVerified(
+          grantFor(
+            _identityOf(fakeAccount),
+            clock,
+            id: 'autorizacion-nueva',
+            ranchIds: [ranchOne.id],
+          ),
+        ),
+      );
+      await refresh;
+      await trust.reportRevocation(
+        AccessRevocation(
+          kind: RevocationKind.permission,
+          accountId: fakeAccount.id,
+          ranchIds: {ranchOne.id},
+        ),
+      );
+      await trust.deliverPending();
+
+      // Nada se escribió encima y nada se entregó sin saber de la suspensión.
+      expect(records.entries[fakeAccount.id], guarded);
+      expect(records.writes, 0);
+      expect(trust.hasUnsavedRecords, isTrue);
+      expect(delivery!.delivered, isEmpty);
+      expect(await operations(fakeAccount, ranchTwo), {
+        for (final id in ids) id: 'ON_DEVICE',
+      });
+      // Lo detectado sigue a la vista mientras tanto.
+      expect(trust.records.single.ranchId, ranchOne.id);
+
+      // El almacén vuelve a leerse: lo guardado se conserva y se le suma lo
+      // detectado.
+      records.failReads = false;
+      await trust.deliverPending();
+      final ledger = saved(fakeAccount);
+      expect(ledger.hold!.kind, RevocationKind.accountSuspended);
+      expect(ledger.records.keys.toSet(), {ranchOne.id, ranchTwo.id});
+      expect(ledger.records[ranchTwo.id]!.awaitingReceipt, 2);
+      expect(trust.hasUnsavedRecords, isFalse);
+      // La suspensión guardada sigue deteniendo la entrega.
+      expect(delivery!.delivered, isEmpty);
+    });
+
+    test('al volver a abrir la aplicación se intenta la entrega que quedó '
+        'pendiente', () async {
+      establish();
+      store(fakeAccount, [ranchOne, ranchTwo]);
+      final ids = await capture(fakeAccount, ranchTwo, 2);
+      await start();
+      await trust.reportRevocation(
+        AccessRevocation(
+          kind: RevocationKind.permission,
+          accountId: fakeAccount.id,
+          ranchIds: {ranchTwo.id},
+        ),
+      );
+      expect(await operations(fakeAccount, ranchTwo), hasLength(ids.length));
+      await stop();
+
+      // En la ejecución siguiente ya hay entrega disponible.
+      delivery = FakeRestrictedDelivery((_) => ReceiptStatus.confirmed);
+      await start();
+
+      expect(delivery!.delivered, [
+        (accountId: fakeAccount.id, ranchId: ranchTwo.id, operations: 2),
+      ]);
+      expect(await operations(fakeAccount, ranchTwo), isEmpty);
+      expect(
+        saved(fakeAccount).records[ranchTwo.id]!.stage,
+        RevocationStage.purged,
+      );
+    });
+
+    test(
+      'un fallo inesperado del adaptador de entrega conserva la cola',
+      () async {
+        establish();
+        store(fakeAccount, [ranchOne]);
+        final ids = await capture(fakeAccount, ranchOne, 1);
+        delivery = FakeRestrictedDelivery((_) => ReceiptStatus.confirmed)
+          ..failure = StateError('respuesta mal interpretada');
+        await start();
+        await trust.reportRevocation(
+          AccessRevocation(
+            kind: RevocationKind.permission,
+            accountId: fakeAccount.id,
+            ranchIds: {ranchOne.id},
+          ),
+        );
+        expect(await operations(fakeAccount, ranchOne), {ids[0]: 'ON_DEVICE'});
+        expect(saved(fakeAccount).records[ranchOne.id]!.awaitingReceipt, 1);
+      },
+    );
+
+    test('sin sesión no se informa de los ranchos retirados de la cuenta '
+        'anterior', () async {
+      establish();
+      store(fakeAccount, [ranchOne, ranchTwo]);
+      await capture(fakeAccount, ranchTwo, 3);
+      await start();
+      await trust.reportRevocation(
+        AccessRevocation(
+          kind: RevocationKind.permission,
+          accountId: fakeAccount.id,
+          ranchIds: {ranchTwo.id},
+        ),
+      );
+      expect(trust.records.single.awaitingReceipt, 3);
+
+      session.clear();
+      await settle();
+      expect(trust.records, isEmpty);
+      expect(trust.canDeliver, isFalse);
+
+      establish(account: _accountB, ranches: [ranchOne]);
+      await settle();
+      expect(trust.records, isEmpty);
+      expect(trust.hold, isNull);
+    });
+
     test('si no se puede leer, no se concede acceso', () async {
       establish();
       store(fakeAccount, [ranchOne]);

@@ -29,9 +29,9 @@ String clockWarningMessage(CaptureTimeContext check) {
   return 'La fecha y hora de este teléfono van '
       '${ahead ? 'adelantadas' : 'atrasadas'} respecto de la última '
       'referencia del servidor. Puedes seguir capturando: lo que guardes se '
-      'conserva y se enviará a revisión de tiempo. La diferencia no cambia '
-      'la fecha del corte. Corrige la fecha y hora en los ajustes del '
-      'teléfono.';
+      'conserva con la hora marcada como no verificable y el servidor decide '
+      'si necesita revisión. La diferencia no cambia la fecha del corte. '
+      'Corrige la fecha y hora en los ajustes del teléfono.';
 }
 
 /// Aviso de un bloqueo de la cuenta en este teléfono.

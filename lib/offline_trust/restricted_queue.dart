@@ -15,11 +15,18 @@ import '../storage/operation_queue.dart';
 
 /// Quien entrega la cola anterior por `sync/operations/`.
 ///
-/// Es la sincronización de la cola (MOB-020) usada en modo restringido: debe
-/// consultar el acuse antes de reenviar, conservar `operation_id` y
-/// contenido, y guardar cada acuse con [RestrictedQueue.recordReceipt]. No
-/// recibe ni debe pedir datos del rancho. Si no puede entregar (sin red, 401,
-/// 5xx), deja la cola como está: aquí nada se borra por un fallo.
+/// Es la sincronización de la cola (MOB-020) usada en modo restringido.
+/// Obligaciones de quien lo implemente (ADR-005):
+///
+/// - consultar el acuse antes de reenviar y conservar `operation_id` y
+///   contenido en cada envío;
+/// - guardar con [RestrictedQueue.recordReceipt] **solo** acuses que el
+///   servidor entregó para esa misma operación, y nunca sustituir un acuse
+///   ya guardado por otro que no venga del servidor: la purga confía en
+///   ellos;
+/// - no pedir ni recibir datos del rancho;
+/// - si no puede entregar (sin red, 401, 5xx), dejar la cola como está:
+///   aquí nada se borra por un fallo.
 abstract interface class RestrictedDeliveryPort {
   Future<void> deliver(RestrictedQueue queue);
 }
@@ -110,8 +117,9 @@ Future<RestrictedQueueOutcome> runRestrictedQueue({
     if (delivery != null) {
       try {
         await delivery.deliver(queue);
-      } on Exception {
-        // Un fallo de entrega conserva la cola; se cuenta lo que haya.
+      } catch (_) {
+        // Cualquier fallo del adaptador conserva la cola; se cuenta lo que
+        // tenga acuse guardado.
       }
     }
 
