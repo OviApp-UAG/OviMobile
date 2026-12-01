@@ -14,6 +14,7 @@ import '../session/session_controller.dart';
 import '../session/session_models.dart';
 import '../ui/status_views.dart';
 import '../features/pending_reviews/pending_reviews_entry.dart';
+import '../features/exports/export_entry_button.dart';
 
 export '../ranches/ranch_change_notices.dart'
     show coincidenceMessage, coincidenceTitle;
@@ -357,6 +358,11 @@ class _SessionViewState extends State<_SessionView> {
           ),
           const SizedBox(height: 20),
         ],
+        const Align(
+          alignment: Alignment.centerLeft,
+          child: ExportEntryButton(),
+        ),
+        const SizedBox(height: 12),
         const SectionHeading('Tu cuenta', large: true),
         const SizedBox(height: 4),
         Text(session.account.name, style: theme.textTheme.bodyLarge),

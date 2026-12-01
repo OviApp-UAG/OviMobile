@@ -21,6 +21,9 @@ import 'features/animals/animal_service.dart';
 import 'features/animals/api_animal_service.dart';
 import 'features/animals/pending_animal_registrations.dart';
 import 'features/evidence/evidence_source.dart';
+import 'features/exports/export_scope.dart';
+import 'features/exports/export_service.dart';
+import 'features/exports/online_export_gateway.dart';
 import 'features/health/api_health_service.dart';
 import 'features/health/health_service.dart';
 import 'features/health/pending_health_captures.dart';
@@ -157,6 +160,8 @@ class _OviAppState extends State<OviApp> {
   late final SessionController _session;
   late final ConnectionController _connection;
   late final LocalStoreController _localStore;
+  final ExportService _exportService = ExportService();
+  OnlineExportGateway? _onlineExportGateway;
 
   /// Altas de rancho sin resultado conocido, por cuenta. Viven fuera de
   /// cualquier formulario y se guardan en el teléfono: sobreviven al cierre
@@ -261,6 +266,7 @@ class _OviAppState extends State<OviApp> {
         httpClient: client,
         accessTokenProvider: _serviceAccessToken,
       );
+      _onlineExportGateway = ApiOnlineExportGateway(businessApi);
       final receipts = ApiOperationReceiptLookup(businessApi);
       _apiRanchService = ApiRanchService(businessApi, receipts: receipts);
       _apiPeopleService = ApiPeopleService(businessApi, receipts: receipts);
@@ -513,6 +519,11 @@ class _OviAppState extends State<OviApp> {
       termsVersion:
           normalizeTermsVersion(widget.affiliationTermsVersion) ??
           affiliationTermsVersionFromEnvironment(),
+      child: app,
+    );
+    app = ExportServiceScope(
+      service: _exportService,
+      onlineGateway: _onlineExportGateway,
       child: app,
     );
     app = RanchChangeNoticesScope(notices: _ranchChangeNotices, child: app);
