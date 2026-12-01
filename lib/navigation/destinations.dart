@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../features/animals/animals_page.dart';
+import '../features/finances/finances_page.dart';
 import '../pages/account_ranch_page.dart';
 import '../pages/home_page.dart';
 import '../sync/sync_status_page.dart';
@@ -34,6 +35,12 @@ final List<AppDestination> appDestinations = [
     icon: Icons.pets_outlined,
     selectedIcon: Icons.pets,
     builder: (_) => const AnimalsPage(),
+  ),
+  AppDestination(
+    label: 'Finanzas',
+    icon: Icons.account_balance_wallet_outlined,
+    selectedIcon: Icons.account_balance_wallet,
+    builder: (_) => const FinancesPage(),
   ),
   AppDestination(
     label: 'Cuenta y rancho',

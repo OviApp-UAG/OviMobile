@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/connection_status.dart';
 import '../api/user_messages.dart';
+import '../features/finances/finances_page.dart';
+import '../session/session_controller.dart';
 import '../ui/status_views.dart';
 
 /// Texto de bienvenida de la pantalla de inicio.
@@ -31,8 +33,30 @@ class HomePage extends StatelessWidget {
         const SectionHeading('Conexión con el servidor'),
         const SizedBox(height: 8),
         const ConnectionStatusView(),
+        const SizedBox(height: 16),
+        const _FinanceShortcut(),
       ],
     );
+  }
+}
+
+class _FinanceShortcut extends StatelessWidget {
+  const _FinanceShortcut();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = SessionScope.of(context).state;
+    if (state case ActiveSession(activeMembership: final membership?)
+        when membership.permissions.contains(financeViewPermission)) {
+      return OutlinedButton.icon(
+        onPressed: () => Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(builder: (_) => const FinancesPage()),
+        ),
+        icon: const Icon(Icons.account_balance_wallet_outlined),
+        label: const Text('Consultar finanzas del rancho'),
+      );
+    }
+    return const SizedBox.shrink();
   }
 }
 
