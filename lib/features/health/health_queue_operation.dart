@@ -24,12 +24,17 @@ import 'health_models.dart';
 ///   sin `operation_id`. El lote es una sola operación con sus miembros y
 ///   exclusiones: la unidad no se parte por animal.
 ///
+/// [captureContext] es el `capture_context` obligatorio del sobre
+/// (`declared_at`, `server_reference_at`, `monotonic_elapsed_ms`,
+/// `boot_context_id` y `time_confidence`; lo no comprobable va en `null`).
+/// Lo arma quien encola, con el reloj y la autorización de la sesión.
+///
 /// El `operation_id` lo asigna la cola al preparar la captura.
 OperationCapture buildHealthOperationCapture(
   HealthCapture capture, {
   required String deviceId,
   required String authorizationRef,
-  Map<String, Object?>? captureContext,
+  required Map<String, Object?> captureContext,
 }) => OperationCapture(
   ranchId: capture.ranchId,
   deviceId: deviceId,

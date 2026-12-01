@@ -114,6 +114,10 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
   Map<HealthField, String> _errors = const {};
   Map<String, String> _exclusionErrors = const {};
   List<String> _general = const [];
+
+  /// `true` si los errores visibles vienen de un rechazo del servidor (la
+  /// captura sí se envió); `false` si son de la validación local.
+  bool _serverRejected = false;
   HealthCaptureFailed? _failure;
 
   /// Captura congelada que se está revisando; `null` en el formulario.
@@ -139,9 +143,15 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadProducts());
+    // Las cargas iniciales marcan su indicador sin `setState`: todavía no
+    // hay un primer cuadro que reconstruir.
+    _loadingProducts = true;
+    unawaited(_fetchProducts());
     unawaited(_loadApplicators());
-    if (_isBatch) unawaited(_loadAnimals());
+    if (_isBatch) {
+      _loadingAnimals = true;
+      unawaited(_fetchAnimals());
+    }
   }
 
   @override
@@ -166,8 +176,12 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
     super.dispose();
   }
 
-  Future<void> _loadProducts() async {
+  Future<void> _loadProducts() {
     setState(() => _loadingProducts = true);
+    return _fetchProducts();
+  }
+
+  Future<void> _fetchProducts() async {
     final result = await widget.service.listProducts(name: _productSearch.text);
     if (!mounted) return;
     setState(() {
@@ -202,6 +216,10 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
       _loadingAnimals = true;
       _animalsProblem = null;
     });
+    await _fetchAnimals();
+  }
+
+  Future<void> _fetchAnimals() async {
     final result = await widget.animals.listAnimals(
       ranchId: _ranchId,
       page: _animalsPage + 1,
@@ -334,6 +352,7 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
       _errors = validation.errors;
       _exclusionErrors = validation.exclusionErrors;
       _general = const [];
+      _serverRejected = false;
       _failure = null;
       _review = validation.capture;
     });
@@ -363,6 +382,7 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
           _review = null;
           _errors = fieldMessages;
           _general = generalMessages;
+          _serverRejected = true;
         });
         _scrollToTop();
       case HealthCaptureFailed(kind: HealthFailureKind.knownRejection):
@@ -572,7 +592,9 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
       ] else if (hasErrors) ...[
         StatusPanel(
           kind: StatusKind.error,
-          title: 'Hay datos por corregir. No se envió nada.',
+          title: _serverRejected
+              ? 'El servidor rechazó la captura. No se registró nada.'
+              : 'Hay datos por corregir. No se envió nada.',
           message: _general.isEmpty
               ? 'Revisa los datos marcados.'
               : _general.join('\n'),
@@ -603,6 +625,8 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
       ),
       const SizedBox(height: 16),
       DropdownButtonFormField<String>(
+        // Las unidades dependen del producto: al cambiarlo se reconstruye.
+        key: ValueKey('unidad-${_product?.id}-${_product?.version}'),
         initialValue: _unit,
         isExpanded: true,
         decoration: InputDecoration(
@@ -612,7 +636,7 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
           border: const OutlineInputBorder(),
         ),
         items: [
-          for (final unit in doseUnits)
+          for (final unit in unitOptionsFor(_product))
             DropdownMenuItem(value: unit, child: Text(unit)),
         ],
         onChanged: (value) => setState(() {
@@ -758,7 +782,13 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
           ..._folioSearch('Folio del animal'),
           if (_errors[HealthField.animal] case final error?) ...[
             const SizedBox(height: 8),
-            Text(error, style: TextStyle(color: theme.colorScheme.error)),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                error,
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ),
           ],
         ],
       ];
@@ -785,7 +815,10 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
       ),
       if (_errors[HealthField.members] case final error?) ...[
         const SizedBox(height: 4),
-        Text(error, style: TextStyle(color: theme.colorScheme.error)),
+        Semantics(
+          liveRegion: true,
+          child: Text(error, style: TextStyle(color: theme.colorScheme.error)),
+        ),
       ],
       const SizedBox(height: 8),
       for (final member in _members) _memberRow(member),
@@ -967,6 +1000,9 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
               ],
               onChanged: (value) => setState(() {
                 _product = value;
+                // Una unidad que el producto nuevo no ofrece deja de estar
+                // elegida; nunca se elige otra en su lugar.
+                if (!unitOptionsFor(value).contains(_unit)) _unit = null;
                 _errors = Map.of(_errors)..remove(HealthField.product);
               }),
             ),
@@ -987,7 +1023,9 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
             Text(
               'El producto se registró con la unidad ${chosen.unit}'
               '${chosen.route == null ? '' : ' y la vía ${chosen.route}'}. '
-              'Captura lo que realmente se aplicó.',
+              'La aplicación debe capturarse con esa unidad'
+              '${chosen.route == null ? '' : ' y esa vía'}: no se '
+              'convierten unidades.',
               style: theme.textTheme.bodyMedium,
             ),
           ],

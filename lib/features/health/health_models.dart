@@ -472,6 +472,14 @@ final class HealthValidation {
   bool get isValid => capture != null;
 }
 
+/// Unidades que se ofrecen para [product]: las iniciales y, si el producto
+/// se registró con otra («unidad comercial identificada», 1.6.2.E), también
+/// la suya. Ninguna viene elegida.
+List<String> unitOptionsFor(HealthProductOption? product) => [
+  ...doseUnits,
+  if (product != null && !doseUnits.contains(product.unit)) product.unit,
+];
+
 /// Lee un periodo de retiro en días. `null` si no es un entero de 0 a
 /// [maxWithdrawalDays].
 int? parseWithdrawalDays(String text) {
@@ -516,8 +524,17 @@ HealthValidation validateHealthInput(
         'Escribe un número mayor que cero, con hasta 3 decimales.';
   }
 
-  if (input.unit == null || !doseUnits.contains(input.unit)) {
+  final product = input.product;
+  final unit = input.unit;
+  if (unit == null || !unitOptionsFor(product).contains(unit)) {
     errors[HealthField.unit] = 'Elige la unidad de la cantidad.';
+  } else if (product != null && unit != product.unit) {
+    // El servidor rechaza una unidad distinta de la del producto: «no se
+    // convierte la dosis implícitamente» (reglas 6.1).
+    errors[HealthField.unit] =
+        'La unidad no corresponde a la del producto (${product.unit}). No '
+        'se convierten unidades: revisa la cantidad y su unidad, o elige '
+        'otro producto.';
   }
 
   final route = input.route.trim();
@@ -526,6 +543,10 @@ HealthValidation validateHealthInput(
   } else if (route.runes.length > maxRouteLength) {
     errors[HealthField.route] =
         'La vía admite como máximo $maxRouteLength caracteres.';
+  } else if (product?.route case final registered? when registered != route) {
+    errors[HealthField.route] =
+        'La vía no corresponde a la registrada para el producto '
+        '($registered). Revisa la vía o elige otro producto.';
   }
 
   final reasonError = reasonProblem(input.reason);

@@ -66,6 +66,21 @@ final class PendingHealthCapture {
   HealthCaptureFailed? get lastFailure => _lastFailure;
 }
 
+/// Captura que terminó sin aplicarse (rechazo o conflicto) después de haber
+/// estado pendiente. Sigue visible, con su contenido y su motivo, hasta que
+/// la persona la descarta (ADR-005: «los rechazos o conflictos siguen
+/// visibles hasta resolverse»; reglas 4.4: «se conserva el motivo y el
+/// siguiente paso»).
+final class ClosedHealthCapture {
+  const ClosedHealthCapture({required this.pending, required this.result});
+
+  /// La captura tal como se confirmó, con su identificador.
+  final PendingHealthCapture pending;
+
+  /// Rechazo o conflicto que la terminó.
+  final HealthSubmitResult result;
+}
+
 /// Paso de envío o de consulta: su resultado y, si el paso ya lo sabe, si
 /// termina la captura. Con `settles: null` lo decide
 /// [PendingHealthCaptures.settles].
@@ -88,6 +103,7 @@ class PendingHealthCaptures extends ChangeNotifier {
 
   final DateTime Function() _now;
   final List<PendingHealthCapture> _pending = [];
+  final List<ClosedHealthCapture> _closed = [];
   final Map<String, Future<HealthSubmitResult>> _inFlight = {};
 
   /// Capturas cuyo trabajo en curso es la consulta del acuse, no un envío.
@@ -101,6 +117,21 @@ class PendingHealthCaptures extends ChangeNotifier {
         for (final item in _pending)
           if (item.accountId == accountId && item.ranchId == ranchId) item,
       ]);
+
+  /// Capturas de [accountId] en [ranchId] que terminaron sin aplicarse tras
+  /// haber estado pendientes y que la persona todavía no descarta.
+  List<ClosedHealthCapture> closedFor(String accountId, String ranchId) =>
+      List.unmodifiable([
+        for (final item in _closed)
+          if (item.pending.accountId == accountId &&
+              item.pending.ranchId == ranchId)
+            item,
+      ]);
+
+  /// Retira [closed] de la lista: la persona ya la vio.
+  void dismiss(ClosedHealthCapture closed) {
+    if (_closed.remove(closed)) _notify();
+  }
 
   /// Captura pendiente [operationId] de esa cuenta y rancho, o `null`.
   PendingHealthCapture? find(
@@ -324,6 +355,18 @@ class PendingHealthCaptures extends ChangeNotifier {
     final result = step.result;
     if (step.settles ?? settles(result, inDoubt: pending.inDoubt)) {
       _pending.removeWhere((item) => identical(item, pending));
+      // Un rechazo o conflicto que llega cuando la captura ya no está en su
+      // formulario (estuvo pendiente) no se pierde con el aviso: se conserva
+      // con su contenido hasta que la persona lo descarta.
+      final notApplied = switch (result) {
+        HealthCaptureRejected() ||
+        HealthCaptureConflict() ||
+        HealthCaptureFailed() => true,
+        HealthCaptureAccepted() || HealthCaptureUnderReview() => false,
+      };
+      if (notApplied && pending.lastFailure != null) {
+        _closed.add(ClosedHealthCapture(pending: pending, result: result));
+      }
       return;
     }
     if (result case final HealthCaptureFailed failure) {

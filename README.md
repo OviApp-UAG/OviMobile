@@ -228,9 +228,9 @@ Un acuse que no cumple el contrato o que es de otra operación no se aplica: cue
 
 ## Sanidad (MOB-025)
 
-Captura de aplicaciones sanitarias individuales y por lote con exclusiones (RF-08; `lib/features/health/`). En «Animales», «Registrar sanidad» aparece solo con la concesión `health.capture`. Nada viene marcado; antes de enviar se revisa a quién se aplicó, a quién se excluyó y por qué, la cantidad con su unidad, quién aplicó y quién transcribe. El periodo de retiro solo se ofrece con `health.validate_clinical`. Una captura sin resultado se conserva por cuenta y rancho y nunca se reenvía sin consultar antes su acuse (ADR-005).
+Captura de aplicaciones sanitarias individuales y por lote con exclusiones (RF-08; `lib/features/health/`). «Registrar sanidad» aparece en «Animales» con la concesión `health.capture` (o si la cuenta conserva capturas sin resolver en ese rancho). Nada viene marcado; antes de enviar se revisa a quién se aplicó, a quién se excluyó y por qué, la cantidad con su unidad, quién aplicó y quién transcribe. El periodo de retiro solo se ofrece con `health.validate_clinical`. Una captura sin resultado se conserva en memoria, por cuenta y rancho, y nunca se reenvía sin consultar antes su acuse (ADR-005); un rechazo o conflicto sigue visible hasta que se descarta.
 
-Reglas, rutas, pendientes por dependencias (API-033 no está en `testing`; la captura pendiente vive en memoria hasta que la cola local admita sus tipos) y dudas del contrato: [docs/MOB-025.md](docs/MOB-025.md). No hay integración probada con OviAPI.
+Reglas, rutas, pendientes por dependencias (API-033 no está en `testing`; la captura pendiente no se guarda todavía en la base cifrada, como pide «Cola local» de ADR-005, porque la cola local no admite sus tipos) y dudas del contrato: [docs/MOB-025.md](docs/MOB-025.md). No hay integración probada con OviAPI.
 
 ## Almacenamiento local
 
