@@ -8,10 +8,6 @@ import 'api/connection_status.dart';
 import 'api/operation_receipts.dart';
 import 'auth/auth_page.dart';
 import 'config/api_config.dart';
-import 'conflicts/conflict_center.dart';
-import 'conflicts/conflict_current.dart';
-import 'conflicts/conflict_queue_port.dart';
-import 'conflicts/conflict_scope.dart';
 import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
@@ -29,6 +25,10 @@ import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
 import 'storage/pending_intent_store.dart';
+import 'conflicts/conflict_center.dart';
+import 'conflicts/conflict_current.dart';
+import 'conflicts/conflict_queue_port.dart';
+import 'conflicts/conflict_scope.dart';
 import 'ui/ovi_theme.dart';
 
 export 'ui/ovi_theme.dart' show buildOviTheme, oviSeedColor;
@@ -108,15 +108,15 @@ class _OviAppState extends State<OviApp> {
   /// [MaterialApp] porque todo cambio de sesión reinicia el navegador.
   late final RanchChangeNotices _ranchChangeNotices;
   RanchService? _apiRanchService;
+  late final SessionNavigationCoordinator _navigation;
+  http.Client? _ownedHttpClient;
+  int? _navigatorGeneration;
+  late ProtectedBackGuard _backGuard;
 
   /// Conflictos y rechazos de la cola del rancho activo (MOB-023). Vive
   /// fuera del [MaterialApp] por la misma razón que los avisos de rancho.
   late final ConflictCenter _conflicts;
   ConflictCurrentReader? _conflictCurrentReader;
-  late final SessionNavigationCoordinator _navigation;
-  http.Client? _ownedHttpClient;
-  int? _navigatorGeneration;
-  late ProtectedBackGuard _backGuard;
 
   @override
   void initState() {
@@ -140,6 +140,7 @@ class _OviAppState extends State<OviApp> {
       final client = widget.httpClient ?? (_ownedHttpClient = http.Client());
       final apiClient = ApiClient(config: config, httpClient: client);
       _connection = ConnectionController(client: apiClient);
+      _conflictCurrentReader = ApiConflictCurrentReader(apiClient);
       // Mismo cliente y configuración que la comprobación de conexión. Va
       // sin token porque el inicio de sesión real todavía no existe; cuando
       // exista, el cliente recibirá su `accessTokenProvider`.
@@ -148,7 +149,6 @@ class _OviAppState extends State<OviApp> {
       // escrituras en línea con `operation_id`.
       final receipts = ApiOperationReceiptLookup(apiClient);
       _apiRanchService = ApiRanchService(apiClient, receipts: receipts);
-      _conflictCurrentReader = ApiConflictCurrentReader(apiClient);
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {

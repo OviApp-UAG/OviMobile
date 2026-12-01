@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../conflicts/conflict_scope.dart';
 import '../ranches/create_ranch_page.dart';
 import '../ranches/pending_ranch_creations.dart';
 import '../ranches/ranch_change_notices.dart';
@@ -9,6 +8,7 @@ import '../ranches/ranch_service_scope.dart';
 import '../session/session_controller.dart';
 import '../session/session_models.dart';
 import '../ui/status_views.dart';
+import '../conflicts/conflict_scope.dart';
 
 export '../ranches/ranch_change_notices.dart'
     show coincidenceMessage, coincidenceTitle;

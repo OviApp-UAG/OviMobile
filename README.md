@@ -15,9 +15,9 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Interfaz fija en español de México (`es-MX`), incluidas las etiquetas propias de Material que leen los lectores de pantalla.
 - Tema Material 3 con el verde de marca `0xFF395C4B`, botones de al menos 48 px lógicos y avisos con texto e icono, no solo color.
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
+- Conflictos y rechazos de la cola (MOB-023): lista y detalle de las capturas que el servidor no aplicó, con motivo, fechas, lo capturado y el valor vigente si la persona aún puede verlo, y la resolución que ADR-005 permite desde el teléfono. Ver «Conflictos y rechazos» para sus límites: hasta que exista la sincronización, la lista está vacía.
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 - Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
-- Conflictos y rechazos de la cola (MOB-023): lista y detalle de las capturas que el servidor no aplicó, con motivo, fechas, lo capturado y el valor vigente si la persona aún puede verlo, y la resolución que ADR-005 permite desde el teléfono. Ver «Conflictos y rechazos» para sus límites: hasta que exista la sincronización, la lista está vacía.
 - Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usa el alta de ranchos antes de reenviar un alta en duda.
 
 Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
@@ -388,6 +388,10 @@ lib/app.dart                    OviApp, tema y composición de dependencias
 lib/auth/                       Formularios, interfaces de servicio y simulador
                                 de desarrollo (MOB-004)
 lib/config/api_config.dart      Dirección de OviAPI (--dart-define) y validación
+lib/conflicts/                  Conflictos y rechazos de la cola: modelos,
+                                política de resolución permitida, consulta
+                                del valor vigente, enlaces durables, servicio
+                                y pantallas (MOB-023)
 lib/api/                        Cliente HTTP, lector del contrato, resultados,
                                 consulta de acuses, mensajes al usuario y
                                 estado de conexión
@@ -402,10 +406,6 @@ lib/ranches/                    Alta de ranchos: modelos y validación, puerto
                                 RanchService, conexión con OviAPI, formulario,
                                 altas sin resultado conocido por cuenta y
                                 avisos de un solo uso del cambio de rancho
-lib/conflicts/                  Conflictos y rechazos de la cola: modelos,
-                                política de resolución permitida, consulta
-                                del valor vigente, enlaces durables, servicio
-                                y pantallas (MOB-023)
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
 lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
@@ -425,11 +425,6 @@ test/ranches/                   Pruebas de los modelos de rancho, de la
                                 de las altas en duda, de la consulta del acuse
                                 antes de reenviar, de su conservación entre
                                 reinicios y de los avisos
-test/support/conflict_fakes.dart
-                                Dobles y datos sintéticos de MOB-023
-test/conflicts/                 Pruebas de la política, del valor vigente, de
-                                los enlaces, del servicio contra la cola real
-                                y de las pantallas de conflictos
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos
@@ -440,6 +435,11 @@ test/widgets/                   Pruebas de navegación, conexión, 360 px,
 test/integration/               Comprobación opcional contra un OviAPI real
 test/app_test.dart              Prueba de arranque
 test/auth_test.dart             Pruebas de acceso y verificación simulados
+test/support/conflict_fakes.dart
+                                Dobles y datos sintéticos de MOB-023
+test/conflicts/                 Pruebas de la política, del valor vigente, de
+                                los enlaces, del servicio contra la cola real
+                                y de las pantallas de conflictos
 integration_test/               Pruebas en dispositivo: almacenamiento cifrado,
                                 persistencia y cambio de cuenta
 tool/verificar.dart             Una sola orden para todas las comprobaciones
@@ -450,8 +450,6 @@ tool/src/environment.dart       Localiza Flutter y adb, y ejecuta procesos
 tool/src/device_guard.dart      Protección compartida: no tocar un dispositivo
                                 que ya tiene OviApp sin autorización
 docs/VERIFICACIONES.md          Comprobaciones, evidencia y dispositivos ensayados
-docs/MOB-023.md                 Conflictos: reglas aplicadas, límites y
-                                diferencias con OviAPI
 docs/evidencia/                 Evidencia conservada de los ensayos
 .github/workflows/              Verificación automática en cada Pull Request
 android/                        Proyecto nativo, Android 10+, wrappers de Gradle,
