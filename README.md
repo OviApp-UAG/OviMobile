@@ -138,6 +138,10 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 - `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
 - No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
 
+## Finanzas (MOB-038)
+
+El destino **Finanzas** consulta y captura movimientos del rancho activo en MXN con `finance.view` y `finance.manage`/`finance.capture`. Distingue compromisos pendientes de cobros y pagos reales, conserva fecha del hecho y fecha de pago, y permite registrar abonos sin exceder el saldo. Las propuestas originadas por ventas requieren confirmar manualmente el pago. Cada envío contiene una identidad de operación estable; los registros y las propuestas se filtran por `ranch_id`. Detalle, contrato y límites de la cola offline: [docs/MOB-038.md](docs/MOB-038.md).
+
 ## Animales (MOB-010)
 
 Destino «Animales» (`lib/features/animals/`). Implementa la parte móvil en línea de RF-05 y RF-15 contra `CONTRATOS_API.md` 1.6.5 y 1.6.3:

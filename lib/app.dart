@@ -21,6 +21,8 @@ import 'features/animals/animal_service.dart';
 import 'features/animals/api_animal_service.dart';
 import 'features/animals/pending_animal_registrations.dart';
 import 'features/evidence/evidence_source.dart';
+import 'features/finances/api_finance_service.dart';
+import 'features/finances/finance_service.dart';
 import 'features/health/api_health_service.dart';
 import 'features/health/health_service.dart';
 import 'features/health/pending_health_captures.dart';
@@ -79,6 +81,7 @@ class OviApp extends StatefulWidget {
     this.animalService,
     this.peopleService,
     this.healthService,
+    this.financeService,
     this.affiliationService,
     this.affiliationTermsVersion,
     this.pendingReviewService,
@@ -117,6 +120,7 @@ class OviApp extends StatefulWidget {
   /// servicio y «Animales» lo explica.
   final AnimalService? animalService;
   final HealthService? healthService;
+  final FinanceService? financeService;
   final PeopleService? peopleService;
   final AffiliationService? affiliationService;
   final String? affiliationTermsVersion;
@@ -180,6 +184,7 @@ class _OviAppState extends State<OviApp> {
   AnimalService? _apiAnimalService;
   PeopleService? _apiPeopleService;
   HealthService? _apiHealthService;
+  FinanceService? _apiFinanceService;
   AffiliationService? _apiAffiliationService;
   late final PendingAffiliationWrites _pendingAffiliationWrites;
   final PendingHealthCaptures _pendingHealthCaptures = PendingHealthCaptures();
@@ -266,6 +271,7 @@ class _OviAppState extends State<OviApp> {
       _apiPeopleService = ApiPeopleService(businessApi, receipts: receipts);
       _apiAnimalService = ApiAnimalService(businessApi, receipts: receipts);
       _apiHealthService = ApiHealthService(businessApi, receipts: receipts);
+      _apiFinanceService = ApiFinanceService(businessApi, receipts: receipts);
       _apiAffiliationService = ApiAffiliationService(
         businessApi,
         receipts: receipts,
@@ -489,6 +495,10 @@ class _OviAppState extends State<OviApp> {
     );
     app = HealthServiceScope(
       service: widget.healthService ?? _apiHealthService,
+      child: app,
+    );
+    app = FinanceServiceScope(
+      service: widget.financeService ?? _apiFinanceService,
       child: app,
     );
     app = PendingAnimalRegistrationsScope(
