@@ -1,6 +1,10 @@
 // Cola, acuses, borradores y descargas: invariantes y separación por rancho
 // (RF-14, RNF-02, RNF-07).
 
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
@@ -759,6 +763,270 @@ VALUES ('d-1', 'unknown', 'hidden', '$ranch1', '{}')
       final db = await phone.rawOpen(phone.pathOf(account));
       addTearDown(db.close);
       expect(await db.query('download_records'), isEmpty);
+    });
+
+    test('SQLite reabre 5000 fichas y 2000 pendientes y protege el resto al retirar', () async {
+      final clock = Stopwatch()..start();
+      const otherAccount = 'cuenta-ficticia-b';
+      final second = await openFixture(otherAccount, verifier: animalCoverage);
+      addTearDown(second.close);
+
+      Future<void> seedScope(
+        LocalStore target,
+        String ranch,
+        String label,
+      ) async {
+        bindFixture(target, ranch, queueMaintenance: (_, _, _) => true);
+        await enqueueTestOperation(target.queue, fakeOperation(ranchId: ranch));
+        await target.drafts.save(
+          Draft(
+            draftId: 'draft-$label',
+            ranchId: ranch,
+            kind: 'BIRTH_CREATE',
+            payload: {'note': label},
+          ),
+        );
+        await target.queue.registerIntent(ranch, 'BIRTH_CREATE');
+        await target.downloads.saveStaging(
+          packageFor('download-$label', ranch),
+          recordsNamed([label]),
+        );
+        await target.downloads.activate(ranch, 'download-$label');
+        if (label != 'main') {
+          await target.downloads.saveStaging(
+            packageFor('staged-$label', ranch),
+            recordsNamed(['staged-$label']),
+          );
+        }
+      }
+
+      await seedScope(second, ranch1, 'other-account');
+      await store.close();
+      store = await openFixture(account, verifier: animalCoverage);
+      await seedScope(store, ranch2, 'other-ranch');
+      await store.close();
+      store = await openFixture(account, verifier: animalCoverage);
+      await seedScope(store, ranch1, 'main');
+      for (var i = 1; i < 2000; i++) {
+        await enqueueTestOperation(
+          store.queue,
+          fakeOperation(payload: {'i': i}),
+        );
+      }
+      final sending = await enqueueTestOperation(store.queue, fakeOperation());
+      final uncertain = await enqueueTestOperation(
+        store.queue,
+        fakeOperation(),
+      );
+      for (final status in [
+        ReceiptStatus.underReview,
+        ReceiptStatus.evidencePending,
+        ReceiptStatus.conflict,
+      ]) {
+        final id = await enqueueTestOperation(store.queue, fakeOperation());
+        await store.queue.recordReceipt(ranch1, receiptFor(id, status));
+      }
+      await store.downloads.saveStaging(
+        packageFor('bulk', ranch1),
+        recordsNamed(List.generate(5000, (index) => 'bulk-$index')),
+      );
+      await store.downloads.activate(ranch1, 'bulk');
+      await store.downloads.saveStaging(
+        packageFor('staged', ranch1),
+        recordsNamed(['staged']),
+      );
+
+      var db = await phone.rawOpen(phone.pathOf(account));
+      addTearDown(() => db.close());
+      final otherDb = await phone.rawOpen(phone.pathOf(otherAccount));
+      addTearDown(otherDb.close);
+      // Sending and a request without an acknowledged result share SENDING.
+      for (final id in [sending, uncertain]) {
+        expect(
+          await db.update(
+            'operations',
+            {'state': 'SENDING'},
+            where: 'operation_id = ?',
+            whereArgs: [id],
+          ),
+          1,
+        );
+      }
+
+      Future<Map<String, Object>> snapshot(Database db) async {
+        final snapshot = <String, Object>{};
+        for (final table in [
+          'operations',
+          'receipts',
+          'drafts',
+          'capture_intents',
+        ]) {
+          final rows = await db.query(table, orderBy: 'rowid');
+          expect(rows, isNotEmpty, reason: table);
+          snapshot[table] = {
+            'rows': rows,
+            'hash': sha256.convert(utf8.encode(jsonEncode(rows))).toString(),
+          };
+        }
+        return snapshot;
+      }
+
+      final otherId =
+          (await otherDb.query('operations')).single['operation_id']! as String;
+      await second.queue.recordReceipt(
+        ranch1,
+        receiptFor(otherId, ReceiptStatus.underReview),
+      );
+      final before = await snapshot(db);
+      final otherBefore = await snapshot(otherDb);
+      Map<String, Object> fingerprint(List<Map<String, Object?>> rows) => {
+        'rows': rows,
+        'hash': sha256.convert(utf8.encode(jsonEncode(rows))).toString(),
+      };
+
+      Future<List<Map<String, Object?>>> downloadRows(
+        Database db,
+        String table,
+        String ranch,
+      ) => db.query(
+        table,
+        where: 'ranch_id = ?',
+        whereArgs: [ranch],
+        orderBy: 'rowid',
+      );
+
+      Future<Map<String, Object>> copies(Database db, String ranch) async => {
+        for (final table in ['download_packages', 'download_records'])
+          table: fingerprint(await downloadRows(db, table, ranch)),
+      };
+
+      Future<List<(Object?, Object?)>> packageStates(
+        Database db,
+        String ranch,
+      ) async => [
+        for (final row in await downloadRows(db, 'download_packages', ranch))
+          (row['download_id'], row['status']),
+      ];
+
+      final ranchCopies = await copies(db, ranch2);
+      final accountCopies = await copies(otherDb, ranch1);
+      final samples = await downloadRows(db, 'download_packages', ranch2);
+      for (final field in [
+        'manifest',
+        'as_of',
+        'offline_expires_at',
+        'status',
+      ]) {
+        final changed = [
+          {...samples.first, field: 'changed'},
+          ...samples.skip(1),
+        ];
+        expect(
+          fingerprint(changed)['hash'],
+          isNot(fingerprint(samples)['hash']),
+          reason: field,
+        );
+      }
+      final records = await downloadRows(db, 'download_records', ranch2);
+      expect(
+        fingerprint([
+          {...records.first, 'payload': '{}'},
+          ...records.skip(1),
+        ])['hash'],
+        isNot(fingerprint(records)['hash']),
+      );
+      expect(await packageStates(db, ranch1), [
+        ('bulk', 'ACTIVE'),
+        ('staged', 'STAGING'),
+      ]);
+      await store.close();
+      await db.close();
+      final bytes = await File(phone.pathOf(account)).length();
+      void Function()? duringRemoval;
+      store = await openFixture(
+        account,
+        verifier: (context, action, package, {previous, records}) {
+          if (action == DownloadAccessAction.remove) {
+            final startWrites = duringRemoval;
+            duringRemoval = null;
+            startWrites?.call();
+          }
+          return animalCoverage(
+            context,
+            action,
+            package,
+            previous: previous,
+            records: records,
+          );
+        },
+      );
+      bindFixture(store, ranch1, queueMaintenance: (_, _, _) => true);
+      db = await phone.rawOpen(phone.pathOf(account));
+      expect(await store.downloads.activeRecords(ranch1), hasLength(5000));
+      expect(
+        await db.query(
+          'operations',
+          where: 'ranch_id = ? AND state = ?',
+          whereArgs: [ranch1, 'ON_DEVICE'],
+        ),
+        hasLength(2000),
+      );
+      expect(await snapshot(db), before);
+
+      await expectLater(
+        store.downloads.removeDownloads(ranch2),
+        throwsA(isA<LocalAccessDenied>()),
+      );
+      expect(await store.downloads.removeDownloads(ranch1), 2);
+      expect(await store.downloads.activePackage(ranch1), isNull);
+      expect(await store.downloads.activeRecords(ranch1), isEmpty);
+      expect(await snapshot(db), before);
+      expect(await snapshot(otherDb), otherBefore);
+      expect(await packageStates(db, ranch1), isEmpty);
+      expect(await packageStates(db, ranch2), [
+        ('download-other-ranch', 'ACTIVE'),
+        ('staged-other-ranch', 'STAGING'),
+      ]);
+      expect(await packageStates(otherDb, ranch1), [
+        ('download-other-account', 'ACTIVE'),
+        ('staged-other-account', 'STAGING'),
+      ]);
+      expect(await copies(db, ranch2), ranchCopies);
+      expect(await copies(otherDb, ranch1), accountCopies);
+      expect(await downloadRows(db, 'download_records', ranch1), isEmpty);
+      // Begin both queue writes while removal is inside its transaction.
+      await store.downloads.saveStaging(
+        packageFor('interleaved', ranch1),
+        recordsNamed(['interleaved']),
+      );
+      Future<String>? capture;
+      Future<void>? acknowledgement;
+      duringRemoval = () {
+        capture = enqueueTestOperation(
+          store.queue,
+          fakeOperation(payload: {'interleaved': true}),
+        );
+        acknowledgement = store.queue.recordReceipt(
+          ranch1,
+          receiptFor(sending, ReceiptStatus.underReview),
+        );
+      };
+      expect(await store.downloads.removeDownloads(ranch1), 1);
+      expect(duringRemoval, isNull);
+      final capturedId = await capture!;
+      await acknowledgement!;
+      expect((await store.queue.find(ranch1, capturedId))?.payload, {
+        'interleaved': true,
+      });
+      expect(
+        (await store.queue.receipt(ranch1, sending))?.status,
+        ReceiptStatus.underReview,
+      );
+      expect(await packageStates(db, ranch1), isEmpty);
+      expect(await copies(db, ranch2), ranchCopies);
+      expect(await copies(otherDb, ranch1), accountCopies);
+      // ignore: avoid_print
+      print('MOB-019 SQLite: $bytes bytes, ${clock.elapsedMilliseconds} ms.');
     });
   });
 }
