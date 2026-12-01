@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/features/births/birth_capture_page.dart';
 import 'package:ovimobile/features/births/birth_draft.dart';
@@ -9,7 +12,10 @@ import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
 
+import 'package:ovimobile/features/births/birth_reservation.dart';
+
 import 'birth_draft_test.dart' show mother, pregnancy, scope;
+import 'birth_reservation_test.dart' as reservation_fixture;
 
 class _MemoryBirthStorage implements BirthDraftStorage {
   final rows = <String, Draft>{};
@@ -540,5 +546,110 @@ void main() {
         expect(find.text('Ficha 1'), findsNothing);
       },
     );
+  }
+  for (final exit in [
+    'normal',
+    'dispose',
+    'account changed',
+    'ranch changed',
+    'access lost',
+  ]) {
+    testWidgets('editor handles late reservation after $exit', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const editorScope = (
+        accountId: 'account',
+        ranchId: reservation_fixture.ranch,
+      );
+      final session = SessionController()
+        ..establish(
+          account: const Account(id: 'account', name: 'Cuenta'),
+          memberships: [membership(editorScope.ranchId), membership('other')],
+          activeRanchId: editorScope.ranchId,
+        );
+      final access = ValueNotifier(true);
+      addTearDown(session.dispose);
+      addTearDown(access.dispose);
+      final acquire = Completer<http.Response>();
+      final now = DateTime.utc(2026, 11, 25);
+      final calls = <String>[];
+      final reservation = MotherReservation(
+        reservation_fixture.client((request) {
+          calls.add(request.method);
+          return request.method == 'POST'
+              ? acquire.future
+              : Future.value(http.Response('', 204));
+        }),
+        now: () => now,
+      );
+      addTearDown(reservation.dispose);
+      await tester.pumpWidget(
+        SessionScope(
+          controller: session,
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => BirthCapturePage(
+                        scope: editorScope,
+                        mothers: const [
+                          (
+                            scope: editorScope,
+                            id: reservation_fixture.mother,
+                            label: 'Madre QA',
+                          ),
+                        ],
+                        pregnancies: const [],
+                        breeds: const {},
+                        colors: const {},
+                        storage: _MemoryBirthStorage(),
+                        ranchToday: _testRanchToday,
+                        reservation: reservation,
+                        reservationAccess: access,
+                      ),
+                    ),
+                  ),
+                  child: const Text('Abrir editor QA'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tapText(tester, 'Abrir editor QA');
+      await tapText(tester, 'Nuevo borrador');
+      await tapText(tester, 'Madre');
+      await tapText(tester, 'Madre QA');
+      expect(calls, ['POST']);
+      if (exit == 'dispose') {
+        await tester.pumpWidget(const SizedBox.shrink());
+      } else {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Abrir editor QA'), findsOneWidget);
+      }
+      switch (exit) {
+        case 'account changed':
+          session.establish(
+            account: const Account(id: 'another', name: 'Otra cuenta'),
+            memberships: [membership(editorScope.ranchId)],
+          );
+        case 'ranch changed':
+          session.selectRanch('other');
+        case 'access lost':
+          access.value = false;
+      }
+      acquire.complete(reservation_fixture.response(201, now));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 40));
+      expect(calls, [
+        'POST',
+        if (exit == 'normal' || exit == 'dispose') 'DELETE',
+      ]);
+      expect(reservation.status, MotherReservationStatus.idle);
+      expect(tester.takeException(), isNull);
+    });
   }
 }

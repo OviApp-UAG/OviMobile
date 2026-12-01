@@ -75,6 +75,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
   late final ValueListenable<bool>? _reservationAccess =
       widget.reservationAccess;
   bool _foreground = true;
+  bool _reservationClosed = false;
 
   @override
   void initState() {
@@ -127,7 +128,11 @@ class _BirthCapturePageState extends State<BirthCapturePage>
   }
 
   void _scopeChanged() {
-    if (!_inScope && !_invalidated) setState(_invalidate);
+    if (!_inScope && !_invalidated) {
+      setState(_invalidate);
+    } else if (_isCurrent && _reservation != null) {
+      _reserveMother();
+    }
   }
 
   @override
@@ -137,10 +142,11 @@ class _BirthCapturePageState extends State<BirthCapturePage>
   }
 
   void _reservationChanged() {
-    if (_isCurrent) setState(() {});
+    if (!_reservationClosed && _isCurrent) setState(() {});
   }
 
   void _reservationAccessChanged() {
+    if (_reservationClosed) return;
     if (!_foreground || _reservationAccess?.value != true || !_isCurrent) {
       _reservation?.stop(release: false);
       _reservationChanged();
@@ -151,7 +157,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
 
   void _reserveMother() {
     final mother = _draft.mother;
-    if (_reservation == null) return;
+    if (_reservationClosed || _reservation == null) return;
     if (mother == null ||
         !_isCurrent ||
         !_foreground ||
@@ -161,7 +167,20 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       );
       _reservationChanged();
     } else {
-      unawaited(_reservation.acquire(_originalScope.ranchId, mother.id));
+      final session = _session!;
+      final state = session.state;
+      final access = _reservationAccess!;
+      unawaited(
+        _reservation.acquire(
+          _originalScope.ranchId,
+          mother.id,
+          isAuthorized: () =>
+              !_invalidated &&
+              identical(_session, session) &&
+              identical(session.state, state) &&
+              access.value,
+        ),
+      );
     }
   }
 
@@ -194,10 +213,13 @@ class _BirthCapturePageState extends State<BirthCapturePage>
 
   @override
   void dispose() {
+    _reservationClosed = true;
     WidgetsBinding.instance.removeObserver(this);
     _reservationAccess?.removeListener(_reservationAccessChanged);
     _reservation?.removeListener(_reservationChanged);
-    _reservation?.stop(release: false);
+    _reservation?.stop(
+      release: _isCurrent && _foreground && _reservationAccess?.value == true,
+    );
     _session?.removeListener(_scopeChanged);
     _releaseLocks(waitForWrites: true);
     _dismissDialog();
@@ -496,6 +518,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       return;
     }
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      _reservationClosed = true;
       _reservation?.stop(
         release: _isCurrent && _reservationAccess?.value == true,
       );
@@ -636,6 +659,8 @@ class _BirthCapturePageState extends State<BirthCapturePage>
         MotherReservationStatus.checking => 'Comprobando la reserva central…',
         MotherReservationStatus.conflict =>
           'Otra captura tiene una reserva vigente. Revisa antes de continuar.',
+        MotherReservationStatus.revalidating =>
+          'Esperando confirmación de la vigencia de la reserva.',
         MotherReservationStatus.expired =>
           'La reserva central venció. Vuelve a comprobarla.',
         MotherReservationStatus.offline => 'Sin respuesta de la reserva central. Revalida al recuperar la conexión.',
@@ -643,7 +668,8 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       }),
       if (_reservationAccess?.value == true &&
           status != MotherReservationStatus.held &&
-          status != MotherReservationStatus.checking)
+          status != MotherReservationStatus.checking &&
+          status != MotherReservationStatus.revalidating)
         TextButton(
           onPressed: _reserveMother,
           child: const Text('Comprobar reserva'),
