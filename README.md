@@ -95,6 +95,22 @@ El manifiesto principal desactiva la copia de seguridad y la transferencia entre
 
 Una interfaz con datos simulados no sustituye la integración aceptada con OviAPI.
 
+## Tiempo contrastable, reinicios y retiro de acceso (MOB-021)
+
+Parte del teléfono de las reglas de negocio 4.3. Código en `lib/offline_trust/`; el detalle, lo pendiente por dependencias y las dudas están en [docs/MOB-021.md](docs/MOB-021.md).
+
+- **Sello de tiempo de cada captura** (`capture_context` de DOC-002 §1.6.13): hora declarada por el teléfono, referencia del servidor de la autorización offline, tiempo del contador monotónico, identificador del arranque y nivel de confianza. La hora del teléfono nunca decide: solo se compara con la estimación (referencia del servidor más contador).
+- Una diferencia de **más de 5 minutos**, un **reinicio** después de recibir la referencia, la vigencia vencida o una ventana que toca el corte mensual dejan la captura como `UNCERTAIN` para revisión. No se borra, no se aprueba sola y la tolerancia no mueve la fecha efectiva ni extiende el corte.
+- **Reloj del teléfono** (`DeviceBootClock`): tiempo desde el arranque, incluido el reposo, y contador de arranques de Android. Reiniciar cambia el identificador del arranque y no renueva la vigencia offline. Usa `dart:ffi` y un canal nativo mínimo, sin dependencias ni permisos nuevos.
+- **Retiro de acceso**: al detectarlo se oculta de inmediato y queda registrado en el almacén seguro, así que reiniciar la aplicación no vuelve a mostrar lo retirado. Si se revocó la sesión o el dispositivo, la cola se conserva cifrada y ligada a su cuenta, sin purgar. Si se retiró el permiso en un rancho, su cola anterior se entrega por una apertura restringida (solo pendientes y acuses) y la copia local se purga solo cuando todo tiene acuse durable. Otra cuenta en el mismo teléfono no ve ni entrega esa cola.
+- Avisos sobre el contenido: «Revisa la fecha y hora del teléfono» y los de acceso retirado, sin datos del rancho.
+
+El módulo queda **inerte** hasta que la aplicación reciba sus dependencias (`OviApp.offlineTrust`) junto con las de la protección de sesión. Todavía no se activa en `lib/main.dart`, ninguna pantalla de captura guarda el sello y la entrega restringida depende de la sincronización de la cola (MOB-020) y de API-028/API-031.
+
+```powershell
+flutter test test/offline_trust
+```
+
 ## Preparar el equipo
 
 Instala [Flutter 3.50.0](https://docs.flutter.dev/install/archive) y agrega su carpeta bin al PATH. Dart viene incluido en ese SDK. Comprueba:
