@@ -42,10 +42,6 @@ void main() {
       expect(read.toJson(), json);
     });
 
-    test('no se conserva si el servidor no la procesó', () {
-      expect(testResolution().keptWhenNotProcessed, isFalse);
-    });
-
     test('destino igual al de duplicateTargetKey, sin distinguir '
         'mayúsculas del id', () {
       final write = testResolution(reviewId: reviewIdOne.toUpperCase());
@@ -88,10 +84,6 @@ void main() {
       expect(read.purpose, write.purpose);
       expect(read.sha256, write.sha256);
       expect(read.toJson(), json);
-    });
-
-    test('se conserva si el servidor no la procesó', () {
-      expect(testUpload().keptWhenNotProcessed, isTrue);
     });
 
     test('destino igual al de evidenceTargetKey del mismo registro', () {

@@ -546,13 +546,7 @@ class PendingReviewOperations extends ChangeNotifier {
     }
     final result = step.result;
     final failure = result is ReviewWriteFailed ? result : null;
-    final effect =
-        step.effect ??
-        effectOf(
-          result,
-          wasInDoubt: current.inDoubt,
-          keptWhenNotProcessed: current.write.keptWhenNotProcessed,
-        );
+    final effect = step.effect ?? effectOf(result, wasInDoubt: current.inDoubt);
     switch (effect) {
       case ReviewWriteEffect.settle:
         _pending[accountId]!.remove(targetKey);
@@ -584,7 +578,7 @@ class PendingReviewOperations extends ChangeNotifier {
   /// | 409 (versión, estado, folio o idempotencia), 413, 415 | termina | termina |
   /// | 403, 404 con el acuse de la operación | termina | termina |
   /// | 403, 404 sin acuse | termina | se conserva en duda |
-  /// | 401, 429 | resolución: termina; fotografía: se conserva | se conserva en duda |
+  /// | 401, 429 | se conserva sin duda | se conserva en duda |
   /// | 5xx, transporte, tiempo agotado, fuera de contrato | queda en duda | se conserva |
   ///
   /// - Sobre una escritura en duda, un 401, 403, 404 o 429 habla del reenvío
@@ -592,15 +586,15 @@ class PendingReviewOperations extends ChangeNotifier {
   ///   cuando se consultó el acuse («un 404 no demuestra que una petición
   ///   previa no siga en curso», ADR-005): se conserva en duda y el
   ///   siguiente reintento vuelve a consultar el acuse.
-  /// - Una resolución que nunca estuvo en duda y recibe 401 o 429 termina:
-  ///   el servidor dijo que no la procesó y las resoluciones no se guardan
-  ///   para después (REGLAS 4.1); la persona decide de nuevo, como una
-  ///   operación nueva. Una fotografía se conserva con su `file_id` para
-  ///   repetir el mismo envío (ADR-006).
+  /// - Una escritura que nunca estuvo en duda y recibe 401 o 429 se
+  ///   conserva sin duda: el servidor dijo que no la procesó («un 401 … no
+  ///   elimina la cola», ADR-005) y la persona repite el mismo envío, con
+  ///   el mismo identificador y contenido, sin consultar el acuse: no hay
+  ///   resultado que buscar. No es una cola offline (REGLAS 4.1): nada se
+  ///   envía si la persona no lo pide.
   static ReviewWriteEffect effectOf(
     ReviewWriteResult result, {
     required bool wasInDoubt,
-    required bool keptWhenNotProcessed,
   }) {
     switch (result) {
       case ResolutionApplied() || EvidenceStored() || ReviewWriteRejected():
@@ -616,10 +610,9 @@ class PendingReviewOperations extends ChangeNotifier {
                 ? ReviewWriteEffect.keep
                 : ReviewWriteEffect.keepInDoubt;
           case ReviewFailureKind.notProcessed:
-            if (wasInDoubt) return ReviewWriteEffect.keep;
-            return keptWhenNotProcessed
-                ? ReviewWriteEffect.keepNotProcessed
-                : ReviewWriteEffect.settle;
+            return wasInDoubt
+                ? ReviewWriteEffect.keep
+                : ReviewWriteEffect.keepNotProcessed;
           case ReviewFailureKind.rejected:
             final aboutResend =
                 wasInDoubt &&

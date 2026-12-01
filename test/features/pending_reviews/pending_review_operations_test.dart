@@ -492,42 +492,35 @@ void main() {
     const keepInDoubt = ReviewWriteEffect.keepInDoubt;
     const keepNotProcessed = ReviewWriteEffect.keepNotProcessed;
 
-    // (fila, resultado, nunca en duda: resolución / fotografía,
-    //  ya en duda: resolución / fotografía)
+    // (fila, resultado, nunca en duda, ya en duda). La regla es la misma
+    // para resoluciones y fotografías: effectOf no depende del tipo de
+    // escritura.
     final rows =
         <
           ({
             String name,
             ReviewWriteResult result,
-            ReviewWriteEffect neverResolution,
-            ReviewWriteEffect neverPhoto,
-            ReviewWriteEffect doubtResolution,
-            ReviewWriteEffect doubtPhoto,
+            ReviewWriteEffect never,
+            ReviewWriteEffect doubt,
           })
         >[
           (
             name: '200 resolución aplicada',
             result: const ResolutionApplied(),
-            neverResolution: settle,
-            neverPhoto: settle,
-            doubtResolution: settle,
-            doubtPhoto: settle,
+            never: settle,
+            doubt: settle,
           ),
           (
             name: '201 fotografía guardada',
             result: const EvidenceStored(),
-            neverResolution: settle,
-            neverPhoto: settle,
-            doubtResolution: settle,
-            doubtPhoto: settle,
+            never: settle,
+            doubt: settle,
           ),
           (
             name: '400 VALIDATION_ERROR',
             result: const ReviewWriteRejected(fieldErrors: {}, general: []),
-            neverResolution: settle,
-            neverPhoto: settle,
-            doubtResolution: settle,
-            doubtPhoto: settle,
+            never: settle,
+            doubt: settle,
           ),
           for (final (status, code) in [
             (409, 'VERSION_CONFLICT'),
@@ -544,10 +537,8 @@ void main() {
                 status: status,
                 code: code,
               ),
-              neverResolution: settle,
-              neverPhoto: settle,
-              doubtResolution: settle,
-              doubtPhoto: settle,
+              never: settle,
+              doubt: settle,
             ),
           for (final status in [403, 404])
             (
@@ -557,37 +548,29 @@ void main() {
                 status: status,
                 acknowledged: true,
               ),
-              neverResolution: settle,
-              neverPhoto: settle,
-              doubtResolution: settle,
-              doubtPhoto: settle,
+              never: settle,
+              doubt: settle,
             ),
           for (final status in [403, 404])
             (
               name: '$status sin acuse',
               result: _failed(ReviewFailureKind.rejected, status: status),
-              neverResolution: settle,
-              neverPhoto: settle,
-              doubtResolution: keep,
-              doubtPhoto: keep,
+              never: settle,
+              doubt: keep,
             ),
           for (final status in [401, 429])
             (
               name: '$status no procesada',
               result: _failed(ReviewFailureKind.notProcessed, status: status),
-              neverResolution: settle,
-              neverPhoto: keepNotProcessed,
-              doubtResolution: keep,
-              doubtPhoto: keep,
+              never: keepNotProcessed,
+              doubt: keep,
             ),
           for (final status in [500, 503, null])
             (
               name: 'resultado desconocido (${status ?? 'transporte'})',
               result: _failed(ReviewFailureKind.outcomeUnknown, status: status),
-              neverResolution: keepInDoubt,
-              neverPhoto: keepInDoubt,
-              doubtResolution: keep,
-              doubtPhoto: keep,
+              never: keepInDoubt,
+              doubt: keep,
             ),
           for (final kind in [
             ReviewFailureKind.notSent,
@@ -597,10 +580,8 @@ void main() {
             (
               name: 'falla ${kind.name}',
               result: _failed(kind),
-              neverResolution: settle,
-              neverPhoto: settle,
-              doubtResolution: settle,
-              doubtPhoto: settle,
+              never: settle,
+              doubt: settle,
             ),
           for (final kind in [
             ReviewFailureKind.resultUnavailable,
@@ -609,61 +590,25 @@ void main() {
             (
               name: 'falla ${kind.name}',
               result: _failed(kind),
-              neverResolution: keep,
-              neverPhoto: keep,
-              doubtResolution: keep,
-              doubtPhoto: keep,
+              never: keep,
+              doubt: keep,
             ),
         ];
 
     for (final row in rows) {
       test('${row.name}: nunca en duda y ya en duda', () {
-        final resolution = testResolution();
-        final upload = testUpload();
         expect(
-          PendingReviewOperations.effectOf(
-            row.result,
-            wasInDoubt: false,
-            keptWhenNotProcessed: resolution.keptWhenNotProcessed,
-          ),
-          row.neverResolution,
-          reason: 'resolución, nunca en duda',
+          PendingReviewOperations.effectOf(row.result, wasInDoubt: false),
+          row.never,
+          reason: 'nunca en duda',
         );
         expect(
-          PendingReviewOperations.effectOf(
-            row.result,
-            wasInDoubt: false,
-            keptWhenNotProcessed: upload.keptWhenNotProcessed,
-          ),
-          row.neverPhoto,
-          reason: 'fotografía, nunca en duda',
-        );
-        expect(
-          PendingReviewOperations.effectOf(
-            row.result,
-            wasInDoubt: true,
-            keptWhenNotProcessed: resolution.keptWhenNotProcessed,
-          ),
-          row.doubtResolution,
-          reason: 'resolución, ya en duda',
-        );
-        expect(
-          PendingReviewOperations.effectOf(
-            row.result,
-            wasInDoubt: true,
-            keptWhenNotProcessed: upload.keptWhenNotProcessed,
-          ),
-          row.doubtPhoto,
-          reason: 'fotografía, ya en duda',
+          PendingReviewOperations.effectOf(row.result, wasInDoubt: true),
+          row.doubt,
+          reason: 'ya en duda',
         );
       });
     }
-
-    test('la resolución no se conserva y la fotografía sí cuando no se '
-        'procesó', () {
-      expect(testResolution().keptWhenNotProcessed, isFalse);
-      expect(testUpload().keptWhenNotProcessed, isTrue);
-    });
   });
 
   group('Resultado desconocido: se consulta primero el acuse', () {
@@ -1285,23 +1230,83 @@ void main() {
         },
       );
 
-      test('$status: la resolución termina y no queda pendiente', () async {
-        final write = testResolution();
-        service.sendResults.add(
-          _failed(ReviewFailureKind.notProcessed, status: status),
-        );
+      test(
+        '$status: la resolución se conserva SIN duda y se reenvía sin '
+        'consultar el acuse, con el mismo identificador y contenido',
+        () async {
+          final write = testResolution();
+          service.sendResults.add(
+            _failed(ReviewFailureKind.notProcessed, status: status),
+          );
 
-        final result = await ops.submit(
-          service,
-          accountId: _accountA,
-          write: write,
-        );
+          final first = await ops.submit(
+            service,
+            accountId: _accountA,
+            write: write,
+          );
 
-        expect(result, _failedWith(ReviewFailureKind.notProcessed));
-        expect(ops.pendingOn(_accountA, write.targetKey), isNull);
-        expect(ops.canStart(_accountA, write.targetKey), isTrue);
-        expect(store.entries, isEmpty);
-      });
+          expect(first, _failedWith(ReviewFailureKind.notProcessed));
+          final pending = ops.pendingOn(_accountA, write.targetKey)!;
+          expect(pending.inDoubt, isFalse);
+          expect(pending.write.toJson(), write.toJson());
+          expect(pending.lastFailure?.statusCode, status);
+          // No se puede empezar otra decisión sobre la misma captura.
+          expect(ops.canStart(_accountA, write.targetKey), isFalse);
+          // Se guardó en duda antes de enviar y se reescribió sin duda.
+          expect(_storedOps(store, _accountA).single['in_doubt'], isFalse);
+          expect(_storedOps(store, _accountA).single['write'], write.toJson());
+          final inDoubtFlags = [
+            for (final text in store.writes)
+              (((jsonDecode(text) as Map)['operations'] as List).single
+                  as Map)['in_doubt'],
+          ];
+          expect(inDoubtFlags, [true, false]);
+          expect(
+            ops.awaitsReturnCheck(_accountA, ranchId: ranchOne.id),
+            isFalse,
+          );
+
+          service.sendResults.add(const ResolutionApplied());
+          final second = await ops.resolve(
+            service,
+            accountId: _accountA,
+            targetKey: write.targetKey,
+          );
+
+          expect(second, isA<ResolutionApplied>());
+          expect(service.lookupCalls, isEmpty);
+          expect(service.sendCalls, hasLength(2));
+          expect(service.sendCalls[1].write.operationId, write.operationId);
+          expect(service.sendCalls[1].write.toJson(), write.toJson());
+          expect(ops.pendingOn(_accountA, write.targetKey), isNull);
+          expect(ops.canStart(_accountA, write.targetKey), isTrue);
+          expect(store.entries, isEmpty);
+        },
+      );
+
+      test(
+        '$status: la resolución que vuelve a no procesarse sigue sin duda',
+        () async {
+          final write = testResolution();
+          service.sendResults
+            ..add(_failed(ReviewFailureKind.notProcessed, status: status))
+            ..add(_failed(ReviewFailureKind.notProcessed, status: status));
+
+          await ops.submit(service, accountId: _accountA, write: write);
+          final again = await ops.resolve(
+            service,
+            accountId: _accountA,
+            targetKey: write.targetKey,
+          );
+
+          expect(again, _failedWith(ReviewFailureKind.notProcessed));
+          expect(service.lookupCalls, isEmpty);
+          expect(service.sendCalls, hasLength(2));
+          expect(service.sendCalls[1].write.toJson(), write.toJson());
+          expect(ops.pendingOn(_accountA, write.targetKey)?.inDoubt, isFalse);
+          expect(_storedOps(store, _accountA).single['in_doubt'], isFalse);
+        },
+      );
     }
   });
 
@@ -1572,6 +1577,34 @@ void main() {
         expect(service.lookupCalls, isEmpty);
       },
     );
+
+    test('una resolución no procesada recuperada sigue sin duda y no se '
+        'consulta al volver', () async {
+      final store = MemoryPendingIntentStore();
+      final before = await _ready(store);
+      final write = testResolution();
+      final first = FakePendingReviewService()
+        ..sendResults.add(_failed(ReviewFailureKind.notProcessed, status: 401));
+      await before.submit(first, accountId: _accountA, write: write);
+      _close(before);
+
+      final after = await _ready(store);
+      final pending = after.pendingOn(_accountA, write.targetKey)!;
+      expect(pending.inDoubt, isFalse);
+      expect(pending.write.toJson(), write.toJson());
+      expect(after.awaitsReturnCheck(_accountA, ranchId: ranchOne.id), isFalse);
+      final service = FakePendingReviewService();
+      expect(
+        await after.checkOnReturn(
+          service,
+          accountId: _accountA,
+          ranchId: ranchOne.id,
+        ),
+        isEmpty,
+      );
+      expect(service.lookupCalls, isEmpty);
+      expect(service.sendCalls, isEmpty);
+    });
   });
 
   group('Aislamiento por cuenta y por rancho', () {

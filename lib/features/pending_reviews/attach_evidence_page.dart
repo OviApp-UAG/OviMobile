@@ -158,6 +158,9 @@ class _AttachEvidencePageState extends State<AttachEvidencePage> {
     if (mounted) _show(write, result);
   }
 
+  bool get _stillInDoubt =>
+      widget.operations.pendingOn(_accountId, _targetKey)?.inDoubt ?? false;
+
   Future<void> _resume() async {
     final pending = widget.operations.pendingOn(_accountId, _targetKey);
     if (pending == null || widget.operations.isBusy(_accountId)) return;
@@ -171,7 +174,11 @@ class _AttachEvidencePageState extends State<AttachEvidencePage> {
 
   void _show(ReviewWrite write, ReviewWriteResult result) {
     setState(() {
-      _notice = describeReviewOutcome(write, result);
+      _notice = describeReviewOutcome(
+        write,
+        result,
+        stillInDoubt: _stillInDoubt,
+      );
       if (result is EvidenceStored) {
         _stored = true;
         _preview?.dispose();
@@ -250,6 +257,10 @@ class _AttachEvidencePageState extends State<AttachEvidencePage> {
                 : 'Es la misma ficha que ya está guardada: no se crea otro '
                       'animal y los demás datos no cambian.',
           ),
+          if (widget.target.caveat case final caveat? when !_stored) ...[
+            const SizedBox(height: 8),
+            Text(caveat),
+          ],
           const SizedBox(height: 16),
           if (notice != null) ...[
             StatusPanel(

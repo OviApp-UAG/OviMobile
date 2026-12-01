@@ -439,6 +439,13 @@ enum EvidencePurpose {
   }
 }
 
+/// Advertencia de la fotografía de una ficha «Pendiente de evidencia».
+const String birthEvidenceCaveat =
+    'Si este animal nació en un parto registrado en OviApp, lo que le falta '
+    'es la fotografía de ese parto. La fotografía de la ficha se guarda, '
+    'pero puede no completar esa evidencia: después de enviarla verás cómo '
+    'la marca el servidor.';
+
 /// Registro ya guardado al que se le adjunta una fotografía (ADR-006: «el
 /// registro y cada evidencia tienen identidades separadas»).
 ///
@@ -450,6 +457,7 @@ final class EvidenceTarget {
     required this.resourceId,
     required this.purpose,
     required this.label,
+    this.caveat,
   });
 
   /// Fotografía de la ficha [animal].
@@ -461,6 +469,11 @@ final class EvidenceTarget {
     resourceId: animal.id,
     purpose: EvidencePurpose.animal,
     label: 'la ficha del folio ${animal.folio}',
+    // La app no sabe si a la ficha le falta la fotografía del parto: el
+    // tipo Animal no trae su parto. Se avisa antes de enviar.
+    caveat: animal.quality == RecordQuality.evidencePending
+        ? birthEvidenceCaveat
+        : null,
   );
 
   /// Fotografía del parto [birthId], guardado al admitir una captura.
@@ -484,6 +497,9 @@ final class EvidenceTarget {
   /// Cómo se nombra el registro en pantalla, sin identificadores internos;
   /// por ejemplo «la ficha del folio A-12».
   final String label;
+
+  /// Advertencia que se muestra antes de enviar, o `null`.
+  final String? caveat;
 
   /// Concesión con la que se ofrece adjuntar a este destino.
   String get permission => switch (purpose) {

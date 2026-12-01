@@ -148,14 +148,6 @@ sealed class ReviewWrite {
   /// otra sobre el mismo destino.
   String get targetKey;
 
-  /// Si el servidor responde que no la procesó (401 o 429) en su primer
-  /// envío, se conserva para repetir el mismo envío.
-  ///
-  /// Una resolución se hace expresamente en línea (REGLAS 4.1) y no se
-  /// guarda para después. Una fotografía sí: «las fotos pendientes
-  /// permanecen en su cola hasta el acuse» (ADR-006).
-  bool get keptWhenNotProcessed;
-
   Map<String, Object?> toJson();
 
   /// Lee una escritura guardada; `null` si no tiene la forma esperada.
@@ -262,9 +254,6 @@ final class DuplicateResolution extends ReviewWrite {
   @override
   String get targetKey => 'dup\u0000$ranchId\u0000${reviewId.toLowerCase()}';
 
-  @override
-  bool get keptWhenNotProcessed => false;
-
   /// Cuerpo de la solicitud.
   Map<String, Object?> toBody() => {
     'operation_id': operationId,
@@ -314,9 +303,6 @@ final class EvidenceUpload extends ReviewWrite {
   @override
   String get targetKey =>
       'file\u0000$ranchId\u0000${resourceId.toLowerCase()}\u0000${purpose.code}';
-
-  @override
-  bool get keptWhenNotProcessed => true;
 
   /// Campos de texto del multipart, sin el archivo.
   Map<String, String> toFields() => {

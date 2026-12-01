@@ -392,6 +392,34 @@ void main() {
       expect(target.permission, 'reproduction.capture');
       expect(target.label, isNot(contains(admittedBirthId)));
     });
+
+    test('ficha «Pendiente de evidencia»: trae la advertencia del parto', () {
+      final target = EvidenceTarget.record(
+        ranchId: 'rancho-ficticio-1',
+        animal: animalRecord(folio: 'OV-002', quality: 'EVIDENCE_PENDING'),
+      );
+      expect(target.caveat, birthEvidenceCaveat);
+      expect(target.caveat, contains('fotografía de ese parto'));
+    });
+
+    for (final quality in ['PROVISIONAL', 'COMPLETE']) {
+      test('ficha $quality: sin advertencia', () {
+        final target = EvidenceTarget.record(
+          ranchId: 'rancho-ficticio-1',
+          animal: animalRecord(folio: 'OV-003', quality: quality),
+        );
+        expect(target.caveat, isNull);
+      });
+    }
+
+    test('parto: sin advertencia', () {
+      final target = EvidenceTarget.birth(
+        ranchId: 'rancho-ficticio-1',
+        birthId: admittedBirthId,
+        label: 'el parto del 17/11/2026',
+      );
+      expect(target.caveat, isNull);
+    });
   });
 
   group('ServerFile.tryParse', () {

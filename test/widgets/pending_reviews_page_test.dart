@@ -306,8 +306,8 @@ void main() {
       );
       expect(
         find.text(
-          'Capturas de parto en revisión por posible duplicado: 2. Las 4 '
-          'crías declaradas en las capturas a la vista no están en el '
+          'Capturas de parto en revisión por posible duplicado: 2. Las '
+          'crías declaradas en las capturas a la vista (4) no están en el '
           'inventario y no se suman a las fichas.',
         ),
         findsOneWidget,
@@ -337,6 +337,31 @@ void main() {
         find.text('No hay posibles duplicados por revisar.'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('con una sola cría declarada el resumen dice (1)', (
+      tester,
+    ) async {
+      useTallSurface(tester);
+      final service = FakePendingReviewService()
+        ..duplicates = [
+          duplicateReview(
+            duplicateReviewJson(
+              captureOffspring: [offspringJson(folio: 'CR-101')],
+            ),
+          ),
+        ];
+      await pumpPendingList(tester, service: service);
+
+      expect(
+        find.text(
+          'Capturas de parto en revisión por posible duplicado: 1. Las '
+          'crías declaradas en las capturas a la vista (1) no están en el '
+          'inventario y no se suman a las fichas.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Las 1 crías'), findsNothing);
     });
 
     testWidgets('una ficha provisional sin fotografía aparece una sola vez, '
@@ -838,6 +863,62 @@ void main() {
         findsOneWidget,
       );
       expect(buttonWithText(consultResultAction), findsOneWidget);
+    });
+
+    testWidgets('una decisión que el servidor no procesó (401) deja un aviso '
+        'persistente con «Reintentar el envío», que repite la misma '
+        'operación sin consultar el acuse', (tester) async {
+      useTallSurface(tester);
+      final service = FakePendingReviewService()
+        ..duplicates = [duplicateReview()]
+        ..sendResults.add(
+          const ReviewWriteFailed(
+            kind: ReviewFailureKind.notProcessed,
+            statusCode: 401,
+            message: UserMessage(
+              title: 'Mensaje ficticio: la sesión necesita confirmarse.',
+              action: 'Vuelve a intentarlo.',
+            ),
+          ),
+        );
+      final ops = await pumpPendingList(tester, service: service);
+
+      await tapInTopPage(
+        tester,
+        find.text('Revisar la captura del 17 de noviembre de 2026'),
+      );
+      await decideAndConfirm(tester);
+      expect(service.sendCalls, hasLength(1));
+      final first = service.sendCalls.single.write as DuplicateResolution;
+      expect(ops.pendingOn(fakeAccount.id, first.targetKey)?.inDoubt, isFalse);
+      await goBack(tester);
+
+      const pendingTitle =
+          'El servidor todavía no procesó tu decisión sobre la captura del '
+          'parto del 17 de noviembre de 2026';
+      expect(find.text(pendingTitle), findsOneWidget);
+      expect(
+        find.textContaining('Tu decisión y su motivo se conservan'),
+        findsOneWidget,
+      );
+      expect(buttonWithText(retrySendAction), findsOneWidget);
+      expect(find.text(consultResultAction), findsNothing);
+      expect(find.textContaining('No sabemos si'), findsNothing);
+
+      service.sendResults.add(
+        ResolutionApplied(review: duplicateReview(linkedReviewJson())),
+      );
+      await tapInTopPage(tester, find.text(retrySendAction));
+
+      expect(service.lookupCalls, isEmpty);
+      expect(service.sendCalls, hasLength(2));
+      final second = service.sendCalls[1].write as DuplicateResolution;
+      expect(second.operationId, first.operationId);
+      expect(second.toJson(), first.toJson());
+      expect(find.text(pendingTitle), findsNothing);
+      expect(find.text(retrySendAction), findsNothing);
+      expect(ops.pendingOn(fakeAccount.id, first.targetKey), isNull);
+      expectNoPendingUuidVisible();
     });
 
     testWidgets('anular o consolidar se explica y no hay botón que lo '

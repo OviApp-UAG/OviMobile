@@ -114,6 +114,31 @@ ReviewWriteFailed rejectedWith(int status, String code) => ReviewWriteFailed(
   ),
 );
 
+const ReviewWriteFailed unauthorizedResolution = ReviewWriteFailed(
+  kind: ReviewFailureKind.notProcessed,
+  statusCode: 401,
+  message: UserMessage(
+    title: 'Mensaje ficticio: la sesión necesita confirmarse.',
+    action: 'Vuelve a intentarlo.',
+  ),
+);
+
+const String resolutionInDoubtTitle =
+    'No sabemos si tu decisión sobre la captura del parto del 17 de '
+    'noviembre de 2026 quedó registrada.';
+
+/// Comprueba que no se puede cambiar la decisión ni el motivo.
+void expectFrozen(WidgetTester tester) {
+  for (final tile in tester.widgetList<RadioListTile<DuplicateDecision>>(
+    find.byWidgetPredicate((w) => w is RadioListTile<DuplicateDecision>),
+  )) {
+    expect(tile.enabled, isFalse);
+  }
+  final field = tester.widget<TextField>(find.byType(TextField));
+  expect(field.enabled, isFalse);
+  expect(buttonOf(tester, resolveDuplicateAction).onPressed, isNull);
+}
+
 void main() {
   testWidgets('muestra los dos envíos, sus fechas, crías y quién capturó', (
     tester,
@@ -634,5 +659,191 @@ void main() {
     );
     expect(find.byType(TextField), findsNothing);
     expect(find.text(resolveDuplicateAction), findsNothing);
+  });
+
+  testWidgets('admitir sin revisión de la asociación: el diálogo dice que las '
+      'crías entrarán al inventario', (tester) async {
+    useTallSurface(tester);
+    final service = FakePendingReviewService();
+    await pumpDuplicateReview(tester, service: service);
+
+    await chooseDecision(tester, admitDistinctOption);
+    await writeReason(tester, validReason);
+    await tapResolve(tester);
+
+    expect(find.text('¿Admitir como parto distinto?'), findsOneWidget);
+    expect(
+      find.text(
+        'Se guardará un segundo parto con sus 2 crías, que entrarán al '
+        'inventario. El primer parto no cambia. La decisión no se puede '
+        'reabrir.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('revisión de la asociación'), findsNothing);
+    await tester.tap(find.text('Volver a revisar'));
+    await tester.pumpAndSettle();
+    expect(service.sendCalls, isEmpty);
+  });
+
+  testWidgets('admitir una captura que necesita la revisión de la asociación: '
+      'el diálogo no promete que las crías entren al inventario', (
+    tester,
+  ) async {
+    useTallSurface(tester);
+    final service = FakePendingReviewService();
+    await pumpDuplicateReview(
+      tester,
+      service: service,
+      review: duplicateReview(duplicateReviewJson(institutional: true)),
+    );
+
+    await chooseDecision(tester, admitDistinctOption);
+    await writeReason(tester, validReason);
+    await tapResolve(tester);
+
+    expect(find.text('¿Admitir como parto distinto?'), findsOneWidget);
+    final dialogText = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.textContaining('revisión de la asociación'),
+    );
+    expect(dialogText, findsOneWidget);
+    final text = tester.widget<Text>(dialogText).data!;
+    expect(text, contains('Tu decisión quedará registrada'));
+    expect(
+      text,
+      contains('no se guarda el parto y sus crías no entran al inventario'),
+    );
+    expect(text.contains('entrarán al inventario'), isFalse);
+    expect(text.contains('Se guardará un segundo parto'), isFalse);
+    expect(find.textContaining('entrarán al inventario'), findsNothing);
+    await tester.tap(find.text('Volver a revisar'));
+    await tester.pumpAndSettle();
+    expect(service.sendCalls, isEmpty);
+  });
+
+  testWidgets('un 401 en el primer envío congela la pantalla con «Reintentar '
+      'el envío», que repite la misma operación sin consultar el acuse', (
+    tester,
+  ) async {
+    useTallSurface(tester);
+    final service = FakePendingReviewService()
+      ..sendResults.add(unauthorizedResolution);
+    final ops = await pumpDuplicateReview(tester, service: service);
+    await resolveWith(tester);
+
+    final first = sentResolution(service);
+    expect(ops.pendingOn(fakeAccount.id, first.targetKey)?.inDoubt, isFalse);
+    expect(
+      find.text(
+        'El servidor todavía no procesó tu decisión sobre la captura del '
+        'parto del 17 de noviembre de 2026.',
+      ),
+      findsOneWidget,
+    );
+    expect(buttonWithText(retrySendAction), findsOneWidget);
+    expect(find.text(consultResultAction), findsNothing);
+    expect(find.textContaining('No sabemos si'), findsNothing);
+    expectFrozen(tester);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      validReason,
+    );
+
+    service.sendResults.add(
+      ResolutionApplied(review: duplicateReview(linkedReviewJson())),
+    );
+    await tester.tap(find.text(retrySendAction));
+    await tester.pumpAndSettle();
+
+    expect(service.lookupCalls, isEmpty);
+    expect(service.sendCalls, hasLength(2));
+    final second = sentResolution(service, 1);
+    expect(second.operationId, first.operationId);
+    expect(second.toJson(), first.toJson());
+    expect(
+      find.text('La captura quedó enlazada como duplicado.'),
+      findsOneWidget,
+    );
+    expect(find.text(retrySendAction), findsNothing);
+  });
+
+  testWidgets('al reabrir una decisión que el servidor no procesó: aviso '
+      '«todavía no procesó… esta captura» y «Reintentar el envío»', (
+    tester,
+  ) async {
+    useTallSurface(tester);
+    final service = FakePendingReviewService()
+      ..sendResults.add(unauthorizedResolution);
+    final ops = await pumpDuplicateReview(tester, service: service);
+    await resolveWith(tester);
+    final first = sentResolution(service);
+
+    // Se sale de la pantalla y se vuelve a abrir con el mismo registro.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await pumpDuplicateReview(tester, service: service, operations: ops);
+
+    expect(
+      find.text(
+        'El servidor todavía no procesó tu decisión sobre esta captura',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Tu decisión y su motivo se conservan'),
+      findsOneWidget,
+    );
+    expect(buttonWithText(retrySendAction), findsOneWidget);
+    expect(find.text(consultResultAction), findsNothing);
+    expect(find.textContaining('No sabemos si'), findsNothing);
+    expectFrozen(tester);
+
+    service.sendResults.add(
+      ResolutionApplied(review: duplicateReview(linkedReviewJson())),
+    );
+    await tester.tap(find.text(retrySendAction));
+    await tester.pumpAndSettle();
+
+    expect(service.lookupCalls, isEmpty);
+    expect(service.sendCalls, hasLength(2));
+    expect(sentResolution(service, 1).toJson(), first.toJson());
+  });
+
+  testWidgets('en duda, el reenvío tras un acuse ausente que recibe un 401 '
+      'sigue diciendo «No sabemos si…», congelada y con «Consultar '
+      'resultado»', (tester) async {
+    useTallSurface(tester);
+    final service = FakePendingReviewService()
+      ..sendResults.add(lostReviewResponse);
+    final ops = await pumpDuplicateReview(tester, service: service);
+    await resolveWith(tester);
+    expect(find.text(resolutionInDoubtTitle), findsOneWidget);
+
+    service
+      ..lookupResults.add(const ReceiptAbsent())
+      ..sendResults.add(unauthorizedResolution);
+    await tester.tap(find.text(consultResultAction));
+    await tester.pumpAndSettle();
+
+    final first = sentResolution(service);
+    expect(service.lookupCalls, [first.operationId]);
+    expect(service.sendCalls, hasLength(2));
+    expect(sentResolution(service, 1).toJson(), first.toJson());
+    // El 401 habla del reenvío: el primer envío sigue sin saberse.
+    expect(ops.pendingOn(fakeAccount.id, first.targetKey)?.inDoubt, isTrue);
+    expect(find.text(resolutionInDoubtTitle), findsOneWidget);
+    expect(find.textContaining('no procesó'), findsNothing);
+    expect(find.textContaining('no aceptó'), findsNothing);
+    expect(buttonWithText(consultResultAction), findsOneWidget);
+    expect(find.text(retrySendAction), findsNothing);
+    expectFrozen(tester);
+
+    // Volver a consultar pregunta otra vez por el acuse.
+    service.lookupResults.add(reviewReceipt(first.operationId));
+    await tester.tap(find.text(consultResultAction));
+    await tester.pumpAndSettle();
+    expect(service.lookupCalls, [first.operationId, first.operationId]);
+    expect(service.sendCalls, hasLength(2));
   });
 }

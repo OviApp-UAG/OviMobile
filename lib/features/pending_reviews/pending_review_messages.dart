@@ -87,10 +87,18 @@ typedef OutcomeNotice = ({
 });
 
 /// Describe [result] para la persona. Nunca afirma más de lo que se sabe.
+///
+/// [stillInDoubt] dice que la escritura se conserva en duda después de este
+/// resultado. Entonces una respuesta que habla solo del reenvío (401, 403,
+/// 404 o 429 tras un 404 del acuse) no se presenta como «no se procesó» ni
+/// como rechazo: sigue sin saberse qué pasó con el primer envío (ADR-005;
+/// REGLAS 4.1: «una interrupción no se interpreta como rechazo ni
+/// aprobación»).
 OutcomeNotice describeReviewOutcome(
   ReviewWrite write,
-  ReviewWriteResult result,
-) {
+  ReviewWriteResult result, {
+  bool stillInDoubt = false,
+}) {
   final isUpload = write is EvidenceUpload;
   switch (result) {
     case ResolutionApplied(:final review):
@@ -166,6 +174,26 @@ OutcomeNotice describeReviewOutcome(
       :final supportReference,
     ):
       final detail = '${message.title} ${message.action}';
+      if (stillInDoubt &&
+          (kind == ReviewFailureKind.notProcessed ||
+              kind == ReviewFailureKind.rejected)) {
+        return (
+          kind: StatusKind.warning,
+          title: isUpload
+              ? 'No sabemos si la fotografía de ${write.label} llegó al '
+                    'servidor.'
+              : 'No sabemos si tu decisión sobre ${write.label} quedó '
+                    'registrada.',
+          message: isUpload
+              ? '$detail Eso responde al reenvío, no dice qué pasó con el '
+                    'primer envío. Toca «$consultResultAction» antes de '
+                    'adjuntarla otra vez.'
+              : '$detail Eso responde al reenvío, no dice qué pasó con el '
+                    'primer envío. No decidas otra vez: toca '
+                    '«$consultResultAction».',
+          supportReference: supportReference,
+        );
+      }
       return switch (kind) {
         ReviewFailureKind.outcomeUnknown => (
           kind: StatusKind.warning,
@@ -186,11 +214,14 @@ OutcomeNotice describeReviewOutcome(
           title: isUpload
               ? 'El servidor todavía no procesó la fotografía de '
                     '${write.label}.'
-              : 'El servidor no procesó tu decisión.',
+              : 'El servidor todavía no procesó tu decisión sobre '
+                    '${write.label}.',
           message: isUpload
-              ? '$detail La fotografía se conserva en el teléfono para '
-                    'repetir el mismo envío.'
-              : '$detail Nada cambió en el rancho.',
+              ? '$detail La fotografía se conserva en el teléfono: toca '
+                    '«$retrySendAction» para repetir el mismo envío.'
+              : '$detail Tu decisión y su motivo se conservan en el '
+                    'teléfono: toca «$retrySendAction» para repetir el mismo '
+                    'envío.',
           supportReference: supportReference,
         ),
         ReviewFailureKind.resultUnavailable => (

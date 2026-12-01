@@ -330,7 +330,14 @@ class _PendingReviewsPageState extends State<PendingReviewsPage> {
       targetKey: write.targetKey,
     );
     if (!mounted) return;
-    setState(() => _notices.add(describeReviewOutcome(write, result)));
+    final stillInDoubt =
+        widget.operations.pendingOn(_accountId, write.targetKey)?.inDoubt ??
+        false;
+    setState(
+      () => _notices.add(
+        describeReviewOutcome(write, result, stillInDoubt: stillInDoubt),
+      ),
+    );
     if (_scroll.hasClients) _scroll.jumpTo(0);
     unawaited(_reloadAll());
   }
@@ -459,8 +466,8 @@ class _PendingReviewsPageState extends State<PendingReviewsPage> {
         _duplicates.total == 0
             ? 'Capturas de parto en revisión por posible duplicado: 0.'
             : 'Capturas de parto en revisión por posible duplicado: '
-                  '${_duplicates.total}. Las $declared crías declaradas en '
-                  'las capturas a la vista no están en el inventario y no se '
+                  '${_duplicates.total}. Las crías declaradas en las capturas '
+                  'a la vista ($declared) no están en el inventario y no se '
                   'suman a las fichas.',
       );
     }
@@ -667,13 +674,18 @@ class _PendingOperationPanel extends StatelessWidget {
           : 'No decidas otra vez. Toca «$consultResultAction» para '
                 'preguntarle al servidor: si ya se había registrado, no se '
                 'aplicará dos veces.';
-    } else {
+    } else if (isUpload) {
       title = 'La fotografía de ${write.label} todavía no se envió';
       message = hasImage
           ? 'El servidor no procesó el envío. La fotografía se conserva en '
                 'el teléfono para repetirlo.'
           : 'El servidor no procesó el envío y el teléfono ya no conserva la '
                 'imagen: habrá que elegirla de nuevo.';
+    } else {
+      title = 'El servidor todavía no procesó tu decisión sobre ${write.label}';
+      message =
+          'Tu decisión y su motivo se conservan en el teléfono. Toca '
+          '«$retrySendAction» para repetir el mismo envío.';
     }
     final action = pending.inDoubt ? consultResultAction : retrySendAction;
     return StatusPanel(

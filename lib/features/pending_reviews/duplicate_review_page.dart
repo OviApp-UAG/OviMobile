@@ -154,7 +154,13 @@ class _DuplicateReviewPageState extends State<DuplicateReviewPage> {
 
   void _show(ReviewWrite write, ReviewWriteResult result) {
     setState(() {
-      _notice = describeReviewOutcome(write, result);
+      _notice = describeReviewOutcome(
+        write,
+        result,
+        stillInDoubt:
+            widget.operations.pendingOn(_accountId, _targetKey)?.inDoubt ??
+            false,
+      );
       switch (result) {
         case ResolutionApplied(:final review):
           _resolved = review;
@@ -197,6 +203,12 @@ class _DuplicateReviewPageState extends State<DuplicateReviewPage> {
               ? 'La segunda captura quedará enlazada al primer parto y no se '
                     'admitirá. No se crea ni se borra ninguna cría. La '
                     'decisión no se puede reabrir.'
+              : widget.review.needsInstitutionalReview
+              ? 'Tu decisión quedará registrada, pero la captura todavía '
+                    'necesita la revisión de la asociación: hasta entonces '
+                    'no se guarda el parto y sus crías no entran al '
+                    'inventario. El primer parto no cambia. La decisión no '
+                    'se puede reabrir.'
               : 'Se guardará un segundo parto con ${count == 1 ? 'su cría' : 'sus $count crías'}, '
                     'que entrarán al inventario. El primer parto no cambia. '
                     'La decisión no se puede reabrir.',
@@ -302,13 +314,17 @@ class _DuplicateReviewPageState extends State<DuplicateReviewPage> {
           if (frozen && notice == null) ...[
             StatusPanel(
               kind: StatusKind.warning,
-              title:
-                  'No sabemos si tu decisión sobre esta captura quedó '
-                  'registrada',
-              message:
-                  'No decidas otra vez. Toca «$consultResultAction» para '
-                  'preguntarle al servidor: si ya se había registrado, no se '
-                  'aplicará dos veces.',
+              title: pending.inDoubt
+                  ? 'No sabemos si tu decisión sobre esta captura quedó '
+                        'registrada'
+                  : 'El servidor todavía no procesó tu decisión sobre esta '
+                        'captura',
+              message: pending.inDoubt
+                  ? 'No decidas otra vez. Toca «$consultResultAction» para '
+                        'preguntarle al servidor: si ya se había registrado, '
+                        'no se aplicará dos veces.'
+                  : 'Tu decisión y su motivo se conservan en el teléfono. '
+                        'Toca «$retrySendAction» para repetir el mismo envío.',
             ),
             const SizedBox(height: 16),
           ],
@@ -316,7 +332,11 @@ class _DuplicateReviewPageState extends State<DuplicateReviewPage> {
             FilledButton.icon(
               onPressed: busy ? null : _resume,
               icon: const Icon(Icons.refresh),
-              label: Text(working ? 'Consultando…' : consultResultAction),
+              label: Text(
+                working
+                    ? (pending.inDoubt ? 'Consultando…' : 'Enviando…')
+                    : (pending.inDoubt ? consultResultAction : retrySendAction),
+              ),
             ),
             const SizedBox(height: 16),
           ],

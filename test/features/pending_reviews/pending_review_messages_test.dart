@@ -142,14 +142,24 @@ void main() {
       }
     }
 
-    test('no procesada: la resolución dice que nada cambió', () {
+    test('no procesada: la resolución se conserva para repetir el mismo '
+        'envío', () {
       final notice = describeReviewOutcome(
         resolution,
         _failed(ReviewFailureKind.notProcessed),
       );
       expect(notice.kind, StatusKind.warning);
-      expect(notice.title, 'El servidor no procesó tu decisión.');
-      expect(notice.message, contains('Nada cambió en el rancho.'));
+      expect(
+        notice.title,
+        'El servidor todavía no procesó tu decisión sobre '
+        '${resolution.label}.',
+      );
+      expect(notice.message, contains(_serviceMessage.title));
+      expect(notice.message, contains('«$retrySendAction»'));
+      expect(notice.message, contains('repetir el mismo envío'));
+      expect(notice.message.contains(consultResultAction), isFalse);
+      expect(_allText(notice).contains('Nada cambió'), isFalse);
+      _expectNeverSaysNotSaved(notice);
     });
 
     test(
@@ -160,9 +170,13 @@ void main() {
           _failed(ReviewFailureKind.notProcessed),
         );
         expect(notice.kind, StatusKind.warning);
-        expect(notice.title, contains(upload.label));
-        expect(notice.title, contains('fotografía'));
+        expect(
+          notice.title,
+          'El servidor todavía no procesó la fotografía de ${upload.label}.',
+        );
+        expect(notice.message, contains('«$retrySendAction»'));
         expect(notice.message, contains('repetir el mismo envío'));
+        expect(notice.message.contains(consultResultAction), isFalse);
       },
     );
 
@@ -184,6 +198,90 @@ void main() {
       );
       expect(notice.title, contains('tu decisión'));
       expect(notice.message, contains('No decidas otra vez'));
+    });
+  });
+
+  group('describeReviewOutcome: el reenvío de una escritura que sigue en '
+      'duda', () {
+    final expectedTitles = <String, String>{
+      'resolución':
+          'No sabemos si tu decisión sobre ${resolution.label} quedó '
+          'registrada.',
+      'fotografía':
+          'No sabemos si la fotografía de ${upload.label} llegó al servidor.',
+    };
+
+    for (final MapEntry(key: name, value: write) in writes.entries) {
+      for (final kind in [
+        ReviewFailureKind.notProcessed,
+        ReviewFailureKind.rejected,
+      ]) {
+        test('$name, ${kind.name} con stillInDoubt: sigue sin saberse y pide '
+            'consultar el resultado', () {
+          final notice = describeReviewOutcome(
+            write,
+            _failed(kind, reference: 'req-ficticia-7'),
+            stillInDoubt: true,
+          );
+
+          expect(notice.kind, StatusKind.warning);
+          expect(notice.title, expectedTitles[name]);
+          expect(notice.message, contains('«$consultResultAction»'));
+          expect(notice.message, contains(_serviceMessage.title));
+          expect(notice.message.contains(retrySendAction), isFalse);
+          final text = _allText(notice).toLowerCase();
+          expect(text.contains('no procesó'), isFalse, reason: text);
+          expect(text.contains('no aceptó'), isFalse, reason: text);
+          expect(notice.supportReference, 'req-ficticia-7');
+          _expectNeverSaysNotSaved(notice);
+          _expectNoUuid(notice);
+        });
+      }
+
+      for (final kind in ReviewFailureKind.values.where(
+        (kind) =>
+            kind != ReviewFailureKind.notProcessed &&
+            kind != ReviewFailureKind.rejected,
+      )) {
+        test('$name, ${kind.name}: stillInDoubt no cambia el aviso', () {
+          final failure = _failed(kind, reference: 'req-ficticia-8');
+          final plain = describeReviewOutcome(write, failure);
+          final inDoubt = describeReviewOutcome(
+            write,
+            failure,
+            stillInDoubt: true,
+          );
+          expect(inDoubt, plain);
+        });
+      }
+
+      test('$name: stillInDoubt no cambia los resultados que no son '
+          'fallas', () {
+        for (final result in <ReviewWriteResult>[
+          const ResolutionApplied(confirmedByReceipt: true),
+          const EvidenceStored(),
+          const ReviewWriteRejected(
+            fieldErrors: {'motivo': 'El motivo ficticio es muy corto.'},
+            general: [],
+          ),
+          lostReviewResponse,
+        ]) {
+          expect(
+            describeReviewOutcome(write, result, stillInDoubt: true),
+            describeReviewOutcome(write, result),
+            reason: '$result',
+          );
+        }
+      });
+    }
+
+    test('sin stillInDoubt, un rechazo sigue siendo un error', () {
+      final notice = describeReviewOutcome(
+        resolution,
+        _failed(ReviewFailureKind.rejected),
+      );
+      expect(notice.kind, StatusKind.error);
+      expect(notice.title, _serviceMessage.title);
     });
   });
 

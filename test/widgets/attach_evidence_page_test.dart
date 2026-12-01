@@ -411,4 +411,89 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('en duda, el reenvío tras un acuse ausente que recibe un 401 '
+      'sigue diciendo «No sabemos si…» y ofrece «Consultar resultado»', (
+    tester,
+  ) async {
+    useTallSurface(tester);
+    final service = FakePendingReviewService()
+      ..sendResults.add(lostReviewResponse);
+    final ops = await pumpAttach(tester, service: service);
+    await choosePhoto(tester);
+    await sendPhoto(tester);
+    expect(find.text(outcomeUnknownTitle), findsOneWidget);
+
+    service
+      ..lookupResults.add(const ReceiptAbsent())
+      ..sendResults.add(unauthorizedUpload);
+    await tester.tap(find.text(consultResultAction));
+    await tester.pumpAndSettle();
+
+    final first = sentUpload(service);
+    expect(service.lookupCalls, [first.operationId]);
+    expect(service.sendCalls, hasLength(2));
+    expect(sentUpload(service, 1).operationId, first.operationId);
+    // El 401 habla del reenvío: el primer envío sigue sin saberse.
+    expect(ops.pendingOn(fakeAccount.id, first.targetKey)?.inDoubt, isTrue);
+    expect(find.text(outcomeUnknownTitle), findsOneWidget);
+    expect(find.textContaining('no procesó'), findsNothing);
+    expect(buttonWithText(consultResultAction), findsOneWidget);
+    expect(find.text(retrySendAction), findsNothing);
+    // Sigue congelada: no se ofrece elegir ni enviar otra fotografía.
+    expect(find.text(sendPhotoAction), findsNothing);
+    expect(find.text(choosePhotoAction), findsNothing);
+  });
+
+  testWidgets('ficha «Pendiente de evidencia»: advierte antes de enviar y '
+      'deja de hacerlo cuando la fotografía quedó guardada', (tester) async {
+    useTallSurface(tester);
+    final service = FakePendingReviewService()
+      ..sendResults.add(const EvidenceStored())
+      ..refreshed[animalIdTwo] = awaitingPhotoRecord();
+    await pumpAttach(tester, service: service);
+
+    expect(recordTarget().caveat, birthEvidenceCaveat);
+    expect(find.text(birthEvidenceCaveat), findsOneWidget);
+    await choosePhoto(tester);
+    expect(find.text(birthEvidenceCaveat), findsOneWidget);
+
+    await sendPhoto(tester);
+
+    expect(
+      find.text('La fotografía quedó guardada en la ficha del folio OV-002.'),
+      findsOneWidget,
+    );
+    expect(find.text(birthEvidenceCaveat), findsNothing);
+  });
+
+  testWidgets('ficha provisional y parto: no muestran la advertencia', (
+    tester,
+  ) async {
+    useTallSurface(tester);
+    await pumpAttach(
+      tester,
+      service: FakePendingReviewService(),
+      target: EvidenceTarget.record(
+        ranchId: ranchOne.id,
+        animal: animalRecord(
+          id: animalIdTwo,
+          folio: 'OV-002',
+          quality: 'PROVISIONAL',
+        ),
+      ),
+    );
+    expect(find.text(birthEvidenceCaveat), findsNothing);
+
+    await pumpAttach(
+      tester,
+      service: FakePendingReviewService(),
+      target: EvidenceTarget.birth(
+        ranchId: ranchOne.id,
+        birthId: admittedBirthId,
+        label: 'el parto del 17 de noviembre de 2026',
+      ),
+    );
+    expect(find.text(birthEvidenceCaveat), findsNothing);
+  });
 }
