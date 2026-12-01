@@ -52,22 +52,31 @@ final class LocalStore {
     this._db,
     StorageClock clock,
     this._onCloseFailure,
-    this._downloadVerifier,
-  ) {
+    this._downloadVerifier, {
+    bool supportsDelivery = true,
+  }) {
     downloads = DownloadRepository._(
       _db,
       admit: _admit,
       context: () => _accessContext,
       verifier: () => _downloadVerifier,
       clock: clock,
+      supportsDelivery: supportsDelivery,
     );
     queue = OperationQueue(
       _db,
       admit: _admit,
       context: () => _accessContext,
       clock: clock,
+      supportsDelivery: supportsDelivery,
     );
-    drafts = DraftRepository(_db, admit: _admit, clock: clock);
+    drafts = DraftRepository(
+      _db,
+      admit: _admit,
+      clock: clock,
+      context: () => _accessContext,
+      supportsDelivery: supportsDelivery,
+    );
   }
 
   /// Cuenta dueña de este almacenamiento.
@@ -91,6 +100,141 @@ final class LocalStore {
 
   bool get isClosed => _closed;
   LocalStoreAccessContext? get accessContext => _accessContext;
+
+  /// The delivery opening has no UI or business-read permissions.
+  Future<void> deliver(
+    ApiClient api,
+    OfflineIdentity identity,
+    bool Function() current,
+    void Function(String, String) onWithdrawn,
+  ) async {
+    if (identity.accountId != accountId ||
+        _accessContext != null ||
+        _closed ||
+        _closing != null) {
+      throw const LocalAccessDenied();
+    }
+    await deliverQueue(_db, api, identity, current, onWithdrawn);
+  }
+
+  Future<Set<String>> withdrawnRanches(
+    OfflineIdentity identity,
+    String grantId,
+  ) async {
+    if (identity.accountId != accountId || _closed || _closing != null) {
+      throw const LocalAccessDenied();
+    }
+    final rows = await _db.query(
+      'withdrawn_grants',
+      columns: ['ranch_id'],
+      where: 'device_id = ? AND authorization_ref = ?',
+      whereArgs: [identity.deviceId, grantId],
+    );
+    return {for (final row in rows) row['ranch_id']! as String};
+  }
+
+  void _requireMetadataOpening(OfflineIdentity identity) {
+    if (identity.accountId != accountId ||
+        _accessContext != null ||
+        _closed ||
+        _closing != null) {
+      throw const LocalAccessDenied();
+    }
+  }
+
+  Future<OfflineAuthorizationMetadata?> loadGrant(
+    OfflineIdentity identity,
+  ) async {
+    _requireMetadataOpening(identity);
+    final rows = await _db.rawQuery(
+      'SELECT g.* FROM offline_grants g WHERE device_id = ? '
+      'AND NOT EXISTS (SELECT 1 FROM withdrawn_grants w WHERE w.device_id = g.device_id '
+      "AND w.authorization_ref = g.grant_id AND w.ranch_id = '')",
+      [identity.deviceId],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    final permissions = jsonDecode(row['permissions']! as String) as List;
+    return OfflineAuthorizationMetadata(
+      authorization: OfflineAuthorization(
+        id: row['grant_id']! as String,
+        identity: identity,
+        serverReferenceAt: parseInstant(row['server_reference_at']! as String),
+        expiresAt: parseInstant(row['expires_at']! as String),
+        permissions: {
+          for (final p in permissions)
+            (
+              ranchId: p[0] as String,
+              section: p[1] as String,
+              capability: OfflineCapability.values.byName(p[2] as String),
+            ),
+        },
+      ),
+      referenceReading: MonotonicReading(
+        Duration(microseconds: row['elapsed_us']! as int),
+        row['boot_id']! as String,
+      ),
+    );
+  }
+
+  Future<void> saveGrant(
+    OfflineAuthorizationMetadata metadata,
+    bool Function() current,
+  ) async {
+    final grant = metadata.authorization;
+    _requireMetadataOpening(grant.identity);
+    await _db.transaction((txn) async {
+      final revoked = await txn.query(
+        'withdrawn_grants',
+        columns: ['authorization_ref'],
+        where: "authorization_ref = ? AND device_id = ? AND ranch_id = ''",
+        whereArgs: [grant.id, grant.identity.deviceId],
+      );
+      final saved = await txn.query(
+        'offline_grants',
+        columns: ['server_reference_at'],
+        where: 'device_id = ?',
+        whereArgs: [grant.identity.deviceId],
+      );
+      if (!current() ||
+          revoked.isNotEmpty ||
+          saved.isNotEmpty &&
+              parseInstant(saved.single['server_reference_at']! as String)
+                  .isAfter(grant.serverReferenceAt)) {
+        throw const LocalAccessDenied();
+      }
+      await txn.insert('offline_grants', {
+        'device_id': grant.identity.deviceId,
+        'grant_id': grant.id,
+        'server_reference_at': formatInstant(grant.serverReferenceAt),
+        'expires_at': formatInstant(grant.expiresAt),
+        'boot_id': metadata.referenceReading.continuityId,
+        'elapsed_us': metadata.referenceReading.elapsed.inMicroseconds,
+        'permissions': jsonEncode([
+          for (final p in grant.permissions)
+            [p.ranchId, p.section, p.capability.name],
+        ]),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (!current()) throw const LocalAccessDenied();
+    });
+  }
+
+  Future<void> withdrawGrant(
+    OfflineIdentity identity,
+    String grantId,
+    Set<String> ranches,
+  ) async {
+    _requireMetadataOpening(identity);
+    await _db.transaction((txn) async {
+      for (final ranch in ranches) {
+        await txn.insert('withdrawn_grants', {
+          'device_id': identity.deviceId,
+          'authorization_ref': grantId,
+          'ranch_id': ranch,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    });
+  }
 
   /// An opening can only be bound once, even if the same account returns.
   void bindAccess(
@@ -293,7 +437,14 @@ final class LocalStoreFactory {
       }
       rethrow;
     }
-    return LocalStore._(accountId, db, _clock, _recordCloseFailure, null);
+    return LocalStore._(
+      accountId,
+      db,
+      _clock,
+      _recordCloseFailure,
+      null,
+      supportsDelivery: _migrations.length >= 3,
+    );
   }
 
   void _recordCloseFailure(CloseUncertain failure) => _closeFailure ??= failure;

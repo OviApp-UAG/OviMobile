@@ -104,12 +104,16 @@ final class DownloadRepository {
     required this._admit,
     required this._context,
     required this._verifier,
+    required this.supportsDelivery,
     StorageClock? clock,
   }) : _clock = clock ?? utcNow;
 
   // Local section names already used by MOB-002 and MOB-006.
   static final _sections = {'animals', ...draftSections.values};
   final Database _db;
+  final bool supportsDelivery;
+  String get _visibleDownloads =>
+      supportsDelivery ? 'visible_downloads' : 'download_packages';
   final StorageAdmission _admit;
   final LocalStoreAccessContext? Function() _context;
   final _DownloadCoverageVerifier? Function() _verifier;
@@ -182,7 +186,7 @@ final class DownloadRepository {
     String? id,
   ]) async {
     final rows = await db.query(
-      'download_packages',
+      _visibleDownloads,
       where:
           'ranch_id = ? AND status = ?${id == null ? '' : ' AND download_id = ?'}',
       whereArgs: [ranchId, status.code, ?id],
@@ -251,6 +255,15 @@ final class DownloadRepository {
         check();
         try {
           await txn.insert('download_packages', row);
+          if (supportsDelivery) {
+            final access = _context();
+            if (access == null) throw const LocalAccessDenied();
+            await txn.insert('download_grants', {
+              'download_id': package.downloadId,
+              'device_id': access.identity.deviceId,
+              'authorization_ref': access.authorizationId,
+            });
+          }
         } on DatabaseException catch (error) {
           if (error.isUniqueConstraintError()) {
             throw const LocalIdentityConflict('paquete de descarga');
@@ -356,7 +369,7 @@ final class DownloadRepository {
     final rows = await _db.rawQuery(
       '''
 SELECT r.* FROM download_records r
-JOIN download_packages p
+JOIN $_visibleDownloads p
   ON p.download_id = r.download_id AND p.ranch_id = r.ranch_id
 WHERE r.ranch_id = ? AND p.status = 'ACTIVE' AND r.section IN ($marks)
 ORDER BY r.section, r.resource_id''',

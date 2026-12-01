@@ -47,6 +47,8 @@ final class ApiReceipt extends ApiReceiptMetadata {
     required this.receivedAt,
     required this.resourceId,
     required this.resourceVersion,
+    this.purgeLocalCopy = false,
+    this.clientRefs = const {},
   });
 
   final String operationId;
@@ -54,6 +56,8 @@ final class ApiReceipt extends ApiReceiptMetadata {
   final DateTime receivedAt;
   final String? resourceId;
   final int? resourceVersion;
+  final bool purgeLocalCopy;
+  final Map<String, String> clientRefs;
 }
 
 sealed class ApiBytesResult {

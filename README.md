@@ -22,9 +22,9 @@ Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, 
 
 - Integración de inicio de sesión, renovación y cierre de sesión con OviAPI. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`).
 - Consulta de `auth/me/` y `ranches/` para llenar el contexto de cuenta y rancho con datos reales.
-- Sincronización: envío de la cola, consulta de acuses, reintentos y el estado «Enviando» (ADR-005). Hoy la cola guarda y conserva, pero nada la envía.
+- La sincronización ADR-005 requiere que el anfitrión entregue una sesión y un token reales. Con esa integración, una comprobación de conexión envía cada captura y recupera su acuse por UUID si se perdió la respuesta. Las fotos declaradas conservan su propia identidad y acuse.
 - Descarga real de paquetes de consulta (ADR-007): existe dónde guardarlos y cómo activarlos, pero no se descargan.
-- Autorización offline de 7 días, contraste de reloj y bloqueo por vencimiento (4.3).
+- El proveedor de API-028 comprueba la identidad, los permisos y el vencimiento con el reloj monotónico suministrado por el anfitrión. Conserva la concesión en SQLCipher y descuenta los ámbitos retirados al reabrirla. Queda pendiente conectar los adaptadores nativos de reloj y desbloqueo en el arranque de producción.
 - Bloqueo local con PIN o biometría y recuperación de borradores en pantalla.
 - Captura de animales, partos, pesos y demás eventos.
 
@@ -40,7 +40,7 @@ Implementa la parte de dispositivo de RF-14, RNF-02 y RNF-07 (reglas de negocio 
 - Al cerrar sesión o cambiar de cuenta, `LocalStoreController` deja de exponer de inmediato la base anterior, la cierra y suelta su referencia; después abre la de la cuenta nueva. Los datos de la cuenta anterior quedan cifrados en su archivo y reaparecen intactos cuando esa cuenta vuelve. Cambiar de rancho dentro de la misma cuenta no reabre nada.
 - Si la cuenta cambia mientras una apertura sigue en curso, esa apertura se cierra al terminar y nunca se expone.
 
-### Tablas (esquema 1)
+### Tablas (esquema 3)
 
 | Tabla | Para qué sirve |
 |---|---|
@@ -49,6 +49,9 @@ Implementa la parte de dispositivo de RF-14, RNF-02 y RNF-07 (reglas de negocio 
 | `receipts` | Acuses del servidor, uno por operación. Se guardan en la misma transacción que el cambio de estado. |
 | `drafts` | Borradores que la persona aún no confirma. No son cola: eliminarlos es una acción explícita. |
 | `download_packages` / `download_records` | Copias de consulta (ADR-007): un paquete en preparación (`STAGING`) y, a lo sumo, uno activo (`ACTIVE`) por rancho. |
+| `capture_intents` | Identidad estable del borrador y la operación promovida. |
+| `delivery_photos` | Identidad, huella y bytes cifrados de cada foto declarada, con el acuse de su propia carga. |
+| `delivery_metadata` / `withdrawn_grants` | Mapa de identidades autorizado y marca durable de las autorizaciones retiradas. |
 
 Reglas que el código y la propia base hacen cumplir:
 

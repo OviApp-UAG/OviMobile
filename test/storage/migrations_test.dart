@@ -57,14 +57,14 @@ void main() {
   setUp(() async => phone = await FakePhone.create());
   tearDown(() => phone.dispose());
 
-  test('una base nueva llega a v2 con todas las tablas y su cuenta', () async {
+  test('una base nueva llega a v3 con todas las tablas y su cuenta', () async {
     final store = await phone.factory().open(accountA);
     await store.close();
 
     final db = await phone.rawOpen(phone.pathOf(accountA));
     addTearDown(db.close);
-    expect(await readSchemaVersion(db), 2);
-    expect(currentSchemaVersion, 2);
+    expect(await readSchemaVersion(db), 3);
+    expect(currentSchemaVersion, 3);
     expect(await tableNames(db), {
       'meta',
       'operations',
@@ -73,6 +73,12 @@ void main() {
       'download_packages',
       'download_records',
       'capture_intents',
+      'withdrawn_grants',
+      'offline_grants',
+      'draft_grants',
+      'download_grants',
+      'delivery_photos',
+      'delivery_metadata',
     });
     final meta = await dump(db, 'meta');
     expect(meta.firstWhere((r) => r['key'] == 'account_id')['value'], accountA);
@@ -99,8 +105,8 @@ void main() {
 
       final after = await phone.rawOpen(phone.pathOf(accountA));
       addTearDown(after.close);
-      expect(await runMigrations(after, schemaMigrations), 2);
-      expect(await readSchemaVersion(after), 2);
+      expect(await runMigrations(after, schemaMigrations), 3);
+      expect(await readSchemaVersion(after), 3);
       expect(await dump(after, 'operations'), before);
       expect(
         await after.rawQuery('SELECT sql FROM sqlite_master ORDER BY name'),
@@ -174,7 +180,7 @@ void main() {
       throwsA(
         isA<SchemaNewerThanApp>()
             .having((f) => f.found, 'found', 7)
-            .having((f) => f.supported, 'supported', 2),
+            .having((f) => f.supported, 'supported', 3),
       ),
     );
 
@@ -241,7 +247,7 @@ void main() {
 
     final db = await phone.rawOpen(phone.pathOf(accountA));
     addTearDown(db.close);
-    expect(await readSchemaVersion(db), 2);
+    expect(await readSchemaVersion(db), 3);
     expect(await dump(db, 'capture_intents'), isEmpty);
     for (final table in tables) {
       expect(await dump(db, table), snapshot[table]);

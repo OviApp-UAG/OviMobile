@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
 import '../session/session_protection_ports.dart';
+import '../features/evidence/evidence_models.dart';
 import 'draft_sections.dart';
 import 'local_store_failure.dart';
 import 'storage_admission.dart';
@@ -122,6 +123,7 @@ final class OperationCapture {
     this.effectiveDate,
     this.authorizationRef,
     this.captureContext,
+    this.photos = const [],
   });
 
   final String ranchId;
@@ -134,17 +136,36 @@ final class OperationCapture {
   final String? effectiveDate;
   final String? authorizationRef;
   final Map<String, Object?>? captureContext;
+  final List<CapturePhoto> photos;
+}
+
+/// Immutable file and upload identities allocated before the first attempt.
+final class CapturePhoto {
+  CapturePhoto(this.image)
+    : fileId = OperationQueue._newOperationId(),
+      uploadId = OperationQueue._newOperationId();
+
+  final ProcessedEvidenceImage image;
+  final String fileId;
+  final String uploadId;
 }
 
 /// Identidad de una captura concreta, asignada por su cola autorizada.
 /// Tras un error de escritura, conservarla para reconciliar en su ámbito.
 final class PreparedOperation {
-  PreparedOperation._(this._owner, this._access, this.operationId, this._row);
+  PreparedOperation._(
+    this._owner,
+    this._access,
+    this.operationId,
+    this._row,
+    this._photos,
+  );
 
   final Object _owner;
   final LocalStoreAccessContext _access;
   final String operationId;
   final Map<String, Object?> _row;
+  final List<CapturePhoto> _photos;
   _PreparationState _state = _PreparationState.ready;
 }
 
@@ -223,6 +244,7 @@ final class OperationQueue {
     this._db, {
     required this._admit,
     required this._context,
+    this.supportsDelivery = true,
     StorageClock? clock,
   }) : _clock = clock ?? utcNow;
 
@@ -230,7 +252,11 @@ final class OperationQueue {
   final StorageClock _clock;
   final StorageAdmission _admit;
   final LocalStoreAccessContext? Function() _context;
+  final bool supportsDelivery;
+  String get _visibleOperations =>
+      supportsDelivery ? 'visible_operations' : 'operations';
   final Object _owner = Object();
+  void Function()? onCaptured;
   static final _intentWrites = <String, Future<void>>{};
 
   // Multiple connections in this isolate must not race to begin a write
@@ -340,7 +366,9 @@ final class OperationQueue {
       'capture_intents',
       where:
           'account_id = ? AND device_id = ? AND ranch_id = ? AND section = ? '
-          'AND ${id == null ? 'draft_id' : 'intent_id'} = ?',
+          'AND ${id == null ? 'draft_id' : 'intent_id'} = ? '
+          'AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.operation_id = capture_intents.operation_id '
+          'AND NOT EXISTS (SELECT 1 FROM $_visibleOperations v WHERE v.operation_id = o.operation_id))',
       whereArgs: [
         context.identity.accountId,
         context.identity.deviceId,
@@ -359,7 +387,7 @@ final class OperationQueue {
     String draftId,
   ) async {
     final rows = await txn.query(
-      'drafts',
+      supportsDelivery ? 'visible_drafts' : 'drafts',
       columns: ['payload'],
       where: 'draft_id = ? AND ranch_id = ? AND kind = ?',
       whereArgs: [draftId, ranchId, kind],
@@ -442,7 +470,10 @@ final class OperationQueue {
     }
     final fingerprint = matchingCapture == null
         ? null
-        : _fingerprint(_captureRow(matchingCapture, _canonicalJson));
+        : _fingerprint(
+            _captureRow(matchingCapture, _canonicalJson),
+            matchingCapture.photos,
+          );
     final row = await _intentRow(_db, context, kind, id: id);
     if (row != null &&
         row['operation_id'] != null &&
@@ -453,8 +484,62 @@ final class OperationQueue {
     return row == null ? null : CaptureIntent._fromRow(row);
   });
 
-  static String _fingerprint(Map<String, Object?> row) =>
-      sha256.convert(utf8.encode(_canonicalJson(row))).toString();
+  static String _fingerprint(
+    Map<String, Object?> row,
+    List<CapturePhoto> photos,
+  ) => sha256
+      .convert(
+        utf8.encode(
+          _canonicalJson({
+            ...row,
+            if (photos.isNotEmpty)
+              'photos': [
+                for (final photo in photos)
+                  [photo.fileId, photo.uploadId, photo.image.hash],
+              ],
+          }),
+        ),
+      )
+      .toString();
+
+  static List<CapturePhoto> _photos(OperationCapture capture) {
+    final photos = List<CapturePhoto>.unmodifiable(capture.photos);
+    if (photos.isNotEmpty &&
+        (capture.kind != 'BIRTH_CREATE' && capture.kind != 'ANIMAL_CREATE' ||
+            photos.length > 20 ||
+            photos.map((p) => p.fileId).toSet().length != photos.length)) {
+      throw ArgumentError('Fotos incompatibles con la captura.');
+    }
+    return photos;
+  }
+
+  static void _requirePhotoPermission(
+    String kind,
+    List<CapturePhoto> photos,
+    bool Function(String) allows,
+  ) {
+    if (photos.isNotEmpty &&
+        kind == 'BIRTH_CREATE' &&
+        !allows('birth_evidence')) {
+      throw const LocalAccessDenied();
+    }
+  }
+
+  static Future<void> _savePhotos(
+    Transaction txn,
+    String id,
+    List<CapturePhoto> photos,
+  ) async {
+    for (final photo in photos) {
+      await txn.insert('delivery_photos', {
+        'operation_id': id,
+        'file_id': photo.fileId,
+        'upload_id': photo.uploadId,
+        'sha256': photo.image.hash,
+        'bytes': photo.image.bytes,
+      });
+    }
+  }
 
   /// Links a frozen capture to its UUID in the same transaction as insertion.
   /// SHA-256 covers the UTF-8 canonical JSON of the capture row: ranch, device,
@@ -474,7 +559,9 @@ final class OperationQueue {
         throw const LocalAccessDenied();
       }
       final row = _captureRow(operation, _canonicalJson);
-      final fingerprint = _fingerprint(row);
+      final photos = _photos(operation);
+      _requirePhotoPermission(operation.kind, photos, allows);
+      final fingerprint = _fingerprint(row, photos);
       late String result;
       await _serializeIntentWrite(
         context.identity.accountId,
@@ -524,6 +611,8 @@ final class OperationQueue {
               'created_at': now,
               'updated_at': now,
             }, conflictAlgorithm: ConflictAlgorithm.abort);
+            await _savePhotos(txn, id, photos);
+            _requirePhotoPermission(operation.kind, photos, allows);
             final linked = await txn.update(
               'capture_intents',
               {
@@ -546,6 +635,7 @@ final class OperationQueue {
           return true;
         }),
       );
+      if (write.committed) onCaptured?.call();
       return result;
     }, write: write);
   }
@@ -576,11 +666,13 @@ final class OperationQueue {
           throw const LocalAccessDenied();
         }
         _requireKind(operation.kind, allows);
+        _requirePhotoPermission(operation.kind, operation.photos, allows);
         return PreparedOperation._(
           _owner,
           context,
           _newOperationId(),
           _captureRow(operation, jsonEncode),
+          _photos(operation),
         );
       });
 
@@ -603,6 +695,7 @@ final class OperationQueue {
           final now = formatInstant(_clock());
           await write.transaction(_db, (txn) async {
             _requireKind(kind, allows);
+            _requirePhotoPermission(kind! as String, operation._photos, allows);
             try {
               await txn.insert('operations', {
                 ...operation._row,
@@ -611,6 +704,12 @@ final class OperationQueue {
                 'created_at': now,
                 'updated_at': now,
               }, conflictAlgorithm: ConflictAlgorithm.abort);
+              await _savePhotos(txn, operation.operationId, operation._photos);
+              _requirePhotoPermission(
+                kind as String,
+                operation._photos,
+                allows,
+              );
             } on DatabaseException catch (error) {
               if (error.isUniqueConstraintError()) {
                 throw const LocalAccessDenied();
@@ -631,6 +730,7 @@ final class OperationQueue {
       },
       write: write,
     );
+    onCaptured?.call();
   }
 
   /// Consults the original scope after a confirmed or uncertain commit.
@@ -665,7 +765,7 @@ final class OperationQueue {
     if (originalKind != null) _requireKind(originalKind, allows);
     final kinds = originalKind == null ? _kinds(allows) : [originalKind];
     final rows = await _db.query(
-      'operations',
+      _visibleOperations,
       where: 'ranch_id = ? AND operation_id = ? AND kind IN (${_marks(kinds)})',
       whereArgs: [ranchId, operationId, ...kinds],
     );
@@ -677,7 +777,7 @@ final class OperationQueue {
       _admit(ranchId, OfflineCapability.consult, (allows) async {
         final kinds = _kinds(allows);
         final rows = await _db.query(
-          'operations',
+          _visibleOperations,
           where: 'ranch_id = ? AND $_pendingSql AND kind IN (${_marks(kinds)})',
           whereArgs: [ranchId, ...kinds],
           orderBy: 'created_at, rowid',
@@ -694,7 +794,7 @@ final class OperationQueue {
 
   Future<int> _pendingCount(String ranchId, List<String> kinds) async {
     final rows = await _db.rawQuery(
-      'SELECT COUNT(*) AS n FROM operations WHERE ranch_id = ? AND '
+      'SELECT COUNT(*) AS n FROM $_visibleOperations WHERE ranch_id = ? AND '
       '$_pendingSql AND kind IN (${_marks(kinds)})',
       [ranchId, ...kinds],
     );
@@ -787,12 +887,71 @@ ON CONFLICT (operation_id) DO UPDATE SET
   ) => _admit(ranchId, OfflineCapability.consult, (allows) async {
     final kinds = _kinds(allows);
     final rows = await _db.rawQuery(
-      'SELECT r.* FROM receipts r JOIN operations o '
+      'SELECT r.* FROM receipts r JOIN $_visibleOperations o '
       'ON r.operation_id = o.operation_id AND r.ranch_id = o.ranch_id '
       'WHERE o.ranch_id = ? AND o.operation_id = ? AND o.kind IN (${_marks(kinds)})',
       [ranchId, operationId, ...kinds],
     );
     return rows.isEmpty ? null : OperationReceipt._fromRow(rows.single);
+  });
+
+  /// Recovered birth drafts must describe the same children and declared files.
+  Future<bool> matchesSubmittedBirth(String id, OperationCapture capture) =>
+      _admit(capture.ranchId, OfflineCapability.consult, (allows) async {
+        _requireKind('BIRTH_CREATE', allows);
+        return _db.transaction((txn) async {
+          final rows = await txn.query(
+            _visibleOperations,
+            columns: ['payload'],
+            where: "operation_id = ? AND ranch_id = ? AND device_id = ? AND kind = 'BIRTH_CREATE'",
+            whereArgs: [id, capture.ranchId, capture.deviceId],
+          );
+          if (rows.isEmpty ||
+              _canonicalJson(
+                    decodeJsonObject(rows.single['payload']! as String),
+                  ) !=
+                  _canonicalJson(capture.payload)) {
+            return false;
+          }
+          final files = await txn.query(
+            'delivery_photos',
+            columns: ['file_id', 'upload_id', 'sha256'],
+            where: 'operation_id = ?',
+            whereArgs: [id],
+            orderBy: 'rowid',
+          );
+          if (files.length != capture.photos.length) return false;
+          for (var i = 0; i < files.length; i++) {
+            final photo = capture.photos[i];
+            if (files[i]['file_id'] != photo.fileId ||
+                files[i]['upload_id'] != photo.uploadId ||
+                files[i]['sha256'] != photo.image.hash) {
+              return false;
+            }
+          }
+          return true;
+        });
+      });
+
+  /// Identities disclosed by the server with current collection and animal access.
+  Future<Map<String, String>> offspringIds(
+    String ranchId,
+    String operationId,
+  ) => _admit(ranchId, OfflineCapability.consult, (allows) async {
+    if (!allows('inventory') || !allows('reproduction')) {
+      throw const LocalAccessDenied();
+    }
+    final rows = await _db.rawQuery(
+      'SELECT d.client_refs FROM delivery_metadata d JOIN $_visibleOperations o '
+      'ON d.operation_id = o.operation_id WHERE o.ranch_id = ? AND o.operation_id = ? '
+      "AND o.kind = 'BIRTH_CREATE' AND d.restricted = 0",
+      [ranchId, operationId],
+    );
+    return rows.isEmpty
+        ? {}
+        : Map<String, String>.from(
+            jsonDecode(rows.single['client_refs']! as String) as Map,
+          );
   });
 
   /// Retira de la cola del rancho las operaciones `CONFIRMED` que tienen un
@@ -813,6 +972,7 @@ ON CONFLICT (operation_id) DO UPDATE SET
 SELECT o.operation_id, o.kind FROM operations o
 JOIN receipts r ON r.operation_id = o.operation_id AND r.ranch_id = o.ranch_id
 WHERE o.ranch_id = ? AND o.state = 'CONFIRMED' AND r.status = 'CONFIRMED'
+AND NOT EXISTS (SELECT 1 FROM delivery_photos f WHERE f.operation_id = o.operation_id AND f.bytes IS NOT NULL)
 AND o.kind IN (${_marks(kinds)})''',
             [ranchId, ...kinds],
           );

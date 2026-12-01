@@ -93,6 +93,26 @@ final class OfflineAuthorizationMetadata {
 
   /// Verified counter reading tied to the server time reference.
   final MonotonicReading referenceReading;
+
+  OfflineAuthorizationMetadata? withoutRanches(Set<String> removed) {
+    if (removed.isEmpty) return this;
+    final original = authorization;
+    final remaining = original.permissions
+        .where((p) => !removed.contains(p.ranchId))
+        .toSet();
+    if (removed.contains('') || remaining.isEmpty) return null;
+    return OfflineAuthorizationMetadata(
+      referenceReading: referenceReading,
+      authorization: OfflineAuthorization(
+        id: original.id,
+        identity: original.identity,
+        serverReferenceAt: original.serverReferenceAt,
+        expiresAt: original.expiresAt,
+        revoked: original.revoked,
+        permissions: remaining,
+      ),
+    );
+  }
 }
 
 abstract interface class OfflineAuthorizationProvider {
@@ -112,9 +132,11 @@ final class OfflineAuthorizationVerified extends OfflineAuthorizationUpdate {
   final OfflineAuthorizationMetadata metadata;
 }
 
-/// Authoritative withdrawal for the requested identity.
+/// Providers can withdraw specific ranches or the entire grant.
 final class OfflineAuthorizationWithdrawn extends OfflineAuthorizationUpdate {
-  const OfflineAuthorizationWithdrawn();
+  const OfflineAuthorizationWithdrawn({this.ranches});
+
+  final Set<String>? ranches;
 }
 
 /// No authoritative change, for example a transport failure.

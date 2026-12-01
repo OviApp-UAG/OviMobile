@@ -10,10 +10,77 @@ import 'migrations.dart';
 const List<Migration> schemaMigrations = [
   Migration(1, _createV1),
   Migration(2, _createCaptureIntents),
+  Migration(3, _createDeliveryTables),
 ];
 
 /// Versión de esquema que conoce esta compilación.
 int get currentSchemaVersion => schemaMigrations.length;
+
+Future<void> _createDeliveryTables(Transaction txn) async {
+  await txn.execute('''
+CREATE TABLE delivery_photos (
+  file_id TEXT PRIMARY KEY NOT NULL,
+  upload_id TEXT UNIQUE NOT NULL,
+  operation_id TEXT NOT NULL REFERENCES operations(operation_id) ON DELETE CASCADE,
+  sha256 TEXT NOT NULL,
+  bytes BLOB,
+  receipt_status TEXT,
+  received_at TEXT,
+  CHECK((bytes IS NOT NULL AND length(bytes) BETWEEN 1 AND 5000000)
+     OR (bytes IS NULL AND receipt_status IS NOT NULL AND received_at IS NOT NULL))
+)''');
+  await txn.execute(
+    'CREATE INDEX delivery_photos_capture ON delivery_photos(operation_id)',
+  );
+  await txn.execute('''
+CREATE TABLE delivery_metadata (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(operation_id) ON DELETE CASCADE,
+  restricted INTEGER NOT NULL DEFAULT 0 CHECK(restricted IN (0,1)),
+  client_refs TEXT NOT NULL DEFAULT '{}'
+)''');
+  await txn.execute('''
+CREATE TABLE withdrawn_grants (
+  authorization_ref TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  ranch_id TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(authorization_ref, device_id, ranch_id)
+)''');
+  await txn.execute('''
+CREATE TABLE offline_grants (
+  device_id TEXT PRIMARY KEY NOT NULL,
+  grant_id TEXT NOT NULL,
+  server_reference_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  boot_id TEXT NOT NULL,
+  elapsed_us INTEGER NOT NULL,
+  permissions TEXT NOT NULL
+)''');
+  await txn.execute(
+    'CREATE VIEW visible_operations AS SELECT o.rowid AS rowid, o.* FROM operations o '
+    'WHERE NOT EXISTS (SELECT 1 FROM withdrawn_grants w '
+    "WHERE (w.ranch_id = '' OR w.ranch_id = o.ranch_id) AND w.device_id = o.device_id AND w.authorization_ref = o.authorization_ref)",
+  );
+  await txn.execute(
+    'CREATE TABLE draft_grants (draft_id TEXT PRIMARY KEY REFERENCES drafts(draft_id) '
+    'ON DELETE CASCADE, device_id TEXT NOT NULL, authorization_ref TEXT NOT NULL)',
+  );
+  await txn.execute(
+    'CREATE TABLE download_grants (download_id TEXT PRIMARY KEY REFERENCES download_packages(download_id) '
+    'ON DELETE CASCADE, device_id TEXT NOT NULL, authorization_ref TEXT NOT NULL)',
+  );
+  await txn.execute(
+    'CREATE VIEW visible_downloads AS SELECT p.* FROM download_packages p '
+    'LEFT JOIN download_grants g ON p.download_id = g.download_id WHERE NOT EXISTS '
+    "(SELECT 1 FROM withdrawn_grants w WHERE (w.ranch_id = '' OR w.ranch_id = p.ranch_id) AND (g.download_id IS NULL OR "
+    '(w.device_id = g.device_id AND w.authorization_ref = g.authorization_ref)))',
+  );
+  await txn.execute(
+    'CREATE VIEW visible_drafts AS SELECT d.rowid AS rowid, d.* FROM drafts d '
+    'LEFT JOIN draft_grants g ON g.draft_id = d.draft_id WHERE NOT EXISTS '
+    "(SELECT 1 FROM withdrawn_grants w WHERE (w.ranch_id = '' OR w.ranch_id = d.ranch_id) AND (g.draft_id IS NULL OR "
+    '(w.device_id = g.device_id AND w.authorization_ref = g.authorization_ref)))',
+  );
+}
 
 /// Esquema 1.
 ///

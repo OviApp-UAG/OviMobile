@@ -30,14 +30,28 @@ class ApiClient {
   final Duration timeout;
   final http.Client _httpClient;
 
+  /// Pin one credential for an entire exchange, including receipt recovery.
+  /// Clearing the session prevents any further authenticated requests.
+  Future<ApiClient?> forDelivery(bool Function() isCurrent) async {
+    if (!isCurrent()) return null;
+    final token = await accessTokenProvider?.call();
+    if (token == null || token.isEmpty || !isCurrent()) return null;
+    return ApiClient(
+      config: config,
+      httpClient: _httpClient,
+      timeout: timeout,
+      accessTokenProvider: () {
+        if (!isCurrent()) throw http.ClientException('Sesión cerrada.');
+        return token;
+      },
+    );
+  }
+
   /// Consulta una ruta relativa a `/api/v1/`, por ejemplo `health/`.
   Future<ApiResult> get(String relativePath) async {
-    final uri = config.resolve(relativePath);
-    return _exchange(
-      (headers) => _httpClient.get(uri, headers: headers),
-      _readJson,
-      (error) => error,
-    );
+    final request = http.Request('GET', _resolveRequest(relativePath))
+      ..followRedirects = false;
+    return _send<ApiResult>(request, _readJson, (error) => error);
   }
 
   /// Envía JSON una sola vez. Un error de transporte no indica si se aplicó.
@@ -78,6 +92,20 @@ class ApiClient {
     );
   }
 
+  Future<ApiResult> uploadPhoto(
+    String relativePath, {
+    required Map<String, String> fields,
+    required List<int> bytes,
+  }) {
+    final request = http.MultipartRequest('POST', _resolveRequest(relativePath))
+      ..followRedirects = false
+      ..fields.addAll(fields)
+      ..files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: 'evidencia'),
+      );
+    return _send<ApiResult>(request, _readJson, (error) => error);
+  }
+
   Uri _resolveRequest(String relativePath) {
     final resolved = config.resolve(relativePath);
     if (resolved.origin != config.baseUri.origin ||
@@ -89,7 +117,7 @@ class ApiClient {
   }
 
   Future<T> _send<T>(
-    http.Request request,
+    http.BaseRequest request,
     T Function(http.Response) read,
     T Function(ApiTransportError) transportError, {
     String accept = 'application/json',

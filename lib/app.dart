@@ -11,9 +11,11 @@ import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
 import 'pages/session_locked_page.dart';
 import 'session/offline_access_policy.dart';
+import 'session/api_offline_authorization.dart';
 import 'session/session_controller.dart';
 import 'session/session_navigation_coordinator.dart';
 import 'session/session_protection_gate.dart';
+import 'session/session_protection_ports.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
@@ -39,6 +41,7 @@ class OviApp extends StatefulWidget {
     this.openLocalStore,
     this.sessionNavigation,
     this.destinations,
+    this.accessTokenProvider,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -64,6 +67,7 @@ class OviApp extends StatefulWidget {
 
   /// Destinos opcionales del área operativa para pruebas.
   final List<AppDestination>? destinations;
+  final AccessTokenProvider? accessTokenProvider;
 
   @override
   State<OviApp> createState() => _OviAppState();
@@ -77,6 +81,13 @@ class _OviAppState extends State<OviApp> {
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
   late ProtectedBackGuard _backGuard;
+  ApiClient? _deliveryApi;
+  int _deliveryGeneration = 0;
+  int? _scheduledDelivery;
+  Future<void> _delivery = Future.value();
+
+  LocalStoreOpenFn get _openStore =>
+      widget.openLocalStore ?? deviceLocalStoreFactory().open;
 
   @override
   void initState() {
@@ -85,27 +96,152 @@ class _OviAppState extends State<OviApp> {
     _navigation = SessionNavigationCoordinator(
       _session,
       widget.sessionNavigation,
+      withdrawnRanches: widget.accessTokenProvider == null ? null : _withdrawn,
+      loadGrant: widget.accessTokenProvider == null
+          ? null
+          : (id) => _metadataOpening(id, (store) => store.loadGrant(id)),
+      saveGrant: widget.accessTokenProvider == null
+          ? null
+          : (grant, current) => _metadataOpening(
+              grant.authorization.identity,
+              (store) => store.saveGrant(grant, current),
+            ),
+      withdrawGrant: widget.accessTokenProvider == null
+          ? null
+          : (id, grant, ranches) => _metadataOpening(
+              id,
+              (store) => store.withdrawGrant(id, grant, ranches),
+            ),
     );
     _localStore = LocalStoreController(
       access: _navigation,
-      openStore: widget.openLocalStore ?? deviceLocalStoreFactory().open,
+      openStore: _openStore,
+      onCaptured: _networkChanged,
     );
 
     final config = widget.apiConfig ?? ApiConfig.fromEnvironment();
     if (config is ApiConfigured) {
       final client = widget.httpClient ?? (_ownedHttpClient = http.Client());
+      if (widget.accessTokenProvider != null) {
+        _deliveryApi = ApiClient(
+          config: config,
+          httpClient: client,
+          accessTokenProvider: widget.accessTokenProvider,
+        );
+        final clock = widget.sessionNavigation?.clock;
+        if (clock != null) {
+          _navigation.onlineAuthorization = ApiOfflineAuthorization(
+            _deliveryApi!,
+            clock,
+            () {
+              final state = _session.state;
+              if (state is! ActiveSession) return [];
+              final selected = state.activeRanch;
+              return selected == null
+                  ? state.memberships
+                        .where((link) => link.isActive)
+                        .map((link) => link.ranch.id)
+                        .toList()
+                  : [selected.id];
+            },
+            (id) => mounted && id == _navigation.identity,
+          );
+        }
+      }
       _connection = ConnectionController(
         client: ApiClient(config: config, httpClient: client),
       );
       // Una sola comprobación al abrir; después, solo a petición.
+      _connection.addListener(_networkChanged);
+      _session.addListener(_accountChanged);
       unawaited(_connection.check());
     } else {
       _connection = ConnectionController.notConfigured(config);
     }
   }
 
+  Future<Set<String>> _withdrawn(
+    OfflineIdentity identity,
+    String grantId,
+  ) async {
+    return _metadataOpening(
+      identity,
+      (handle) => handle.withdrawnRanches(identity, grantId),
+    );
+  }
+
+  Future<T> _metadataOpening<T>(
+    OfflineIdentity identity,
+    Future<T> Function(LocalStore) work,
+  ) async {
+    final handle = await _openStore(identity.accountId);
+    try {
+      return await work(handle);
+    } finally {
+      await handle.close();
+    }
+  }
+
+  void _accountChanged() {
+    _deliveryGeneration++;
+    _networkChanged();
+  }
+
+  Future<void> _reconnect() async {
+    await _connection.check();
+    if (mounted && _connection.status is ConnectionAvailable) {
+      await _navigation.refreshAuthorization();
+    }
+  }
+
+  void _networkChanged() {
+    final api = _deliveryApi;
+    final identity = _navigation.identity;
+    if (api == null ||
+        identity == null ||
+        _connection.status is! ConnectionAvailable) {
+      return;
+    }
+    final generation = _deliveryGeneration;
+    if (_scheduledDelivery == generation) return;
+    _scheduledDelivery = generation;
+    bool current() =>
+        mounted &&
+        generation == _deliveryGeneration &&
+        _navigation.identity == identity;
+    _delivery = _delivery
+        .then((_) async {
+          if (_scheduledDelivery == generation) _scheduledDelivery = null;
+          if (!current()) return;
+          final handle = await _openStore(identity.accountId);
+          try {
+            await handle.deliver(api, identity, current, (grant, ranch) {
+              if (current()) {
+                _navigation.observeRestrictedReceipt(identity, grant, ranch);
+              }
+            });
+          } finally {
+            await handle.close();
+          }
+        })
+        .onError((Object error, StackTrace stack) {
+          // Local data remain queued. A new connectivity check can resume delivery.
+          FlutterError.reportError(
+            FlutterErrorDetails(
+              exception: StateError(
+                'No se pudo completar la sincronización local.',
+              ),
+              library: 'OviMobile',
+            ),
+          );
+        });
+  }
+
   @override
   void dispose() {
+    _deliveryGeneration++;
+    _session.removeListener(_accountChanged);
+    _connection.removeListener(_networkChanged);
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
     _navigation.dispose();
@@ -150,8 +286,11 @@ class _OviAppState extends State<OviApp> {
                   final identity = _navigation.identity;
                   final permission = _navigation.shellPermission;
                   if (identity == null || permission == null) {
-                    return const OfflineAccessBlockedPage(
+                    return OfflineAccessBlockedPage(
                       status: OfflineAccessStatus.unverifiable,
+                      onReconnect: identity != null && _deliveryApi != null
+                          ? _reconnect
+                          : null,
                     );
                   }
                   return SessionProtectionGate(
@@ -161,6 +300,7 @@ class _OviAppState extends State<OviApp> {
                     identity: identity,
                     permission: permission,
                     metadata: _navigation.metadata,
+                    onReconnect: _deliveryApi != null ? _reconnect : null,
                     contentBuilder: (_) => SessionNavigationScope(
                       coordinator: _navigation,
                       child: navigator!,

@@ -41,11 +41,19 @@ final class Draft {
 /// Eliminar un borrador es una acción explícita de la persona; es distinto
 /// de la cola, cuyas operaciones pendientes no se pueden borrar.
 final class DraftRepository {
-  DraftRepository(this._db, {required this._admit, StorageClock? clock})
-    : _clock = clock ?? utcNow;
+  DraftRepository(
+    this._db, {
+    required this._admit,
+    StorageClock? clock,
+    required this._context,
+    required this.supportsDelivery,
+  }) : _clock = clock ?? utcNow;
 
   final Database _db;
   final StorageClock _clock;
+  final LocalStoreAccessContext? Function() _context;
+  final bool supportsDelivery;
+  String get _visibleDrafts => supportsDelivery ? 'visible_drafts' : 'drafts';
   final StorageAdmission _admit;
 
   /// Crea o actualiza [draft] en su rancho.
@@ -74,6 +82,14 @@ final class DraftRepository {
         } else {
           final row = rows.single;
           if (row['ranch_id'] != draft.ranchId) throw const LocalAccessDenied();
+          if ((await txn.query(
+            _visibleDrafts,
+            columns: ['draft_id'],
+            where: 'draft_id = ?',
+            whereArgs: [draft.draftId],
+          )).isEmpty) {
+            throw const LocalAccessDenied();
+          }
           _requireKind(row['kind'], allows);
           _requireKind(draft.kind, allows);
           await txn.update(
@@ -88,6 +104,15 @@ final class DraftRepository {
           );
           _requireKind(row['kind'], allows);
         }
+        if (supportsDelivery) {
+          final access = _context();
+          if (access == null) throw const LocalAccessDenied();
+          await txn.insert('draft_grants', {
+            'draft_id': draft.draftId,
+            'device_id': access.identity.deviceId,
+            'authorization_ref': access.authorizationId,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
         _requireKind(draft.kind, allows);
         return true;
       });
@@ -101,7 +126,7 @@ final class DraftRepository {
   ) => _admit(ranchId, OfflineCapability.consult, (allows) async {
     final kinds = _allowedKinds(allows);
     final rows = await _db.query(
-      'drafts',
+      _visibleDrafts,
       where:
           'ranch_id = ? AND draft_id = ? AND kind IN (${_placeholders(kinds)})',
       whereArgs: [ranchId, draftId, ...kinds],
@@ -114,7 +139,7 @@ final class DraftRepository {
       _admit(ranchId, OfflineCapability.consult, (allows) async {
         final kinds = _allowedKinds(allows);
         final rows = await _db.query(
-          'drafts',
+          _visibleDrafts,
           where: 'ranch_id = ? AND kind IN (${_placeholders(kinds)})',
           whereArgs: [ranchId, ...kinds],
           orderBy: 'updated_at DESC, rowid DESC',
@@ -129,7 +154,7 @@ final class DraftRepository {
       final kinds = _allowedKinds(allows);
       return write.transaction(_db, (txn) async {
         final rows = await txn.query(
-          'drafts',
+          _visibleDrafts,
           columns: ['kind'],
           where:
               'ranch_id = ? AND draft_id = ? AND kind IN (${_placeholders(kinds)})',

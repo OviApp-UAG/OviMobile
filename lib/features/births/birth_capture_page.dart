@@ -2,7 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_controller.dart';
 import '../../session/ranch_day.dart';
+import '../../storage/capture_intent_coordinator.dart';
+import '../../storage/operation_queue.dart';
+import '../evidence/evidence_source.dart';
+import '../evidence/image_processor.dart';
 import 'birth_draft.dart';
+import 'birth_submission.dart';
 import 'offspring_form.dart';
 
 /// Inputs supplied by the development composition. MOB-010/API-022 will supply
@@ -16,6 +21,8 @@ class BirthCapturePage extends StatefulWidget {
     required this.breeds,
     required this.colors,
     this.ranchToday,
+    this.submission,
+    this.evidenceSource,
   });
 
   final BirthScope scope;
@@ -24,6 +31,8 @@ class BirthCapturePage extends StatefulWidget {
   final Map<String, String> breeds;
   final Map<String, String> colors;
   final RanchToday? ranchToday;
+  final BirthSubmission? submission;
+  final EvidenceSource? evidenceSource;
 
   @override
   State<BirthCapturePage> createState() => _BirthCapturePageState();
@@ -42,6 +51,11 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
   OffspringDraft? _editing;
   String _quantity = '';
   String? _quantityError;
+  final _photos = <CapturePhoto>[];
+  bool _working = false;
+  bool _sealed = false;
+  bool _submitted = false;
+  String? _submissionNotice;
 
   @override
   void initState() {
@@ -72,7 +86,9 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
         state is ActiveSession &&
         state.account.id == _originalScope.accountId &&
         state.activeRanch?.id == _originalScope.ranchId &&
-        state.effectivePermissions.contains('reproduction.capture');
+        state.effectivePermissions.contains(
+          widget.submission == null ? 'reproduction.capture' : 'birth.capture',
+        );
   }
 
   void _scopeChanged() {
@@ -91,6 +107,8 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       responsibleId: _originalScope.accountId,
     );
     _dismissDialog();
+    _photos.clear();
+    _submissionNotice = null;
   }
 
   void _dismissDialog() {
@@ -173,11 +191,14 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       _draft.extraConfirmed;
 
   Future<void> _back() async {
+    if (_working) return;
     if (_editing != null) {
       setState(() => _editing = null);
       return;
     }
     if (!_invalidated &&
+        !_submitted &&
+        !_sealed &&
         _hasCapture &&
         !await _ask(
           'Descartar borrador',
@@ -187,6 +208,66 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
     }
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
       Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _addPhoto() async {
+    final source = widget.evidenceSource;
+    final mother = _draft.mother;
+    if (source == null ||
+        mother == null ||
+        _photos.length >= 20 ||
+        _working ||
+        _sealed) {
+      return;
+    }
+    setState(() => _working = true);
+    try {
+      final bytes = await source.select((
+        accountId: _originalScope.accountId,
+        ranchId: _originalScope.ranchId,
+        resourceId: mother.id,
+      ));
+      if (bytes == null || !mounted || !_inScope) return;
+      final image = await const FlutterEvidenceImageProcessor().process(bytes);
+      if (mounted && !_invalidated && _inScope) {
+        _photos.add(CapturePhoto(image));
+      }
+    } catch (_) {
+      if (mounted && _inScope) {
+        _submissionNotice = 'No se pudo preparar la foto.';
+      }
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Future<void> _confirmCapture() async {
+    final submission = widget.submission;
+    if (submission == null || _working || !_inScope) return;
+    setState(() => _working = true);
+    try {
+      final today = widget.ranchToday?.call(_originalScope.ranchId);
+      _draft.capturePayload(today);
+      _sealed = true;
+      final result = await submission.confirm(_draft, today, _photos);
+      if (!mounted || _invalidated || !_inScope) return;
+      if (result.status == CaptureConfirmationStatus.confirmed ||
+          result.status ==
+              CaptureConfirmationStatus.committedVerificationUnavailable) {
+        _submitted = true;
+        _photos.clear();
+        _submissionNotice = 'Parto guardado en el dispositivo.';
+      } else {
+        _submissionNotice = 'No se pudo verificar el guardado. Puedes consultar de nuevo la misma captura.';
+      }
+    } on FormatException catch (error) {
+      _submissionNotice = error.message;
+    } catch (_) {
+      _submissionNotice =
+          'No se pudo confirmar el guardado en este dispositivo.';
+    } finally {
+      if (mounted) setState(() => _working = false);
     }
   }
 
@@ -223,7 +304,11 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Registrar parto · Demostración'),
+          title: Text(
+            widget.submission == null
+                ? 'Registrar parto · Demostración'
+                : 'Registrar parto',
+          ),
           leading: ModalRoute.of(context)?.canPop == true
               ? BackButton(onPressed: _back)
               : null,
@@ -243,9 +328,10 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
                     _review ? 'Vista previa' : 'Borrador local',
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
-                  const Text(
-                    'Datos de ejemplo. La captura permanece en esta pantalla.',
-                  ),
+                  if (widget.submission == null)
+                    const Text(
+                      'Datos de ejemplo. La captura permanece en esta pantalla.',
+                    ),
                   const SizedBox(height: 16),
                   if (_editing case final child?) ...[
                     Text('Ficha ${_draft.offspring.indexOf(child) + 1}'),
@@ -261,13 +347,32 @@ class _BirthCapturePageState extends State<BirthCapturePage> {
                     ),
                   ] else ...[
                     if (_review) ..._summary(validation) else ..._capture(),
-                    ..._fiches(validation),
-                    if (_review)
+                    if (!_sealed && !_working) ..._fiches(validation),
+                    if (_review && widget.submission != null) ...[
+                      if (widget.evidenceSource != null && !_sealed)
+                        OutlinedButton(
+                          onPressed: _working || _photos.length >= 20
+                              ? null
+                              : _addPhoto,
+                          child: Text('Adjuntar foto (${_photos.length}/20)'),
+                        ),
+                      if (!_submitted)
+                        FilledButton(
+                          onPressed: _working ? null : _confirmCapture,
+                          child: Text(
+                            _sealed
+                                ? 'Verificar guardado'
+                                : 'Confirmar en el dispositivo',
+                          ),
+                        ),
+                      if (_submissionNotice != null) Text(_submissionNotice!),
+                    ],
+                    if (_review && !_sealed && !_working)
                       OutlinedButton(
                         onPressed: () => setState(() => _review = false),
                         child: const Text('Volver a editar'),
                       )
-                    else
+                    else if (!_review)
                       FilledButton(
                         onPressed: () => setState(() => _review = true),
                         child: const Text('Revisar borrador'),

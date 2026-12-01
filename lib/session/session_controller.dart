@@ -104,6 +104,18 @@ class SessionController extends ChangeNotifier {
     return true;
   }
 
+  /// Una autorización parcial puede exigir seleccionar otro rancho de la cuenta.
+  void clearRanchSelection() {
+    final current = _state;
+    if (current is! ActiveSession || current.activeMembership == null) return;
+    _state = ActiveSession._(
+      account: current.account,
+      memberships: current.memberships,
+      activeMembership: null,
+    );
+    notifyListeners();
+  }
+
   /// Quita la cuenta y el rancho activo de la aplicación.
   void clear() {
     if (_state is NoSession) {

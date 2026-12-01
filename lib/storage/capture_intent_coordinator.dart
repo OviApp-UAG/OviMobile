@@ -188,6 +188,7 @@ final class CaptureIntentCoordinator {
       effectiveDate: capture.effectiveDate,
       authorizationRef: capture.authorizationRef,
       captureContext: context == null ? null : copy(context),
+      photos: List.unmodifiable(capture.photos),
     );
   }
 }

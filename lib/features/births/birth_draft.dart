@@ -198,6 +198,79 @@ final class BirthDraft {
   static bool validReason(String value) =>
       value.trim().isNotEmpty && value.trim().length <= 1000;
 
+  Map<String, Object?> capturePayload(String? today) {
+    if (errors(ranchToday: today).isNotEmpty ||
+        validateOffspring().values.any((errors) => errors.isNotEmpty)) {
+      throw const FormatException('Completa el parto y cada ficha.');
+    }
+    String reason(String value) {
+      final text = value.trim();
+      if (text.length < 10 || text.length > 1000) {
+        throw const FormatException(
+          'Los motivos deben contener entre 10 y 1000 caracteres.',
+        );
+      }
+      return text;
+    }
+
+    Map<String, Object?> missing(String field, String value) => {
+      'field': field,
+      'motivo': reason(value),
+      'responsable_id': responsibleId,
+    };
+    return {
+      'madre_id': mother!.id,
+      'responsable_id': responsibleId,
+      'fecha_efectiva': date.trim(),
+      if (time.trim().isNotEmpty) 'hora_efectiva': time.trim(),
+      if (pregnancy != null) 'gestacion_id': pregnancy!.id,
+      if (pregnancy == null) ...{
+        'motivo_sin_gestacion': reason(noPregnancyReason),
+        'motivo_historico': reason(historicalReason),
+      },
+      if (total > 10) ...{
+        'cantidad_extra_confirmada': true,
+        'motivo': reason(extraReason),
+      },
+      'crias': [
+        for (final child in _offspring)
+          {
+            'client_ref': child.clientRef,
+            'folio': child.trimmedFolio,
+            'condicion_nacimiento': child.condition == BirthCondition.live
+                ? 'LIVE'
+                : 'STILLBORN',
+            'sexo': child.sex!.name.toUpperCase(),
+            'raza_codigo': child.breed,
+            'color_codigo': child.color,
+            'padre': {
+              'tipo': child.paternity.name.toUpperCase(),
+              if (child.paternity == PaternityType.unknown) ...{
+                'motivo': child.unknownReason.trim(),
+                'certeza': 'DECLARED',
+              } else ...{
+                'animal_id': pregnancy!.fatherId,
+                'certeza': switch (pregnancy!.certainty!) {
+                  PaternityCertainty.declared => 'DECLARED',
+                  PaternityCertainty.documented => 'DOCUMENTED',
+                  PaternityCertainty.geneticallyVerified =>
+                    'GENETICALLY_VERIFIED',
+                },
+              },
+            },
+            if (child.weightKg != null) 'peso_nacimiento_kg': child.weightKg,
+            'faltantes': [
+              if (child.condition == BirthCondition.live &&
+                  child.weightKg == null)
+                missing('peso_nacimiento_kg', child.missingWeightReason),
+              if (child.sex == OffspringSex.undetermined)
+                missing('sexo', child.undeterminedSexReason),
+            ],
+          },
+      ],
+    };
+  }
+
   List<String> errors({required String? ranchToday}) {
     return [
       if (mother == null || mother!.scope != scope)

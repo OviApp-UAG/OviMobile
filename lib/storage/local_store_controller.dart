@@ -43,13 +43,18 @@ final class LocalStoreFailed extends LocalStoreState {
 
 /// Expone una sola apertura vinculada al contexto de acceso vigente.
 class LocalStoreController extends ChangeNotifier {
-  LocalStoreController({required this._access, required this._openStore}) {
+  LocalStoreController({
+    required this._access,
+    required this._openStore,
+    this.onCaptured,
+  }) {
     _access.localStoreAccessChanges.addListener(_syncAccess);
     _syncAccess();
   }
 
   final LocalStoreAccessSource _access;
   final LocalStoreOpenFn _openStore;
+  final VoidCallback? onCaptured;
 
   LocalStoreState _state = const LocalStoreClosed();
   LocalStoreAccessContext? _target;
@@ -148,6 +153,7 @@ class LocalStoreController extends ChangeNotifier {
         () => _isCurrent(generation, target),
         (permission) => _access.allowsStorage(target, permission),
       );
+      store.queue.onCaptured = onCaptured;
       next = LocalStoreReady(store);
     } on CloseUncertain catch (failure) {
       _rememberCloseFailure(failure);

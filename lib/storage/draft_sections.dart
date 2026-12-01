@@ -3,4 +3,5 @@
 const draftSections = <String, String>{
   'BIRTH_CREATE': 'reproduction',
   'WEIGHT_CREATE': 'weights',
+  'ANIMAL_CREATE': 'inventory',
 };

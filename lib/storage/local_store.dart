@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite_sqlcipher/sqlite_api.dart';
 
 import '../session/session_protection_ports.dart';
+import '../api/api_client.dart';
+import 'queue_delivery.dart';
 import 'draft_sections.dart';
 import 'draft_repository.dart';
 import 'local_store_failure.dart';

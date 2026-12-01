@@ -38,14 +38,20 @@ typedef _AuthorizationRequest = ({
 final class SessionNavigationCoordinator extends ChangeNotifier
     with WidgetsBindingObserver
     implements LocalStoreAccessSource {
-  SessionNavigationCoordinator(this._session, this._dependencies)
-    : policy = OfflineAccessPolicy(
-        _dependencies?.clock ?? const _UnavailableClock(),
-      ),
-      protection = SessionProtectionController(
-        clock: _dependencies?.clock ?? const _UnavailableClock(),
-        unlockProvider: _dependencies?.unlockProvider,
-      ) {
+  SessionNavigationCoordinator(
+    this._session,
+    this._dependencies, {
+    this.withdrawnRanches,
+    this.loadGrant,
+    this.saveGrant,
+    this.withdrawGrant,
+  }) : policy = OfflineAccessPolicy(
+         _dependencies?.clock ?? const _UnavailableClock(),
+       ),
+       protection = SessionProtectionController(
+         clock: _dependencies?.clock ?? const _UnavailableClock(),
+         unlockProvider: _dependencies?.unlockProvider,
+       ) {
     _session.addListener(_sessionChanged);
     WidgetsBinding.instance.addObserver(this);
     _sessionChanged();
@@ -53,6 +59,15 @@ final class SessionNavigationCoordinator extends ChangeNotifier
 
   final SessionController _session;
   final SessionNavigationDependencies? _dependencies;
+  final Future<Set<String>> Function(OfflineIdentity, String)? withdrawnRanches;
+  final Future<OfflineAuthorizationMetadata?> Function(OfflineIdentity)?
+  loadGrant;
+  final Future<void> Function(OfflineAuthorizationMetadata, bool Function())?
+  saveGrant;
+  final Future<void> Function(OfflineIdentity, String, Set<String>)?
+  withdrawGrant;
+  final _withdrawnGrants = <(OfflineIdentity, String), Set<String>>{};
+  OfflineAuthorizationProvider? onlineAuthorization;
   final OfflineAccessPolicy policy;
   final SessionProtectionController protection;
   final _lifecycleChanges = ChangeNotifier();
@@ -203,9 +218,14 @@ final class SessionNavigationCoordinator extends ChangeNotifier
 
   void _sessionChanged() {
     _generation++;
-    _metadata = null;
+    final retained =
+        _metadata?.authorization.identity == identity &&
+        _metadata != null &&
+        _supersededStoredIdentities.contains(identity);
+    if (!retained) _metadata = null;
     protection.lock();
     notifyListeners();
+    if (retained) return;
     final currentIdentity = identity;
     final read = _dependencies?.readAuthorization;
     if (currentIdentity != null &&
@@ -233,7 +253,8 @@ final class SessionNavigationCoordinator extends ChangeNotifier
   /// Unavailable or obsolete responses cannot change the existing grant.
   Future<void> refreshAuthorization() async {
     final currentIdentity = identity;
-    final provider = _dependencies?.authorizationProvider;
+    final provider =
+        _dependencies?.authorizationProvider ?? onlineAuthorization;
     if (_disposed || currentIdentity == null || provider == null) return;
     final request = _beginRequest(currentIdentity);
     final OfflineAuthorizationUpdate update;
@@ -244,9 +265,15 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     }
     if (!_isCurrent(request)) return;
     switch (update) {
-      case OfflineAuthorizationVerified(:final metadata):
+      case OfflineAuthorizationVerified(metadata: final issued):
+        if (issued.authorization.identity != request.identity) return;
+        final metadata = await _filterGrant(issued);
+        if (metadata == null) {
+          if (_isCurrent(request)) invalidateAuthorization();
+          return;
+        }
+        if (!_isCurrent(request)) return;
         final authorization = metadata.authorization;
-        if (authorization.identity != request.identity) return;
         if (authorization.revoked || authorization.permissions.isEmpty) {
           invalidateAuthorization();
           return;
@@ -262,12 +289,36 @@ final class SessionNavigationCoordinator extends ChangeNotifier
           invalidateAuthorization();
           return;
         }
+        try {
+          await saveGrant?.call(metadata, () => _isCurrent(request));
+        } on Exception {
+          if (_isCurrent(request)) invalidateAuthorization();
+          return;
+        }
+        if (!_isCurrent(request)) return;
         _supersededStoredIdentities.add(request.identity);
         _metadata = metadata;
         _generation++;
+        if (_dropUnavailableSelection()) return;
         notifyListeners();
-      case OfflineAuthorizationWithdrawn():
-        invalidateAuthorization();
+      case OfflineAuthorizationWithdrawn(:final ranches):
+        final read = _dependencies?.readAuthorization;
+        if (_metadata == null &&
+            read != null &&
+            !_supersededStoredIdentities.contains(currentIdentity)) {
+          // Refresh can finish before the startup read of the previous grant.
+          final previous = await _readGrant(currentIdentity, read);
+          if (!_isCurrent(request)) return;
+          _metadata = previous;
+        }
+        final grant = _metadata?.authorization.id;
+        if (grant == null) {
+          invalidateAuthorization();
+          return;
+        }
+        final removed = ranches ?? const {''};
+        _observeWithdrawal(currentIdentity, grant, removed);
+        await withdrawGrant?.call(currentIdentity, grant, removed);
       case OfflineAuthorizationUnavailable():
         break;
     }
@@ -275,7 +326,6 @@ final class SessionNavigationCoordinator extends ChangeNotifier
 
   /// Withdraws access immediately. The previous protected copy cannot be
   /// restored for this identity by this coordinator, even after A → B → A.
-  /// Durable invalidation is deferred until API-028 defines revisions.
   void invalidateAuthorization() {
     final currentIdentity = identity;
     if (_disposed || currentIdentity == null) return;
@@ -290,19 +340,85 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     _AuthorizationRequest request,
     Future<OfflineAuthorizationMetadata?> Function(OfflineIdentity) read,
   ) async {
-    OfflineAuthorizationMetadata? metadata;
-    try {
-      metadata = await read(request.identity);
-    } on Exception {
-      // A failed protected read leaves authorization unavailable.
-    }
+    final metadata = await _readGrant(request.identity, read);
     if (!_isCurrent(request) ||
-        _supersededStoredIdentities.contains(request.identity) ||
-        (metadata != null &&
-            metadata.authorization.identity != request.identity)) {
+        _supersededStoredIdentities.contains(request.identity)) {
       return;
     }
-    _metadata = metadata;
+    _metadata = metadata?.withoutRanches(
+      _withdrawnGrants[(request.identity, metadata.authorization.id)] ?? {},
+    );
+    if (_dropUnavailableSelection()) return;
+    notifyListeners();
+  }
+
+  Future<OfflineAuthorizationMetadata?> _readGrant(
+    OfflineIdentity owner,
+    Future<OfflineAuthorizationMetadata?> Function(OfflineIdentity) read,
+  ) async {
+    try {
+      final stored = await loadGrant?.call(owner) ?? await read(owner);
+      if (stored == null || stored.authorization.identity != owner) return null;
+      return await _filterGrant(stored);
+    } on Exception {
+      return null;
+    }
+  }
+
+  bool _dropUnavailableSelection() {
+    final grant = _metadata?.authorization;
+    final state = _session.state;
+    if (grant == null ||
+        state is! ActiveSession ||
+        state.activeRanch == null ||
+        grant.permissions.any((p) => p.ranchId == state.activeRanch!.id)) {
+      return false;
+    }
+    _supersededStoredIdentities.add(grant.identity);
+    _session.clearRanchSelection();
+    return true;
+  }
+
+  Future<OfflineAuthorizationMetadata?> _filterGrant(
+    OfflineAuthorizationMetadata metadata,
+  ) async {
+    final grant = metadata.authorization;
+    try {
+      final stored =
+          await withdrawnRanches?.call(grant.identity, grant.id) ?? {};
+      return metadata.withoutRanches({
+        ...stored,
+        ...?_withdrawnGrants[(grant.identity, grant.id)],
+      });
+    } on Exception {
+      return null;
+    }
+  }
+
+  void observeRestrictedReceipt(
+    OfflineIdentity owner,
+    String grantId,
+    String ranch,
+  ) => _observeWithdrawal(owner, grantId, {ranch});
+
+  void _observeWithdrawal(
+    OfflineIdentity owner,
+    String grantId,
+    Set<String> ranches,
+  ) {
+    final removed = _withdrawnGrants.putIfAbsent((owner, grantId), () => {});
+    if (removed.containsAll(ranches)) return;
+    removed.addAll(ranches);
+    if (owner != identity || _metadata?.authorization.id != grantId) {
+      return;
+    }
+    _metadata = _metadata!.withoutRanches(removed);
+    if (_metadata == null) {
+      invalidateAuthorization();
+      return;
+    }
+    _supersededStoredIdentities.add(owner);
+    if (_dropUnavailableSelection()) return;
     notifyListeners();
   }
 

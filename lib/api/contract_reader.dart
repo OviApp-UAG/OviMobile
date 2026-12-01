@@ -141,6 +141,42 @@ ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
   final instant = raw['received_at'];
   final resource = raw['resource_id'];
   final version = raw['resource_version'];
+  final restricted = raw['restricted_channel'] == true;
+  if (raw.containsKey('restricted_channel') ||
+      raw.containsKey('purge_local_copy')) {
+    if (!restricted ||
+        raw['purge_local_copy'] != true ||
+        raw.keys.any(
+          (key) => !const {
+            'operation_id',
+            'received_at',
+            'status',
+            'restricted_channel',
+            'purge_local_copy',
+          }.contains(key),
+        )) {
+      return malformed;
+    }
+  }
+  final refs = <String, String>{};
+  if (raw.containsKey('client_refs')) {
+    final children = raw['client_refs'];
+    if (children is! List<Object?>) return malformed;
+    for (final item in children) {
+      if (item is! Map<String, Object?>) return malformed;
+      final ref = item['client_ref'];
+      final animal = item['animal_id'];
+      if (ref is! String ||
+          !_operationUuid.hasMatch(ref) ||
+          animal is! String ||
+          !_uuid.hasMatch(animal) ||
+          refs.containsKey(ref) ||
+          refs.containsValue(animal)) {
+        return malformed;
+      }
+      refs[ref] = animal;
+    }
+  }
   if (operation is! String ||
       !_operationUuid.hasMatch(operation) ||
       instant is! String ||
@@ -159,9 +195,9 @@ ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
   final status = switch ((statusCode, raw['status'])) {
     (200 || 201, 'CONFIRMED') => ApiReceiptStatus.confirmed,
     (200 || 201, 'EVIDENCE_PENDING') => ApiReceiptStatus.evidencePending,
-    (202, 'UNDER_REVIEW') => ApiReceiptStatus.underReview,
-    (409, 'CONFLICT') => ApiReceiptStatus.conflict,
-    (400 || 403, 'REJECTED') => ApiReceiptStatus.rejected,
+    (200 || 202, 'UNDER_REVIEW') => ApiReceiptStatus.underReview,
+    (200 || 409, 'CONFLICT') => ApiReceiptStatus.conflict,
+    (200 || 400 || 403 || 415 || 413, 'REJECTED') => ApiReceiptStatus.rejected,
     _ => null,
   };
   if (status == null) return malformed;
@@ -173,6 +209,8 @@ ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
     receivedAt: receivedAt,
     resourceId: resource as String?,
     resourceVersion: version as int?,
+    purgeLocalCopy: restricted,
+    clientRefs: Map.unmodifiable(refs),
   );
 }
 
