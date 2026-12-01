@@ -24,6 +24,8 @@ import 'features/evidence/evidence_source.dart';
 import 'features/health/api_health_service.dart';
 import 'features/health/health_service.dart';
 import 'features/health/pending_health_captures.dart';
+import 'features/indicators/api_indicator_service.dart';
+import 'features/indicators/indicator_service.dart';
 import 'features/pending_reviews/api_pending_review_service.dart';
 import 'features/pending_reviews/pending_review_operations.dart';
 import 'features/pending_reviews/pending_review_scope.dart';
@@ -79,6 +81,7 @@ class OviApp extends StatefulWidget {
     this.animalService,
     this.peopleService,
     this.healthService,
+    this.indicatorService,
     this.affiliationService,
     this.affiliationTermsVersion,
     this.pendingReviewService,
@@ -117,6 +120,7 @@ class OviApp extends StatefulWidget {
   /// servicio y «Animales» lo explica.
   final AnimalService? animalService;
   final HealthService? healthService;
+  final IndicatorService? indicatorService;
   final PeopleService? peopleService;
   final AffiliationService? affiliationService;
   final String? affiliationTermsVersion;
@@ -180,6 +184,7 @@ class _OviAppState extends State<OviApp> {
   AnimalService? _apiAnimalService;
   PeopleService? _apiPeopleService;
   HealthService? _apiHealthService;
+  IndicatorService? _apiIndicatorService;
   AffiliationService? _apiAffiliationService;
   late final PendingAffiliationWrites _pendingAffiliationWrites;
   final PendingHealthCaptures _pendingHealthCaptures = PendingHealthCaptures();
@@ -266,6 +271,7 @@ class _OviAppState extends State<OviApp> {
       _apiPeopleService = ApiPeopleService(businessApi, receipts: receipts);
       _apiAnimalService = ApiAnimalService(businessApi, receipts: receipts);
       _apiHealthService = ApiHealthService(businessApi, receipts: receipts);
+      _apiIndicatorService = ApiIndicatorService(businessApi);
       _apiAffiliationService = ApiAffiliationService(
         businessApi,
         receipts: receipts,
@@ -489,6 +495,10 @@ class _OviAppState extends State<OviApp> {
     );
     app = HealthServiceScope(
       service: widget.healthService ?? _apiHealthService,
+      child: app,
+    );
+    app = IndicatorServiceScope(
+      service: widget.indicatorService ?? _apiIndicatorService,
       child: app,
     );
     app = PendingAnimalRegistrationsScope(

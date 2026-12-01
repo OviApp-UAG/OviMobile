@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/connection_status.dart';
 import '../api/user_messages.dart';
+import '../features/indicators/indicators_page.dart';
 import '../ui/status_views.dart';
 
 /// Texto de bienvenida de la pantalla de inicio.
@@ -26,6 +27,19 @@ class HomePage extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 20),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => Scaffold(
+                appBar: AppBar(title: const Text('Indicadores')),
+                body: const IndicatorsPage(),
+              ),
+            ),
+          ),
+          icon: const Icon(Icons.insights_outlined),
+          label: const Text('Consultar indicadores'),
+        ),
+        const SizedBox(height: 16),
         const Divider(height: 1),
         const SizedBox(height: 16),
         const SectionHeading('Conexión con el servidor'),

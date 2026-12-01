@@ -12,6 +12,7 @@ import 'package:ovimobile/affiliations/affiliation_service.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/features/animals/animal_service.dart';
+import 'package:ovimobile/features/indicators/indicator_service.dart';
 import 'package:ovimobile/people/people_service.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
 import 'package:ovimobile/session/session_controller.dart';
@@ -118,6 +119,7 @@ Future<void> pumpOviApp(
   LocalStoreOpenFn? openLocalStore,
   RanchService? ranchService,
   AnimalService? animalService,
+  IndicatorService? indicatorService,
   PeopleService? peopleService,
   AffiliationService? affiliationService,
   String? affiliationTermsVersion,
@@ -133,6 +135,7 @@ Future<void> pumpOviApp(
       openLocalStore: openLocalStore ?? neverOpensLocalStore,
       ranchService: ranchService,
       animalService: animalService,
+      indicatorService: indicatorService,
       peopleService: peopleService,
       affiliationService: affiliationService,
       affiliationTermsVersion: affiliationTermsVersion,

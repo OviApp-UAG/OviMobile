@@ -14,6 +14,7 @@ import '../session/session_controller.dart';
 import '../session/session_models.dart';
 import '../ui/status_views.dart';
 import '../features/pending_reviews/pending_reviews_entry.dart';
+import '../features/indicators/indicators_page.dart';
 
 export '../ranches/ranch_change_notices.dart'
     show coincidenceMessage, coincidenceTitle;
@@ -409,6 +410,21 @@ class _SessionViewState extends State<_SessionView> {
           ),
           // Pendientes del rancho activo (MOB-018).
           const PendingReviewsEntry(),
+          if (activeRanch != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => Scaffold(
+                    appBar: AppBar(title: const Text('Indicadores')),
+                    body: const IndicatorsPage(),
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.insights_outlined),
+              label: const Text('Consultar indicadores'),
+            ),
+          ],
         ],
         if (canCreate) ...[
           const SizedBox(height: 16),
