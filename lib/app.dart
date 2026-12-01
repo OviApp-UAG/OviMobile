@@ -9,6 +9,8 @@ import 'auth/auth_page.dart';
 import 'config/api_config.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
+import 'offline_trust/offline_trust_controller.dart';
+import 'offline_trust/offline_trust_frame.dart';
 import 'pages/session_locked_page.dart';
 import 'session/offline_access_policy.dart';
 import 'session/session_controller.dart';
@@ -38,6 +40,7 @@ class OviApp extends StatefulWidget {
     this.requireSignIn = true,
     this.openLocalStore,
     this.sessionNavigation,
+    this.offlineTrust,
     this.destinations,
   });
 
@@ -62,6 +65,10 @@ class OviApp extends StatefulWidget {
   /// adapters are available. Without them only unauthenticated navigation runs.
   final SessionNavigationDependencies? sessionNavigation;
 
+  /// Contraste de tiempo y trato de retiros de acceso (MOB-021). Sin estas
+  /// dependencias el módulo queda inerte.
+  final OfflineTrustDependencies? offlineTrust;
+
   /// Destinos opcionales del área operativa para pruebas.
   final List<AppDestination>? destinations;
 
@@ -74,6 +81,7 @@ class _OviAppState extends State<OviApp> {
   late final ConnectionController _connection;
   late final LocalStoreController _localStore;
   late final SessionNavigationCoordinator _navigation;
+  late final OfflineTrustController _offlineTrust;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
   late ProtectedBackGuard _backGuard;
@@ -82,10 +90,16 @@ class _OviAppState extends State<OviApp> {
   void initState() {
     super.initState();
     _session = widget.sessionController ?? SessionController();
+    _offlineTrust = OfflineTrustController(
+      session: _session,
+      openStore: widget.openLocalStore ?? deviceLocalStoreFactory().open,
+      dependencies: widget.offlineTrust,
+    );
     _navigation = SessionNavigationCoordinator(
       _session,
-      widget.sessionNavigation,
+      _offlineTrust.guard(widget.sessionNavigation),
     );
+    _offlineTrust.attach(_navigation);
     _localStore = LocalStoreController(
       access: _navigation,
       openStore: widget.openLocalStore ?? deviceLocalStoreFactory().open,
@@ -108,6 +122,7 @@ class _OviAppState extends State<OviApp> {
   void dispose() {
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
+    _offlineTrust.dispose();
     _navigation.dispose();
     if (widget.sessionController == null) {
       _session.dispose();
@@ -145,8 +160,12 @@ class _OviAppState extends State<OviApp> {
                 supportedLocales: const [oviLocale],
                 localizationsDelegates: GlobalMaterialLocalizations.delegates,
                 theme: buildOviTheme(),
-                builder: (context, navigator) {
-                  if (!_navigation.hasSession) return navigator!;
+                builder: (context, child) {
+                  final navigator = OfflineTrustFrame(
+                    controller: _offlineTrust,
+                    child: child!,
+                  );
+                  if (!_navigation.hasSession) return navigator;
                   final identity = _navigation.identity;
                   final permission = _navigation.shellPermission;
                   if (identity == null || permission == null) {
@@ -163,7 +182,7 @@ class _OviAppState extends State<OviApp> {
                     metadata: _navigation.metadata,
                     contentBuilder: (_) => SessionNavigationScope(
                       coordinator: _navigation,
-                      child: navigator!,
+                      child: navigator,
                     ),
                   );
                 },
