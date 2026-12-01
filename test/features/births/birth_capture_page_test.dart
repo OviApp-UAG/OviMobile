@@ -1,12 +1,40 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/features/births/birth_capture_page.dart';
 import 'package:ovimobile/features/births/birth_draft.dart';
+import 'package:ovimobile/features/births/birth_recovery.dart';
 import 'package:ovimobile/main_dev.dart' as app_entry;
+import 'package:ovimobile/session/ranch_day.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
+import 'package:ovimobile/storage/draft_repository.dart';
+
+import 'package:ovimobile/features/births/birth_reservation.dart';
 
 import 'birth_draft_test.dart' show mother, pregnancy, scope;
+import 'birth_reservation_test.dart' as reservation_fixture;
+
+class _MemoryBirthStorage implements BirthDraftStorage {
+  final rows = <String, Draft>{};
+
+  @override
+  String get accountId => scope.accountId;
+
+  @override
+  Future<List<Draft>> list(String ranchId) async =>
+      rows.values.where((row) => row.ranchId == ranchId).toList();
+
+  @override
+  Future<void> save(Draft draft) async => rows[draft.draftId] = draft;
+
+  @override
+  Future<void> discard(String ranchId, String draftId) async {
+    if (rows[draftId]?.ranchId == ranchId) rows.remove(draftId);
+  }
+}
 
 RanchMembership membership(String id) => RanchMembership(
   ranch: Ranch(id: id, name: id),
@@ -18,7 +46,9 @@ RanchMembership membership(String id) => RanchMembership(
 Future<SessionController> openPreview(
   WidgetTester tester, {
   BirthPregnancy origin = pregnancy,
+  BirthDraftStorage? storage,
   bool viaRoute = false,
+  RanchToday? ranchToday = _testRanchToday,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 1600));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -30,8 +60,9 @@ Future<SessionController> openPreview(
     );
   addTearDown(session.dispose);
   final form = BirthCapturePage(
+    storage: storage,
     scope: scope,
-    ranchToday: (_) => '2026-11-21',
+    ranchToday: ranchToday,
     mothers: [mother, (scope: scope, id: 'mother-b', label: 'Madre 002')],
     pregnancies: [origin],
     breeds: {'PELIBUEY': 'Pelibuey'},
@@ -59,6 +90,8 @@ Future<SessionController> openPreview(
   return session;
 }
 
+String _testRanchToday(String _) => '2026-11-21';
+
 Future<void> tapText(WidgetTester tester, String text) async {
   final target = find.text(text).last;
   final scrollable = find.byType(Scrollable).first;
@@ -78,6 +111,84 @@ Future<void> enter(WidgetTester tester, String label, String value) async {
 }
 
 void main() {
+  testWidgets(
+    'recupera mediante elección explícita, reserva de nuevo y permite descartar',
+    (tester) async {
+      final storage = _MemoryBirthStorage();
+      await openPreview(tester, storage: storage);
+      await tester.pumpAndSettle();
+      expect(find.text('Borradores de parto'), findsOneWidget);
+      expect(find.text('Generar fichas'), findsNothing);
+      await tapText(tester, 'Nuevo borrador');
+      await tapText(tester, 'Madre');
+      await tapText(tester, 'Madre 001');
+      await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-22');
+      await enter(tester, 'Cantidad para generar fichas', '1');
+      await tapText(tester, 'Generar fichas');
+      await tapText(tester, 'Editar ficha 1');
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Folio de manejo'),
+        '001',
+      );
+      await tester.pumpAndSettle();
+      final saved = storage.rows.values.single;
+      final ref = (saved.payload['issued'] as List).single;
+
+      // Simulate reopening the flow after its widget is destroyed.
+      await tester.pumpWidget(const SizedBox());
+      final otherEditor = LocalBirthLock.tryAcquire(scope.ranchId, mother.id)!;
+      addTearDown(otherEditor.release);
+      await openPreview(tester, storage: storage);
+      await tester.pumpAndSettle();
+      expect(find.text('Continuar borrador'), findsOneWidget);
+      expect(find.text('Ficha 1 · 001'), findsNothing);
+      await tapText(tester, 'Continuar borrador');
+      expect(find.textContaining('Ya hay una captura abierta'), findsOneWidget);
+      otherEditor.release();
+      await tapText(tester, 'Continuar borrador');
+      expect(find.text('Ficha 1 · 001'), findsOneWidget);
+      expect(find.textContaining('Bloqueo local de madre'), findsOneWidget);
+      expect(
+        (storage.rows.values.single.payload['issued'] as List).single,
+        ref,
+      );
+      await tapText(tester, 'Revisar borrador');
+      expect(
+        find.text('La fecha de un parto ocurrido no puede ser futura.'),
+        findsOneWidget,
+      );
+      expect(find.text('Sin errores de validación local'), findsNothing);
+      await tapText(tester, 'Volver a editar');
+      await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+      expect(find.text('Ficha 1 · 001'), findsOneWidget);
+      expect(
+        (storage.rows.values.single.payload['issued'] as List).single,
+        ref,
+      );
+      expect(storage.rows.values.single.payload['date'], '2026-11-21');
+
+      await tester.pumpWidget(const SizedBox());
+      await openPreview(tester, storage: storage);
+      await tester.pumpAndSettle();
+      await tapText(tester, 'Descartar');
+      await tapText(tester, 'Confirmar');
+      expect(storage.rows, isEmpty);
+      expect(find.text('Continuar borrador'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'sin día del rancho se conserva la captura y se bloquea la revisión',
+    (tester) async {
+      await openPreview(tester, ranchToday: null);
+      await enter(tester, 'Fecha efectiva (AAAA-MM-DD)', '2026-11-21');
+      await tapText(tester, 'Revisar borrador');
+      expect(find.text(missingRanchDayMessage), findsOneWidget);
+      expect(find.text('Vista previa'), findsNothing);
+      expect(find.text('2026-11-21'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'cambiar entre madres sin gestación limpia los motivos visibles',
     (tester) async {
@@ -435,5 +546,110 @@ void main() {
         expect(find.text('Ficha 1'), findsNothing);
       },
     );
+  }
+  for (final exit in [
+    'normal',
+    'dispose',
+    'account changed',
+    'ranch changed',
+    'access lost',
+  ]) {
+    testWidgets('editor handles late reservation after $exit', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const editorScope = (
+        accountId: 'account',
+        ranchId: reservation_fixture.ranch,
+      );
+      final session = SessionController()
+        ..establish(
+          account: const Account(id: 'account', name: 'Cuenta'),
+          memberships: [membership(editorScope.ranchId), membership('other')],
+          activeRanchId: editorScope.ranchId,
+        );
+      final access = ValueNotifier(true);
+      addTearDown(session.dispose);
+      addTearDown(access.dispose);
+      final acquire = Completer<http.Response>();
+      final now = DateTime.utc(2026, 11, 25);
+      final calls = <String>[];
+      final reservation = MotherReservation(
+        reservation_fixture.client((request) {
+          calls.add(request.method);
+          return request.method == 'POST'
+              ? acquire.future
+              : Future.value(http.Response('', 204));
+        }),
+        now: () => now,
+      );
+      addTearDown(reservation.dispose);
+      await tester.pumpWidget(
+        SessionScope(
+          controller: session,
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => BirthCapturePage(
+                        scope: editorScope,
+                        mothers: const [
+                          (
+                            scope: editorScope,
+                            id: reservation_fixture.mother,
+                            label: 'Madre QA',
+                          ),
+                        ],
+                        pregnancies: const [],
+                        breeds: const {},
+                        colors: const {},
+                        storage: _MemoryBirthStorage(),
+                        ranchToday: _testRanchToday,
+                        reservation: reservation,
+                        reservationAccess: access,
+                      ),
+                    ),
+                  ),
+                  child: const Text('Abrir editor QA'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tapText(tester, 'Abrir editor QA');
+      await tapText(tester, 'Nuevo borrador');
+      await tapText(tester, 'Madre');
+      await tapText(tester, 'Madre QA');
+      expect(calls, ['POST']);
+      if (exit == 'dispose') {
+        await tester.pumpWidget(const SizedBox.shrink());
+      } else {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Abrir editor QA'), findsOneWidget);
+      }
+      switch (exit) {
+        case 'account changed':
+          session.establish(
+            account: const Account(id: 'another', name: 'Otra cuenta'),
+            memberships: [membership(editorScope.ranchId)],
+          );
+        case 'ranch changed':
+          session.selectRanch('other');
+        case 'access lost':
+          access.value = false;
+      }
+      acquire.complete(reservation_fixture.response(201, now));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 40));
+      expect(calls, [
+        'POST',
+        if (exit == 'normal' || exit == 'dispose') 'DELETE',
+      ]);
+      expect(reservation.status, MotherReservationStatus.idle);
+      expect(tester.takeException(), isNull);
+    });
   }
 }

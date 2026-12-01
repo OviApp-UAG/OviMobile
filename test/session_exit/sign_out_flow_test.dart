@@ -19,6 +19,7 @@ import 'package:ovimobile/session_exit/session_exit_records.dart';
 import 'package:ovimobile/session_exit/session_exit_texts.dart';
 
 import '../support/fixtures.dart';
+import '../support/pending_intent_fakes.dart';
 import '../support/session_exit_fakes.dart';
 
 const _accountB = Account(
@@ -108,6 +109,8 @@ void main() {
     apiConfig: const ApiNotConfigured(),
     sessionController: session,
     openLocalStore: neverOpensLocalStore,
+    // Sin plugins nativos en las pruebas de widgets.
+    pendingIntentStore: MemoryPendingIntentStore(),
     sessionNavigation: protection ? navigation ?? navigationWith() : null,
     sessionExit: SessionExitDependencies(
       credentials: credentials,

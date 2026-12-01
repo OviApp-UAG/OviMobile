@@ -39,11 +39,12 @@ UserMessage describeApiFailure(ApiFailure failure) {
           'Intenta de nuevo más tarde. Si continúa, avisa a soporte: puede '
           'que la aplicación necesite actualizarse.',
     ),
-    ApiNormalizedError(:final code) => _describeCode(code),
+    ApiNormalizedError(:final code) => describeErrorCode(code),
   };
 }
 
-UserMessage _describeCode(String code) {
+/// Mensaje del catálogo para un código de error normalizado de ADR-002.
+UserMessage describeErrorCode(String code) {
   return switch (code) {
     'SERVICE_UNAVAILABLE' => const UserMessage(
       title: 'El servidor de OviApp no está disponible por el momento.',
@@ -64,6 +65,20 @@ UserMessage _describeCode(String code) {
     'NOT_FOUND' => const UserMessage(
       title: 'No se encontró la información solicitada.',
       action: 'Revisa que estés en el rancho correcto e intenta de nuevo.',
+    ),
+    // ADR-005: el mismo identificador de operación ya se había usado con
+    // otro contenido. El primer envío se conserva y este no se aplicó.
+    'IDEMPOTENCY_CONFLICT' => const UserMessage(
+      title: 'Esta operación ya se había enviado antes con otros datos.',
+      action:
+          'Los datos nuevos no se guardaron. Revisa lo que quedó registrado '
+          'del primer envío antes de intentar de nuevo.',
+    ),
+    // ADR-002: el folio normalizado ya está ocupado en el rancho. No se
+    // revela nada de la otra ficha.
+    'ANIMAL_FOLIO_CONFLICT' => const UserMessage(
+      title: 'Ese folio ya está ocupado en este rancho.',
+      action: 'Elige otro folio. El animal no se registró.',
     ),
     _ => const UserMessage(
       title: 'El servidor de OviApp no pudo completar la solicitud.',

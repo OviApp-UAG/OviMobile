@@ -3,6 +3,11 @@
 /// an explicit synthetic day.
 typedef RanchToday = String? Function(String ranchId);
 
+const missingRanchDayMessage =
+    'No se pudo determinar el día actual del rancho.';
+
+bool hasValidRanchDay(String? value) => value != null && _validDate(value);
+
 final _dateFormat = RegExp(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
 
 bool _validDate(String value) {
@@ -24,7 +29,7 @@ String? occurredDateError(
   final value = date.trim();
   if (!_validDate(value)) return invalidMessage;
   if (ranchToday == null || !_validDate(ranchToday)) {
-    return 'No se pudo determinar el día actual del rancho.';
+    return missingRanchDayMessage;
   }
   // Validated ISO calendar labels sort chronologically without time zones.
   return value.compareTo(ranchToday) > 0 ? futureMessage : null;

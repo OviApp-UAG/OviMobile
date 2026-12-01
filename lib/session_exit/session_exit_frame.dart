@@ -107,7 +107,9 @@ class _SessionExitFrameState extends State<SessionExitFrame> {
   /// Hay sesión, pero la persona no puede llegar a «Cuenta y rancho».
   bool get _shutOut {
     final navigation = widget.navigation;
-    if (!navigation.hasSession) return false;
+    // Una cuenta sin ranchos llega a «Cuenta y rancho» sin pasar por la
+    // puerta (MOB-007): ahí ya tiene la entrada para cerrar sesión.
+    if (!navigation.hasSession || navigation.isAccountOnly) return false;
     final identity = navigation.identity;
     final permission = navigation.shellPermission;
     if (identity == null || permission == null) return true;

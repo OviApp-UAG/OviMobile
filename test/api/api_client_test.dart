@@ -429,6 +429,173 @@ void main() {
     });
   });
 
+  group('POST', () {
+    const body = <String, Object?>{
+      'operation_id': '3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e',
+      'nombre': 'Rancho Ficticio Ñandú',
+      'latitude': 20.5,
+      'upp': '007',
+    };
+
+    test(
+      'usa POST, la URL resuelta, encabezados y cuerpo JSON UTF-8',
+      () async {
+        final client = clientFor(
+          (_) => jsonResponse(successBody({'id': 'x'}), 201),
+          token: () => 'token-de-prueba',
+        );
+        await client.post('ranches/', body: body);
+        final request = requests.single;
+        expect(request.method, 'POST');
+        expect(
+          request.url.toString(),
+          'https://api-prueba.example.test/api/v1/ranches/',
+        );
+        expect(
+          request.headers['Content-Type'],
+          'application/json; charset=utf-8',
+        );
+        expect(request.headers['Accept'], 'application/json');
+        expect(request.headers['Authorization'], 'Bearer token-de-prueba');
+        expect(request.bodyBytes, utf8.encode(jsonEncode(body)));
+        expect(jsonDecode(utf8.decode(request.bodyBytes)), body);
+      },
+    );
+
+    test('sin token no envía Authorization', () async {
+      final client = clientFor(
+        (_) => jsonResponse(successBody(null), 201),
+        token: () => null,
+      );
+      await client.post('ranches/', body: body);
+      expect(requests.single.headers.containsKey('Authorization'), isFalse);
+    });
+
+    test('201 con data es éxito', () async {
+      final client = clientFor(
+        (_) => jsonResponse(successBody({'id': 'rancho-1'}), 201),
+      );
+      final result = await client.post('ranches/', body: body) as ApiSuccess;
+      expect(result.statusCode, 201);
+      expect(result.data, {'id': 'rancho-1'});
+      expect(result.requestId, 'req-prueba-001');
+    });
+
+    test('expone meta completo del éxito', () async {
+      final client = clientFor(
+        (_) => jsonResponse({
+          ...successBody([]),
+          'meta': {
+            'request_id': 'req-prueba-001',
+            'pagination': {'page': 1},
+          },
+        }, 200),
+      );
+      final result = await client.get('ranches/') as ApiSuccess;
+      expect(result.meta['pagination'], {'page': 1});
+    });
+
+    test('error normalizado sin reintentar', () async {
+      final client = clientFor(
+        (_) => jsonResponse(
+          errorBody(
+            details: [
+              {
+                'field': 'nombre',
+                'code': 'REQUIRED',
+                'message': 'Escribe el nombre.',
+              },
+            ],
+          ),
+          400,
+        ),
+      );
+      final error =
+          await client.post('ranches/', body: body) as ApiNormalizedError;
+      expect(error.code, 'VALIDATION_ERROR');
+      expect(error.details.single.field, 'nombre');
+      expect(requests, hasLength(1));
+    });
+
+    test('fuera de contrato', () async {
+      final client = clientFor((_) => http.Response('<html>502</html>', 502));
+      final result =
+          await client.post('ranches/', body: body) as ApiOutOfContract;
+      expect(result.problem, ApiContractProblem.notJson);
+      expect(requests, hasLength(1));
+    });
+
+    test('excepción de red', () async {
+      final client = clientFor((_) => throw http.ClientException('sin red'));
+      final result =
+          await client.post('ranches/', body: body) as ApiTransportError;
+      expect(result.problem, ApiTransportProblem.noConnection);
+      expect(requests, hasLength(1));
+    });
+
+    test('tiempo agotado', () async {
+      final client = clientFor(
+        (_) => Completer<http.Response>().future,
+        timeout: const Duration(milliseconds: 20),
+      );
+      final result =
+          await client.post('ranches/', body: body) as ApiTransportError;
+      expect(result.problem, ApiTransportProblem.timeout);
+      expect(requests, hasLength(1));
+    });
+
+    test('ruta absoluta se rechaza sin enviar nada', () async {
+      final client = clientFor((_) => jsonResponse(successBody(null), 201));
+      await expectLater(
+        client.post('/otra/', body: body),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(requests, isEmpty);
+    });
+
+    group('PATCH', () {
+      test(
+        'usa PATCH con la misma URL, encabezados y cuerpo que POST',
+        () async {
+          final client = clientFor(
+            (_) => jsonResponse(successBody({'id': 'x'}), 200),
+            token: () => 'token-de-prueba',
+          );
+          await client.post('ranches/', body: body);
+          await client.patch('ranches/', body: body);
+          final [posted, patched] = requests;
+          expect(patched.method, 'PATCH');
+          expect(patched.url, posted.url);
+          expect(
+            patched.url.toString(),
+            'https://api-prueba.example.test/api/v1/ranches/',
+          );
+          for (final header in ['Content-Type', 'Accept', 'Authorization']) {
+            expect(
+              patched.headers[header],
+              posted.headers[header],
+              reason: header,
+            );
+          }
+          expect(
+            patched.headers['Content-Type'],
+            'application/json; charset=utf-8',
+          );
+          expect(patched.bodyBytes, posted.bodyBytes);
+          expect(jsonDecode(utf8.decode(patched.bodyBytes)), body);
+        },
+      );
+
+      test('un error de transporte se informa igual que en POST', () async {
+        final client = clientFor((_) => throw http.ClientException('sin red'));
+        final result =
+            await client.patch('ranches/', body: body) as ApiTransportError;
+        expect(result.problem, ApiTransportProblem.noConnection);
+        expect(requests, hasLength(1));
+      });
+    });
+  });
+
   group('Transporte', () {
     test('excepción de red', () async {
       final client = clientFor(
