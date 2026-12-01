@@ -15,7 +15,11 @@ import 'package:ovimobile/session_exit/local_pending_work.dart';
 import 'package:ovimobile/session_exit/session_exit_controller.dart';
 import 'package:ovimobile/session_exit/session_exit_ports.dart';
 import 'package:ovimobile/session_exit/session_exit_records.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:ovimobile/api/api_client.dart';
 import 'package:ovimobile/storage/draft_repository.dart';
+import 'package:ovimobile/storage/draft_sections.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_controller.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
@@ -40,8 +44,9 @@ const _grantId = 'autorizacion-ficticia-1';
 OfflineAuthorizationMetadata _grant(
   OfflineIdentity identity,
   Iterable<String> ranchIds, {
-  Set<String> sections = const {'weights', 'reproduction'},
+  Set<String>? sections,
 }) {
+  sections ??= draftSections.values.toSet();
   final reference = DateTime.utc(2026, 12, 1);
   return OfflineAuthorizationMetadata(
     authorization: OfflineAuthorization(
@@ -110,7 +115,7 @@ final class _Phone {
             return _grant(
               identity,
               state.memberships.map((membership) => membership.ranch.id),
-              sections: sections ?? const {'weights', 'reproduction'},
+              sections: sections,
             );
           },
         ),
@@ -766,6 +771,143 @@ void main() {
       expect(pending.single.state, OperationState.onDevice);
       expect(await again.queue.receipt(ranchOne.id, sent), isNull);
     });
+  });
+
+  test('la entrega real de la cola deja de escribir al cerrar sesión, no usa '
+      'la sesión de otra cuenta y al volver consulta el acuse antes de '
+      'reenviar (ADR-005)', () async {
+    const accessA = 'acceso-ficticio-a';
+    const accessB = 'acceso-ficticio-b';
+    final storeA = await phone.signIn(accountA);
+    final sent = await enqueueTestOperation(storeA.queue, _capture());
+
+    String? accountInSession() => switch (phone.session.state) {
+      ActiveSession(:final account) => account.id,
+      NoSession() => null,
+    };
+    final posted = Completer<void>();
+    final respond = Completer<void>();
+    final requests = <({String method, String path, String? authorization})>[];
+    var posts = 0;
+    var lookups = 0;
+    http.Response reply(Object? data, int status, [Object? receipt]) =>
+        http.Response(
+          jsonEncode({
+            'success': true,
+            'data': data,
+            'meta': {'request_id': 'req-prueba', 'receipt': ?receipt},
+          }),
+          status,
+          headers: {'x-request-id': 'req-prueba'},
+        );
+    final confirmed = {
+      'operation_id': sent,
+      'status': 'CONFIRMED',
+      'received_at': '2026-12-01T18:00:00Z',
+      'resource_id': '019b0c00-0000-4000-8000-000000000001',
+      'resource_version': 1,
+    };
+    final api = ApiClient(
+      config: testConfig,
+      // El anfitrión entrega el acceso de la cuenta en sesión.
+      accessTokenProvider: () => switch (accountInSession()) {
+        final id? when id == accountA.id => accessA,
+        final id? when id == accountB.id => accessB,
+        _ => null,
+      },
+      httpClient: MockClient((request) async {
+        final authorization = request.headers['authorization'];
+        requests.add((
+          method: request.method,
+          path: request.url.path,
+          authorization: authorization,
+        ));
+        if (request.url.path.endsWith('auth/me/')) {
+          return reply({
+            'id': authorization == 'Bearer $accessA'
+                ? accountA.id
+                : accountB.id,
+            'device_id': _device,
+          }, 200);
+        }
+        if (request.method == 'POST') {
+          posts++;
+          expect((jsonDecode(request.body) as Map)['operation_id'], sent);
+          posted.complete();
+          // El servidor guarda la captura; la respuesta tarda en llegar.
+          await respond.future;
+          return reply(null, 201, confirmed);
+        }
+        lookups++;
+        expect(request.url.path, endsWith('sync/operations/$sent/'));
+        return reply(null, 200, confirmed);
+      }),
+    );
+    // Como en la aplicación: una apertura aparte, vigente solo mientras la
+    // cuenta que la pidió siga en sesión.
+    Future<void> deliver(Account account) async {
+      final opening = await storage.factory().open(account.id);
+      try {
+        await opening.deliver(
+          api,
+          (accountId: account.id, deviceId: _device),
+          () => accountInSession() == account.id,
+          (_, _) {},
+        );
+      } finally {
+        await opening.close();
+      }
+    }
+
+    final interrupted = deliver(accountA);
+    await posted.future;
+
+    // A cierra sesión con la entrega en curso; el cierre no la espera.
+    await phone.exit.signOut();
+    expect(phone.session.state, isA<NoSession>());
+
+    // B entra y sincroniza: no encuentra ni envía nada de A.
+    final storeB = await phone.signIn(accountB);
+    await deliver(accountB);
+    expect(posts, 1);
+    expect(await storeB.queue.pending(ranchOne.id), isEmpty);
+
+    // Llega la respuesta de la entrega de A: ya no se guarda nada.
+    respond.complete();
+    await interrupted;
+    final afterExit = (await rawRows(accountA, 'operations')).single;
+    expect(afterExit['operation_id'], sent);
+    expect(afterExit['state'], 'SENDING');
+    expect(await rawRows(accountA, 'receipts'), isEmpty);
+    await phone.exit.signOut();
+
+    // A vuelve: la captura sigue en duda con su identidad y, antes de
+    // reenviarla, se consulta su acuse.
+    final again = await phone.signIn(accountA);
+    final pending = (await again.queue.pending(ranchOne.id)).single;
+    expect(pending.operationId, sent);
+    expect(pending.state, OperationState.sending);
+    await deliver(accountA);
+    expect(lookups, 1);
+    expect(posts, 1);
+    expect(await again.queue.pendingCount(ranchOne.id), 0);
+    expect(
+      (await again.queue.receipt(ranchOne.id, sent))!.status,
+      ReceiptStatus.confirmed,
+    );
+
+    // La captura de A solo viajó con el acceso de A.
+    for (final request in requests) {
+      if (request.path.contains('sync/operations')) {
+        expect(request.authorization, 'Bearer $accessA');
+      }
+    }
+    expect(
+      requests
+          .where((request) => request.authorization == 'Bearer $accessB')
+          .map((request) => request.path),
+      everyElement(endsWith('auth/me/')),
+    );
   });
 
   group('cierre sin red (ADR-004)', () {
