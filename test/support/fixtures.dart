@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:ovimobile/affiliations/affiliation_service.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
@@ -114,6 +115,8 @@ Future<void> pumpOviApp(
   SessionController? session,
   LocalStoreOpenFn? openLocalStore,
   RanchService? ranchService,
+  AffiliationService? affiliationService,
+  String? affiliationTermsVersion,
   PendingIntentStore? pendingIntentStore,
   SessionNavigationDependencies? sessionNavigation,
 }) async {
@@ -125,6 +128,8 @@ Future<void> pumpOviApp(
       sessionController: session,
       openLocalStore: openLocalStore ?? neverOpensLocalStore,
       ranchService: ranchService,
+      affiliationService: affiliationService,
+      affiliationTermsVersion: affiliationTermsVersion,
       // Sin plugins nativos: el almacén seguro real no existe en el host.
       pendingIntentStore: pendingIntentStore ?? MemoryPendingIntentStore(),
       sessionNavigation:

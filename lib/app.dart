@@ -3,6 +3,11 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'affiliations/affiliation_models.dart' show normalizeTermsVersion;
+import 'affiliations/affiliation_scope.dart';
+import 'affiliations/affiliation_service.dart';
+import 'affiliations/api_affiliation_service.dart';
+import 'affiliations/pending_affiliation_writes.dart';
 import 'api/api_client.dart';
 import 'api/connection_status.dart';
 import 'api/operation_receipts.dart';
@@ -46,6 +51,8 @@ class OviApp extends StatefulWidget {
     this.requireSignIn = true,
     this.openLocalStore,
     this.ranchService,
+    this.affiliationService,
+    this.affiliationTermsVersion,
     this.pendingIntentStore,
     this.sessionNavigation,
     this.destinations,
@@ -72,6 +79,16 @@ class OviApp extends StatefulWidget {
   /// configurada, se usa OviAPI; sin API configurada no hay servicio y la
   /// interfaz no ofrece «Crear rancho».
   final RanchService? ranchService;
+
+  /// Servicio de afiliación del rancho. Si no se proporciona y la API está
+  /// configurada, se usa OviAPI; sin API configurada no hay servicio y la
+  /// interfaz no ofrece la afiliación.
+  final AffiliationService? affiliationService;
+
+  /// Versión vigente de las condiciones de afiliación. Por omisión, la
+  /// definida al compilar ([affiliationTermsVersionFromEnvironment]); sin
+  /// ella no se puede enviar una solicitud de afiliación.
+  final String? affiliationTermsVersion;
 
   /// Dónde se guardan las altas de rancho sin resultado para que sobrevivan
   /// al cierre de la aplicación. Por omisión, el almacén seguro del sistema;
@@ -104,6 +121,12 @@ class _OviAppState extends State<OviApp> {
   /// [MaterialApp] porque todo cambio de sesión reinicia el navegador.
   late final RanchChangeNotices _ranchChangeNotices;
   RanchService? _apiRanchService;
+
+  /// Solicitudes de afiliación y de baja sin resultado conocido, por cuenta
+  /// y rancho. Como las altas de rancho, viven fuera de los formularios y se
+  /// guardan en el teléfono.
+  late final PendingAffiliationWrites _pendingAffiliationWrites;
+  AffiliationService? _apiAffiliationService;
   late final SessionNavigationCoordinator _navigation;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
@@ -114,6 +137,9 @@ class _OviAppState extends State<OviApp> {
     super.initState();
     _session = widget.sessionController ?? SessionController();
     _pendingRanchCreations = PendingRanchCreations(
+      store: widget.pendingIntentStore ?? const SecurePendingIntentStore(),
+    );
+    _pendingAffiliationWrites = PendingAffiliationWrites(
       store: widget.pendingIntentStore ?? const SecurePendingIntentStore(),
     );
     _ranchChangeNotices = RanchChangeNotices(_session);
@@ -139,6 +165,10 @@ class _OviAppState extends State<OviApp> {
       // escrituras en línea con `operation_id`.
       final receipts = ApiOperationReceiptLookup(apiClient);
       _apiRanchService = ApiRanchService(apiClient, receipts: receipts);
+      _apiAffiliationService = ApiAffiliationService(
+        apiClient,
+        receipts: receipts,
+      );
       // Una sola comprobación al abrir; después, solo a petición.
       unawaited(_connection.check());
     } else {
@@ -165,6 +195,7 @@ class _OviAppState extends State<OviApp> {
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
     _pendingRanchCreations.dispose();
+    _pendingAffiliationWrites.dispose();
     _ranchChangeNotices.dispose();
     _navigation.dispose();
     if (widget.sessionController == null) {
@@ -187,61 +218,68 @@ class _OviAppState extends State<OviApp> {
             service: widget.ranchService ?? _apiRanchService,
             child: PendingRanchCreationsScope(
               creations: _pendingRanchCreations,
-              child: RanchChangeNoticesScope(
-                notices: _ranchChangeNotices,
-                child: ListenableBuilder(
-                  listenable: _navigation,
-                  builder: (context, _) {
-                    final generation = _navigation.generation;
-                    if (_navigatorGeneration != generation) {
-                      _navigatorGeneration = generation;
-                      _backGuard = ProtectedBackGuard();
-                    }
-                    return MaterialApp(
-                      key: ValueKey(generation),
-                      navigatorObservers: [_backGuard],
-                      title: 'OviApp',
-                      debugShowCheckedModeBanner: false,
-                      // La aplicación solo existe en español de México: también las
-                      // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
-                      // para lectores de pantalla) deben salir en ese idioma.
-                      locale: oviLocale,
-                      supportedLocales: const [oviLocale],
-                      localizationsDelegates:
-                          GlobalMaterialLocalizations.delegates,
-                      theme: buildOviTheme(),
-                      builder: (context, navigator) {
-                        if (!_navigation.hasSession) return navigator!;
-                        // RF-02: una cuenta sin vínculos llega a «Crear
-                        // rancho» en línea. No hay rancho ni expediente que
-                        // proteger: no se monta la puerta ni se da permiso
-                        // alguno (ver [AccountOnlyShell]).
-                        if (_navigation.isAccountOnly) return navigator!;
-                        final identity = _navigation.identity;
-                        final permission = _navigation.shellPermission;
-                        if (identity == null || permission == null) {
-                          return const _UnverifiableAccess();
-                        }
-                        return SessionProtectionGate(
-                          controller: _navigation.protection,
-                          backGuard: _backGuard,
-                          policy: _navigation.policy,
-                          identity: identity,
-                          permission: permission,
-                          metadata: _navigation.metadata,
-                          contentBuilder: (_) => SessionNavigationScope(
-                            coordinator: _navigation,
-                            child: navigator!,
-                          ),
-                        );
-                      },
-                      home: widget.requireSignIn && !_navigation.hasSession
-                          ? const AuthPage.signIn()
-                          : _navigation.isAccountOnly
-                          ? const AccountOnlyShell()
-                          : AppShell(destinations: widget.destinations),
-                    );
-                  },
+              child: AffiliationScope(
+                service: widget.affiliationService ?? _apiAffiliationService,
+                writes: _pendingAffiliationWrites,
+                termsVersion:
+                    normalizeTermsVersion(widget.affiliationTermsVersion) ??
+                    affiliationTermsVersionFromEnvironment(),
+                child: RanchChangeNoticesScope(
+                  notices: _ranchChangeNotices,
+                  child: ListenableBuilder(
+                    listenable: _navigation,
+                    builder: (context, _) {
+                      final generation = _navigation.generation;
+                      if (_navigatorGeneration != generation) {
+                        _navigatorGeneration = generation;
+                        _backGuard = ProtectedBackGuard();
+                      }
+                      return MaterialApp(
+                        key: ValueKey(generation),
+                        navigatorObservers: [_backGuard],
+                        title: 'OviApp',
+                        debugShowCheckedModeBanner: false,
+                        // La aplicación solo existe en español de México: también las
+                        // etiquetas propias de Material (por ejemplo, «Pestaña 1 de 2»
+                        // para lectores de pantalla) deben salir en ese idioma.
+                        locale: oviLocale,
+                        supportedLocales: const [oviLocale],
+                        localizationsDelegates:
+                            GlobalMaterialLocalizations.delegates,
+                        theme: buildOviTheme(),
+                        builder: (context, navigator) {
+                          if (!_navigation.hasSession) return navigator!;
+                          // RF-02: una cuenta sin vínculos llega a «Crear
+                          // rancho» en línea. No hay rancho ni expediente que
+                          // proteger: no se monta la puerta ni se da permiso
+                          // alguno (ver [AccountOnlyShell]).
+                          if (_navigation.isAccountOnly) return navigator!;
+                          final identity = _navigation.identity;
+                          final permission = _navigation.shellPermission;
+                          if (identity == null || permission == null) {
+                            return const _UnverifiableAccess();
+                          }
+                          return SessionProtectionGate(
+                            controller: _navigation.protection,
+                            backGuard: _backGuard,
+                            policy: _navigation.policy,
+                            identity: identity,
+                            permission: permission,
+                            metadata: _navigation.metadata,
+                            contentBuilder: (_) => SessionNavigationScope(
+                              coordinator: _navigation,
+                              child: navigator!,
+                            ),
+                          );
+                        },
+                        home: widget.requireSignIn && !_navigation.hasSession
+                            ? const AuthPage.signIn()
+                            : _navigation.isAccountOnly
+                            ? const AccountOnlyShell()
+                            : AppShell(destinations: widget.destinations),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),

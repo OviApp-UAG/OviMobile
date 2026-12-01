@@ -17,7 +17,8 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 - Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
-- Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usa el alta de ranchos antes de reenviar un alta en duda.
+- Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; lo usan el alta de ranchos y las solicitudes de afiliación y de baja antes de reenviar una escritura en duda.
+- Afiliación del rancho activo (RF-02, RF-03): estado, fechas, datos compartidos e historial, solicitud de afiliación a una asociación y solicitud de baja, con las acciones habilitadas por concesión. Ver «Afiliación» para sus límites: el servidor (API-013) todavía no está en `testing`.
 
 Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
 
@@ -103,7 +104,7 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 |---|---|---|
 | Base cifrada de la cuenta (SQLCipher, `lib/storage/`) | Cola de capturas offline, acuses, borradores y copias de consulta, siempre con `ranch_id` | Solo se abre con una autorización offline vigente ligada a un rancho (ADR-005, «Cola local») |
 | Almacén seguro del sistema (Android Keystore), espacio `ovimobile_local_db_keys` | La clave de cada base | Nunca se guarda dentro de la base que protege |
-| Almacén seguro del sistema, espacio `ovimobile_pending_intents` (`PendingIntentStore`, `lib/storage/pending_intent_store.dart`) | La intención de una escritura **en línea a nivel de cuenta** sin resultado: hoy, el alta de un rancho | Una cuenta que crea su primer rancho no tiene rancho ni autorización offline, así que no puede abrir la base; y abrirla para esto daría acceso a datos de ranchos |
+| Almacén seguro del sistema, espacio `ovimobile_pending_intents` (`PendingIntentStore`, `lib/storage/pending_intent_store.dart`) | La intención de una escritura **en línea** sin resultado: el alta de un rancho (por cuenta) y la solicitud de afiliación o de baja (por cuenta y rancho; ver «Afiliación») | Una cuenta que crea su primer rancho no tiene rancho ni autorización offline, así que no puede abrir la base; y abrirla para esto daría acceso a datos de ranchos |
 
 - Una entrada por cuenta. Su nombre usa el SHA-256 de la cuenta, no el identificador. El contenido es un JSON con la versión del formato, la cuenta, el `operation_id`, la hora del primer envío, si está en duda y el borrador tal como se capturó (latitud y longitud como texto, para reenviar exactamente el mismo cuerpo). No guarda tokens ni contraseñas.
 - Se escribe antes de enviar, ya marcada como en duda: si el proceso termina con la solicitud en vuelo, al volver se consulta el acuse. Si la respuesta fue 401 o 429 y el alta nunca estuvo en duda, se reescribe como no procesada.
@@ -136,6 +137,121 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 - **Con vínculos y sin protección de sesión no hay contenido.** `lib/main.dart` no pasa dependencias de protección de sesión (`sessionNavigation` es `null` hasta que existan API-028 y los adaptadores nativos de reloj y desbloqueo), así que la puerta de MOB-006 bloquea toda sesión que tenga algún vínculo. Una cuenta sin vínculos sí llega a «Crear rancho»; después de crear su primer rancho queda, como cualquier otra, en «Acceso offline no disponible» hasta que exista esa autorización. Una cuenta que ya tiene vínculos y no tiene autorización offline tampoco llega a «Crear rancho» para dar de alta otro; si esa cuenta tiene un alta en duda guardada en el teléfono, la intención se conserva, pero su acuse no se consulta ni se puede retomar hasta que la cuenta vuelva a tener acceso.
 - `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
 - No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
+
+## Afiliación
+
+«Cuenta y rancho» ofrece «Ver afiliación del rancho» para el rancho activo cuando hay servidor configurado (MOB-009; RF-02, RF-03 y RF-07; reglas de negocio 2.4, 3.4 y 7.1; A-02 y A-15). La afiliación es independiente de crear el rancho: el alta de ranchos no la pide y el rancho opera igual con o sin ella.
+
+Todo es en línea. La afiliación no entra en la cola offline (`CONTRATOS_API.md` 1.6.13) y esta entrega no toca el esquema de SQLite ni agrega migraciones.
+
+### Qué muestra
+
+La pantalla (`lib/affiliations/affiliation_page.dart`) lee el historial con `GET ranches/{ranch_id}/affiliations/` y, como apoyo, los nombres del directorio con `GET associations/`. Nunca muestra identificadores.
+
+| Estado del servidor | Cómo se muestra | Fechas |
+|---|---|---|
+| Sin afiliaciones | «Este rancho no está afiliado a ninguna asociación» y que opera igual | — |
+| `PENDING` | «Solicitud pendiente»: el expediente se comparte solo si la asociación acepta; el rancho opera igual | Solicitada |
+| `REJECTED` | «Solicitud no aceptada», en el historial; no se compartió nada y se puede pedir otra | Solicitada |
+| `ACTIVE` | «Afiliación activa», con lo que se comparte y la regla de nacimientos | Solicitada, activa desde |
+| `WITHDRAWAL_PENDING` | «Salida en curso»: la afiliación sigue vigente hasta que la asociación confirme o venza el plazo; la compartición opcional ya se detuvo. No se muestra como terminada ni como afiliación normal | Baja solicitada, fecha límite (`withdrawal_due_at`) |
+| `ENDED` | «Afiliación terminada», en el historial, con el alcance del expediente congelado | Terminó |
+| Otro código | «Estado que esta versión no reconoce»; nunca se trata como afiliación vigente | Las que vengan |
+
+- **Datos compartidos.** Cada afiliación lista sus secciones (`shared_sections`) con nombre en español: identificación, inventario, nacimientos, filiación y trámites (el expediente institucional de toda afiliación) y, solo si se concedieron, consulta clínica y finanzas. Un código que la aplicación no conoce se anuncia como sección no reconocida; no se oculta.
+- **Fechas.** Se muestran en la hora del centro de México (UTC−6 fijo), que es la zona en la que el servidor cuenta los 5 días hábiles de la baja; la pantalla lo aclara. La aplicación no decide por su reloj si una baja ya venció: muestra el estado que entrega el servidor.
+- **Explicaciones siempre a la vista** (`lib/affiliations/affiliation_texts.dart`), tomadas de las reglas de negocio: una solicitud pendiente o no aceptada no impide operar; la afiliación no da acceso a los veterinarios de la asociación (cada uno necesita la invitación de un dueño); mientras la afiliación está activa, los nacimientos registrados durante ella se corrigen con una solicitud a la asociación y los anteriores conservan su edición directa; al salir se recupera la edición directa, la asociación deja de recibir hechos nuevos y conserva solo el expediente congelado; el rancho y sus animales no se eliminan.
+- **Historial completo.** Lee todas las páginas (50 por página, tope de 5); si hubiera más, lo dice.
+- Si el servidor niega la consulta (403), la pantalla lo dice y no ofrece acciones. La aplicación no decide por perfil quién puede ver la afiliación: pregunta y muestra la respuesta.
+
+### Acciones por concesión
+
+Las acciones se habilitan con las concesiones del vínculo activo (`RanchMembership.permissions`), nunca con el perfil (ADR-004):
+
+| Acción | Concesión | Además |
+|---|---|---|
+| «Solicitar afiliación» | `affiliation.request` | El rancho no tiene una afiliación `ACTIVE` ni `WITHDRAWAL_PENDING` |
+| «Solicitar la baja» | `affiliation.request_withdrawal` | Sobre la afiliación `ACTIVE` |
+
+Un trabajador con la concesión ve el botón; un dueño sin ella ve por qué no lo tiene («Tu cuenta no tiene la concesión…»). El servidor decide siempre: un 403 se muestra con el mensaje del catálogo.
+
+### Solicitar afiliación
+
+`lib/affiliations/request_affiliation_page.dart`, con `POST ranches/{ranch_id}/affiliations/`:
+
+- **Asociación.** Se elige del directorio (`GET associations/`, con búsqueda por `nombre` de 2 a 120 caracteres y «Ver más asociaciones»). Una asociación con la que el rancho ya tiene una solicitud pendiente no se puede elegir.
+- **Datos que se comparten.** Lista el expediente institucional y ofrece las dos secciones opcionales sin marcar. Antes del botón, la pantalla dice exactamente a quién se pide y qué se comparte; eso mismo es lo que viaja en `shared_sections`.
+- **Condiciones.** Muestra la versión (`terms_version`) y una casilla sin marcar. Sin aceptarla no se envía. Sin versión configurada (ver «Conectar con OviAPI») la pantalla lo avisa y el botón queda deshabilitado.
+- Nada viene preseleccionado: ni la asociación, ni las secciones opcionales, ni la aceptación.
+- Un rechazo de los datos (`400 VALIDATION_ERROR`) se muestra en el formulario, junto a su campo, y el envío siguiente es otra operación. Cualquier otro resultado regresa a la pantalla de afiliación, que lo muestra y vuelve a consultar el historial.
+
+### Solicitar la baja
+
+`lib/affiliations/withdraw_affiliation_page.dart`, con `POST ranches/{ranch_id}/affiliations/{affiliation_id}/withdraw/`:
+
+- Explica antes de pedir el motivo: la baja se registra de inmediato, detiene la compartición opcional (y dice cuál se comparte hoy), surte efecto al confirmarla la asociación o a los 5 días hábiles, cierra los trámites pendientes y deja a la asociación solo el expediente congelado.
+- Pide el motivo (10 a 1,000 caracteres Unicode, recortado) y una confirmación. Envía `operation_id`, `base_version` (la versión de la afiliación que la persona vio) y `motivo`.
+- `202` es «Solicitud de baja registrada»: la afiliación pasa a «Salida en curso» con su fecha límite. `200` (la repetición cuando la salida ya surtió efecto) es «La baja ya surtió efecto».
+- `409 VERSION_CONFLICT` y `409 STATE_CONFLICT` (por ejemplo, otro dueño ya la pidió) regresan a la pantalla de afiliación con su aviso y vuelven a consultar; no se reenvía la misma solicitud.
+
+### Resultado desconocido (ADR-005)
+
+Las dos escrituras llevan `operation_id` y siguen la misma regla que el alta de ranchos, en `PendingAffiliationWrites` (`lib/affiliations/pending_affiliation_writes.dart`), fuera de los formularios y **por cuenta y rancho**:
+
+- La intención (identificador y contenido congelado) se guarda en el teléfono **antes** de enviar, ya marcada como en duda, y solo se retira con un resultado final. Si no se puede guardar, no se envía nada.
+- Mientras exista una escritura sin resultado en un rancho, no se puede iniciar otra en él: la pantalla de afiliación muestra un aviso persistente con una sola acción.
+- **Una escritura en duda nunca se reenvía sin consultar antes su acuse** (`GET sync/operations/{operation_id}/`):
+
+  | Respuesta de la consulta | Qué hace la aplicación |
+  |---|---|
+  | 200 con acuse `CONFIRMED` o `EVIDENCE_PENDING` | Aplica: la solicitud de afiliación quedó registrada; la baja ya surtió efecto. No envía nada |
+  | 200 con acuse `UNDER_REVIEW` | Aplica: quedó registrada (en la baja, la salida espera). No envía nada |
+  | 200 con acuse `REJECTED` o `CONFLICT` | Aplica: muestra el rechazo o el conflicto y termina. No envía nada |
+  | `404 NOT_FOUND` | Solo entonces reenvía la misma operación, con el mismo identificador y el mismo contenido |
+  | Sin conexión, tiempo agotado, 401, 429, 5xx, otro 4xx o respuesta fuera de contrato | Conserva la escritura, no envía nada y avisa que no se pudo consultar |
+
+- Qué hace la respuesta de un envío:
+
+  | Respuesta | Primer envío | Reenvío de una escritura en duda (tras 404 del acuse) |
+  |---|---|---|
+  | 201, 202 o 200 | termina | termina |
+  | `400 VALIDATION_ERROR`, `409 IDEMPOTENCY_CONFLICT` | termina | termina |
+  | 409 de estado o versión con `meta.receipt` de esa operación | termina | termina |
+  | 409 de estado o versión sin acuse, 403, 404 y otros 4xx | termina | se conserva en duda |
+  | 401, 429 | se conserva, sin duda | se conserva |
+  | 5xx, sin conexión, tiempo agotado, fuera de contrato | se conserva y queda en duda | se conserva |
+
+- **Al volver, el acuse se consulta solo**, una vez: si la aplicación se cerró con un envío en vuelo, al abrir la afiliación de ese rancho se consulta su acuse sin que la persona lo pida. Si dice que el servidor la registró, se aplica; si no hay acuse, hay un rechazo o un conflicto, o la consulta falla, la escritura sigue en duda y la persona la retoma con «Consultar resultado», donde ve cada caso. Esa consulta automática nunca envía.
+- Tras cualquier resultado, la pantalla vuelve a leer el historial: el estado que se muestra es siempre el del servidor.
+- Se guarda en el almacén seguro del sistema (`PendingIntentStore`, espacio `ovimobile_pending_intents`), una entrada por cuenta y rancho cuyo nombre usa el SHA-256 de ambos. Contiene el `operation_id`, la hora del primer envío, si está en duda y el borrador: para la afiliación, la asociación (identificador y nombre), las secciones opcionales y la versión de las condiciones; para la baja, la afiliación, su versión, el motivo y el nombre de la asociación. No guarda tokens ni contraseñas. No va en la base cifrada porque esa base es la cola de capturas offline y la afiliación no es un tipo de captura offline.
+
+### Bloqueo local (ADR-004)
+
+Las tres pantallas se abren desde el área operativa, dentro de la puerta de protección de sesión de MOB-006: tienen el bloqueo local de 5 minutos y se tapan en la lista de aplicaciones recientes. El área de cuenta sin vínculos (una cuenta sin ranchos) no las ofrece: sin rancho activo no hay afiliación que mostrar.
+
+Todo cambio de sesión reinicia la navegación y las cierra. Una escritura en curso termina de todos modos y su resultado actualiza la intención de la cuenta y el rancho que la enviaron; nunca se muestra en otro rancho ni a otra cuenta.
+
+### Límites de esta entrega
+
+- **El servidor todavía no está en `testing`.** API-013 (OviAPI) está en revisión y las pruebas usan un servicio simulado y respuestas HTTP simuladas contra el contrato. No hay prueba contra un OviAPI real. Como en el alta de ranchos, hoy nadie llega a tener sesión en la aplicación instalada (el inicio de sesión real no está integrado) y el cliente HTTP va sin token: el flujo solo se recorre en las pruebas.
+- **`GET associations/` no existe en OviAPI.** El contrato la define («directorio institucional mínimo») y la aplicación la usa para elegir la asociación y para mostrar su nombre. Sin ella no se puede enviar una solicitud (no hay otra forma de identificar a la asociación sin escribir un identificador) y las afiliaciones se muestran como «Asociación (nombre no disponible)». El contrato tampoco enumera los campos de sus elementos: se leen `id` y `nombre`.
+- **Las condiciones de afiliación no tienen texto ni fuente.** Ni el contrato ni el servidor publican su texto ni la versión vigente. La versión llega por configuración de compilación (`OVIAPP_AFFILIATION_TERMS_VERSION`) y la pantalla muestra, tomadas de las reglas de negocio, qué se comparte y qué cambia; dice expresamente que el texto formal todavía no está incluido. Si la versión configurada no es la vigente, el servidor responde 400 y la aplicación lo muestra.
+- **Los nombres de las concesiones no están en DOC-002.** `affiliation.request` y `affiliation.request_withdrawal` son los del catálogo de API-009 que exige API-013; `CONTRATOS_API.md` 1.6.1 no los lista y su tabla dice «Dueño» y «Cualquier dueño».
+- **Las concesiones son las de la sesión.** La aplicación todavía no carga los vínculos desde `auth/me/`; un rancho recién creado en la aplicación entra a la sesión con permisos vacíos y, hasta recargarlos del servidor, no ofrece solicitar afiliación.
+- **Los campos de una afiliación y los códigos de `SECTION` son los de API-013.** El contrato no los enumera (`withdrawal_due_at` no está en el modelo de datos). Si cambian, cambia `AffiliationRecord.tryParse` y `SharedSection`.
+- **No se puede cambiar lo compartido de una afiliación activa.** El contrato no tiene una ruta para eso: las secciones opcionales se eligen al solicitar y se retiran al pedir la baja.
+- **El motivo del rechazo no se muestra.** Lo guarda la solicitud institucional (`resolution_reason`), que solo se lee por las rutas de la asociación; `GET R/affiliations/` no lo entrega. Tampoco distingue un rechazo de una cancelación por el sistema.
+- **No se puede cancelar una solicitud pendiente ni una baja pedida.** El contrato no tiene rutas para eso.
+- **Una baja vencida puede verse distinta en otras pantallas del producto** mientras el servidor no corra su tarea de vencimiento: esta pantalla usa `GET R/affiliations/`, que ya la entrega como terminada.
+- **Sin notificaciones.** La aplicación no avisa cuando la asociación resuelve o cuando vence el plazo: el estado se ve al abrir la pantalla.
+- **Sin reintentos automáticos con espera** ni lectura de `Retry-After`: fuera de la consulta automática al volver, todo reintento lo inicia la persona. Un 401 conserva la solicitud, pero la renovación de acceso depende del inicio de sesión real.
+- **Una escritura en duda sin acuse cuyo reenvío recibe siempre un error se queda en duda** (por ejemplo, un 503 permanente porque el servidor no tiene condiciones publicadas, o un 403). No se retira porque un 404 del acuse no prueba que el primer envío no siga en curso; mientras tanto no se puede iniciar otra en ese rancho.
+- **Un rechazo o un conflicto solo se ve en el momento.** Si llega con la pantalla cerrada por un cambio de sesión, la intención se retira y no queda registro local; el historial del servidor dice lo que quedó.
+- **La corrección de una solicitud rechazada no envía `supersedes_operation_id`.** Es opcional en el contrato y API-013 no lo admite.
+- **La consulta del acuse depende de `GET sync/operations/{operation_id}/`**, que OviAPI todavía no expone (ni en `testing` ni en la rama de API-013). Contra el servidor de hoy respondería 404 fuera de contrato o 401, la consulta contaría como fallida y una solicitud en duda se conservaría sin reenviarse.
+- **El almacén seguro de intenciones no se ha ejercitado en un teléfono** (igual que en el alta de ranchos): las pruebas modelan el reinicio con otra instancia sobre el mismo almacén en memoria.
+- **Fechas en hora del centro de México.** No se usa la zona del rancho ni la del teléfono; si México volviera a cambiar de horario, el desfase fijo dejaría de ser correcto.
+- Sin recorrido en emulador ni en teléfono.
 
 ## Almacenamiento local
 
@@ -248,6 +364,8 @@ flutter run --dart-define=OVIAPI_BASE_URL=http://10.0.2.2:8000
 - No se aceptan usuario/contraseña, parámetros de consulta ni fragmentos en la URL.
 
 **`--dart-define` no es lugar para secretos.** El valor queda dentro del binario de la aplicación y cualquiera que tenga el APK puede leerlo. Úsalo solo para la dirección pública del servidor; nunca para tokens, claves ni credenciales.
+
+La versión vigente de las condiciones de afiliación también se indica al compilar, con `--dart-define=OVIAPP_AFFILIATION_TERMS_VERSION=<versión>` (1 a 32 caracteres; debe ser la que el servidor tiene en `AFFILIATION_TERMS_VERSION`). No es un secreto. Sin ella, «Solicitar afiliación» lo avisa y no envía nada; el resto de la aplicación funciona igual (ver «Afiliación»).
 
 Sin `--dart-define`, o con una dirección no válida, la aplicación funciona igual, no hace solicitudes y en Inicio indica que el servidor no está configurado o que su dirección no es válida.
 
@@ -381,6 +499,11 @@ lib/ranches/                    Alta de ranchos: modelos y validación, puerto
                                 RanchService, conexión con OviAPI, formulario,
                                 altas sin resultado conocido por cuenta y
                                 avisos de un solo uso del cambio de rancho
+lib/affiliations/               Afiliación del rancho: modelos, puerto
+                                AffiliationService, conexión con OviAPI,
+                                pantalla de estado e historial, formularios de
+                                solicitud y de baja, y escrituras sin resultado
+                                conocido por cuenta y rancho
 lib/pages/                      Inicio y Cuenta y rancho
 lib/ui/status_views.dart        Avisos de carga, error, vacío y encabezados
 lib/ui/local_store_notice.dart  Aviso de fallo del almacenamiento local
@@ -390,6 +513,9 @@ test/support/ranch_fakes.dart   Dobles del servicio de ranchos, incluido un
                                 servidor ficticio con registro de operaciones
 test/support/pending_intent_fakes.dart
                                 Doble en memoria del almacén de intenciones
+test/support/affiliation_fakes.dart
+                                Doble del servicio de afiliación y datos
+                                ficticios
 test/config/                    Pruebas de configuración
 test/api/                       Pruebas del cliente, del lector del contrato y
                                 de la consulta de acuses
@@ -400,13 +526,18 @@ test/ranches/                   Pruebas de los modelos de rancho, de la
                                 de las altas en duda, de la consulta del acuse
                                 antes de reenviar, de su conservación entre
                                 reinicios y de los avisos
+test/affiliations/              Pruebas de los modelos de afiliación, de la
+                                conexión con OviAPI (respuestas simuladas) y
+                                de las escrituras en duda: acuse antes de
+                                reenviar y conservación entre reinicios
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos
 test/widgets/                   Pruebas de navegación, conexión, 360 px,
                                 accesibilidad, aviso de almacenamiento, primer
-                                rancho desde el arranque y reinicio con un alta
-                                en duda
+                                rancho desde el arranque, reinicio con un alta
+                                en duda y afiliación (estado, concesiones,
+                                solicitud, baja y resultado desconocido)
 test/integration/               Comprobación opcional contra un OviAPI real
 test/app_test.dart              Prueba de arranque
 test/auth_test.dart             Pruebas de acceso y verificación simulados

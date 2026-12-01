@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../affiliations/affiliation_page.dart';
+import '../affiliations/affiliation_scope.dart';
+import '../affiliations/affiliation_texts.dart';
 import '../ranches/create_ranch_page.dart';
 import '../ranches/pending_ranch_creations.dart';
 import '../ranches/ranch_change_notices.dart';
@@ -181,6 +184,26 @@ class _SessionViewState extends State<_SessionView> {
     }
   }
 
+  /// Abre la afiliación del rancho activo. La pantalla consulta al servidor
+  /// y habilita cada acción con las concesiones del vínculo activo.
+  void _openAffiliation(AffiliationScope scope, Ranch ranch) {
+    final service = scope.service;
+    if (service == null) {
+      return;
+    }
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => AffiliationPage(
+          service: service,
+          writes: scope.writes,
+          termsVersion: scope.termsVersion,
+          accountId: widget.session.account.id,
+          ranch: ranch,
+        ),
+      ),
+    );
+  }
+
   Future<void> _createRanch(
     RanchService service,
     PendingRanchCreations creations,
@@ -285,6 +308,8 @@ class _SessionViewState extends State<_SessionView> {
     final creations = widget.creations;
     final pending = creations?.pendingFor(session.account.id);
     final restore = creations?.restoreStateFor(session.account.id);
+    final affiliation = AffiliationScope.maybeOf(context);
+    final activeRanch = session.activeRanch;
     // Sin saber si hay un alta guardada no se ofrece empezar otra.
     final canCreate =
         service != null &&
@@ -386,6 +411,17 @@ class _SessionViewState extends State<_SessionView> {
             onPressed: () => _createRanch(service, creations),
             icon: const Icon(Icons.add_home_outlined),
             label: const Text('Crear rancho'),
+          ),
+        ],
+        // La afiliación es del rancho activo y es independiente de crearlo
+        // (RF-02): el rancho opera igual con o sin ella. Es una sola acción,
+        // para que los avisos de arriba sigan a la vista.
+        if (affiliation?.service != null && activeRanch != null) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => _openAffiliation(affiliation!, activeRanch),
+            icon: const Icon(Icons.handshake_outlined),
+            label: const Text(openAffiliationAction),
           ),
         ],
       ],
