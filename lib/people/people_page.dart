@@ -46,7 +46,8 @@ const String acceptedWithoutRanchTitle = 'Aceptaste la invitación.';
 
 /// Mensaje de ese aviso.
 const String acceptedWithoutRanchMessage =
-    'El rancho aparecerá en «Tus ranchos» la próxima vez que inicies sesión.';
+    'El rancho aparecerá en «Tus ranchos» cuando la aplicación vuelva a '
+    'consultar tus vínculos con el servidor.';
 
 /// Título de la confirmación de una invitación aceptada al rancho [name].
 String invitationAcceptedTitle(String name) =>
@@ -144,6 +145,8 @@ class _PeopleViewState extends State<_PeopleView> {
   /// Desplazamiento de la lista: el aviso de un resultado está arriba y la
   /// lista regresa ahí para que la persona lo vea.
   final _scroll = ScrollController();
+  bool _reloading = false;
+  bool _reloadAgain = false;
 
   String get _accountId => widget.session.account.id;
   RanchMembership? get _membership => widget.session.activeMembership;
@@ -181,14 +184,19 @@ class _PeopleViewState extends State<_PeopleView> {
   Future<void> _start() async {
     unawaited(_reloadAll());
     await _operations.restore(_accountId);
-    if (!mounted || !_operations.awaitsReturnCheck(_accountId)) {
+    final ranchId = _membership?.ranch.id;
+    if (!mounted ||
+        !_operations.awaitsReturnCheck(_accountId, ranchId: ranchId)) {
       return;
     }
     // ADR-005: al volver con acciones en duda guardadas, se consulta su
-    // acuse sin que la persona lo pida. No se envía nada.
+    // acuse sin que la persona lo pida. No se envía nada. Solo las del área
+    // de cuenta y las del rancho activo: el resultado de una acción de otro
+    // rancho no se anuncia fuera de él (RNF-02).
     final settled = await _operations.checkOnReturn(
       _service,
       accountId: _accountId,
+      ranchId: ranchId,
     );
     if (!mounted || settled.isEmpty) {
       return;
@@ -236,11 +244,26 @@ class _PeopleViewState extends State<_PeopleView> {
     unawaited(_reloadAll());
   }
 
+  /// Vuelve a consultar todas las listas. Si ya hay una consulta en curso,
+  /// se repite al terminar: lo que se pide después de una acción nunca se
+  /// queda con la respuesta de una consulta anterior a ella.
   Future<void> _reloadAll() async {
-    await Future.wait([
-      _load(_own, (page) => _service.listOwnInvitations(page: page)),
-      if (_manages) ..._reloadRanch(),
-    ]);
+    if (_reloading) {
+      _reloadAgain = true;
+      return;
+    }
+    _reloading = true;
+    try {
+      do {
+        _reloadAgain = false;
+        await Future.wait([
+          _load(_own, (page) => _service.listOwnInvitations(page: page)),
+          if (_manages) ..._reloadRanch(),
+        ]);
+      } while (_reloadAgain && mounted);
+    } finally {
+      _reloading = false;
+    }
   }
 
   List<Future<void>> _reloadRanch() {
@@ -347,13 +370,9 @@ class _PeopleViewState extends State<_PeopleView> {
         StatusPanel(
           kind: StatusKind.warning,
           title: message.title,
-          message: kept.inDoubt
-              ? '${message.action} No sabemos si se aplicó $described: quedó '
-                    'guardada abajo para consultar su resultado. No la '
-                    'repitas.'
-              : '${message.action} El servidor no procesó $described: quedó '
-                    'guardada abajo para enviarla igual más tarde. No la '
-                    'captures de nuevo.',
+          message:
+              '${message.action} No sabemos si se aplicó $described: quedó '
+              'registrada abajo para consultar su resultado. No la repitas.',
           supportReference: supportReference,
           liveRegion: true,
         ),
@@ -385,7 +404,7 @@ class _PeopleViewState extends State<_PeopleView> {
       ),
     );
     final operation = sent;
-    if (result == null || operation == null) return;
+    if (result == null || operation == null || !mounted) return;
     final expires = result is PeopleWriteApplied && result.invitation != null
         ? ' Vence el ${_instant(result.invitation!.expiresAt)}.'
         : '';
@@ -514,8 +533,9 @@ class _PeopleViewState extends State<_PeopleView> {
       confirmLabel: acceptInvitationLabel,
       body: [
         Text(
-          'Al aceptar tendrás acceso a un rancho como $profile y la '
-          'aplicación cambiará a ese rancho.',
+          'Al aceptar tendrás acceso a un rancho como $profile. Si la '
+          'aplicación puede consultarlo en ese momento, cambiará a ese '
+          'rancho.',
         ),
         const SizedBox(height: 12),
         const Text('Podrás:'),
@@ -722,6 +742,10 @@ class _PeopleViewState extends State<_PeopleView> {
       _accountId,
       accountScoped: true,
     );
+    final elsewhere = _operations.pendingElsewhere(
+      _accountId,
+      ranchId: membership?.ranch.id,
+    );
     final ranchPending = membership == null
         ? const <PendingPeopleOperation>[]
         : _operations.pendingFor(_accountId, ranchId: membership.ranch.id);
@@ -752,6 +776,19 @@ class _PeopleViewState extends State<_PeopleView> {
           if (notice != null) ...[notice, const SizedBox(height: 16)],
           if (busy) ...[
             const LoadingView(label: 'Consultando con el servidor…'),
+            const SizedBox(height: 16),
+          ],
+          if (elsewhere > 0) ...[
+            // Sin teléfonos ni perfiles: son datos de otro rancho.
+            StatusPanel(
+              kind: StatusKind.warning,
+              title: elsewhere == 1
+                  ? 'Hay 1 acción sin resultado en otro rancho.'
+                  : 'Hay $elsewhere acciones sin resultado en otros ranchos.',
+              message:
+                  'Para consultar su resultado, elige ese rancho en «Cuenta '
+                  'y rancho» y vuelve a «Personas».',
+            ),
             const SizedBox(height: 16),
           ],
           for (final pending in [...accountPending, ...ranchPending]) ...[
@@ -946,19 +983,6 @@ class _PendingPanel extends StatelessWidget {
     final ranch = pending.operation.ranchName;
     final where = ranch == null ? '' : 'Rancho: $ranch. ';
     final described = describeOperation(pending.operation);
-    if (!pending.inDoubt) {
-      // 401 o 429 en su primer envío: el servidor dijo que no la procesó.
-      return StatusPanel(
-        kind: StatusKind.warning,
-        title: 'El servidor todavía no procesó $described.',
-        message:
-            '${where}Toca «$retryPendingLabel» cuando puedas: se envía la '
-            'misma acción, sin capturarla otra vez.',
-        actionLabel: onResolve == null ? null : retryPendingLabel,
-        actionIcon: Icons.refresh,
-        onAction: onResolve,
-      );
-    }
     return StatusPanel(
       kind: StatusKind.warning,
       title: 'No sabemos si se aplicó $described.',

@@ -23,9 +23,6 @@ const String invitationChannelMessage =
 /// Etiqueta del botón que consulta el resultado de una acción en duda.
 const String resolvePendingLabel = 'Consultar resultado';
 
-/// Etiqueta del botón que repite una acción que el servidor no procesó.
-const String retryPendingLabel = 'Reintentar el envío';
-
 /// Texto de una facultad que esta versión no sabe describir.
 const String unknownPermissionLabel = 'Facultad que esta versión no reconoce';
 

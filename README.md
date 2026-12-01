@@ -17,7 +17,7 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
 - Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
 - Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
-- Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usa el alta de ranchos antes de reenviar un alta en duda.
+- Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usan el alta de ranchos y las acciones sobre personas antes de reenviar una escritura en duda.
 - Personas del rancho (RF-04): en «Cuenta y rancho», «Personas e invitaciones» permite invitar por teléfono, gestionar las invitaciones enviadas, ajustar permisos individuales, retirar accesos y aceptar o rechazar las invitaciones propias. Se habilita por la concesión del vínculo activo y todo es en línea. Ver «Personas» y [docs/MOB-008.md](docs/MOB-008.md).
 
 Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
@@ -143,10 +143,10 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 «Personas e invitaciones» (`lib/people/`) es el mismo menú para toda cuenta con sesión, también para la que todavía no tiene ningún rancho:
 
 - **Invitaciones para ti:** las invitaciones dirigidas al teléfono verificado de la cuenta, con «Aceptar» y «Rechazar». Una invitación pendiente no da acceso; el rancho solo se agrega a la sesión cuando el servidor responde a la aceptación.
-- **Personas del rancho e invitaciones enviadas:** solo con la concesión `members.manage` en el rancho activo. Invitar por teléfono con perfil y facultades, reenviar, cancelar, ajustar permisos dentro de lo que el perfil admite y retirar accesos (a un codueño, solo el dueño oficial).
+- **Personas del rancho e invitaciones enviadas:** solo con la concesión `members.manage` en el rancho activo. Invitar por teléfono con perfil y facultades, reenviar, cancelar, ajustar permisos dentro de lo que el perfil admite y retirar accesos. A un codueño solo lo retira o lo edita el dueño oficial, y al oficial nadie.
 - Cada acción pide confirmar con un texto que dice qué va a pasar, necesita conexión y lleva `operation_id`. Si su resultado queda en duda se conserva en el teléfono y, antes de reenviarla, se consulta su acuse (ADR-005).
 
-Las reglas, las rutas, lo que OviAPI expone hoy, las diferencias con el contrato y los límites están en [docs/MOB-008.md](docs/MOB-008.md). No hay integración probada con OviAPI: las pruebas usan respuestas simuladas. No cambia el esquema de la base local.
+Las reglas, las rutas, lo que OviAPI expone hoy, las diferencias con el contrato y los límites están en [docs/MOB-008.md](docs/MOB-008.md). No hay integración probada con OviAPI: las pruebas usan respuestas simuladas, y a OviAPI `testing` le faltan todavía la ruta para cambiar permisos y la consulta de acuses. No cambia el esquema de la base local.
 
 ## Almacenamiento local
 

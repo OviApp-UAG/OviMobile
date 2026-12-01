@@ -249,6 +249,25 @@ void main() {
       expect(find.text(resolvePendingLabel), findsNothing);
     });
 
+    testWidgets('si después de aceptar no se puede consultar el rancho, '
+        'confirma la aceptación y no inventa un acceso en la sesión', (
+      tester,
+    ) async {
+      final session = accountOnlySession();
+      addTearDown(session.dispose);
+      final server = FakePeopleServer(own: [pendingInvitation()])
+        ..ranches.remove(otherPeopleRanch.id);
+      await pumpPeopleApp(tester, session: session, server: server);
+      await openPeople(tester);
+      await tapCard(tester, acceptInvitationLabel);
+      await tapDialog(tester, acceptInvitationLabel);
+
+      expect(server.received.single.kind, PeopleOperationKind.acceptInvitation);
+      expect(find.text(acceptedWithoutRanchTitle), findsOneWidget);
+      expect(find.text(acceptedWithoutRanchMessage), findsOneWidget);
+      expect(active(session).memberships, isEmpty);
+    });
+
     testWidgets('si la respuesta no informa el rancho, confirma la '
         'aceptación y no inventa un acceso en la sesión', (tester) async {
       final session = accountOnlySession();

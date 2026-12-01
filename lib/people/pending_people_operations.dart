@@ -215,10 +215,35 @@ class PendingPeopleOperations extends ChangeNotifier {
     _notify();
   }
 
-  /// [accountId] volvió con acciones en duda guardadas cuyo acuse todavía no
-  /// se consulta en este proceso (ver [checkOnReturn]).
-  bool awaitsReturnCheck(String accountId) =>
-      !isBusy(accountId) && (_returnChecks[accountId]?.isNotEmpty ?? false);
+  /// Acciones de [accountId] sobre ranchos distintos de [ranchId] que siguen
+  /// sin resultado. Solo se informa cuántas son: sus datos (un teléfono, un
+  /// perfil) pertenecen a otro rancho y no se muestran fuera de él
+  /// (RNF-02).
+  int pendingElsewhere(String accountId, {String? ranchId}) => [
+    for (final pending
+        in _pending[accountId]?.values ?? const <PendingPeopleOperation>[])
+      if (!_inScope(pending, ranchId)) pending,
+  ].length;
+
+  /// La acción es del área de cuenta o del rancho [ranchId].
+  static bool _inScope(PendingPeopleOperation pending, String? ranchId) =>
+      pending.operation.isAccountScoped ||
+      (ranchId != null && pending.operation.ranchId == ranchId);
+
+  /// Destinos recuperados del teléfono que todavía no se consultan y que
+  /// corresponden al área de cuenta o al rancho [ranchId].
+  List<String> _returnTargets(String accountId, String? ranchId) => [
+    for (final targetKey in _returnChecks[accountId] ?? const <String>{})
+      if (pendingOn(accountId, targetKey) case final pending?
+          when pending.inDoubt && _inScope(pending, ranchId))
+        targetKey,
+  ];
+
+  /// [accountId] volvió con acciones en duda guardadas, del área de cuenta o
+  /// del rancho [ranchId], cuyo acuse todavía no se consulta en este proceso
+  /// (ver [checkOnReturn]).
+  bool awaitsReturnCheck(String accountId, {String? ranchId}) =>
+      !isBusy(accountId) && _returnTargets(accountId, ranchId).isNotEmpty;
 
   /// Al volver con acciones en duda guardadas, consulta el acuse de cada una
   /// una vez, sin que la persona lo pida (ADR-005: «se consulta primero el
@@ -229,16 +254,22 @@ class PendingPeopleOperations extends ChangeNotifier {
   /// devuelve con ese resultado. Las demás (sin acuse, acuse en revisión o
   /// consulta fallida) quedan en duda tal como estaban, para que la persona
   /// las retome con [resolve].
+  ///
+  /// Solo consulta las del área de cuenta y las del rancho [ranchId] (el
+  /// rancho activo): las de otros ranchos esperan a que ese rancho esté
+  /// activo, porque su resultado no se muestra fuera de él.
   Future<List<SettledOnReturn>> checkOnReturn(
     PeopleService service, {
     required String accountId,
+    String? ranchId,
   }) async {
     final settled = <SettledOnReturn>[];
-    while (!_disposed && awaitsReturnCheck(accountId)) {
-      final targetKey = _returnChecks[accountId]!.first;
+    while (!_disposed && !isBusy(accountId)) {
+      final targets = _returnTargets(accountId, ranchId);
+      if (targets.isEmpty) break;
+      final targetKey = targets.first;
       _returnChecks[accountId]!.remove(targetKey);
-      final pending = pendingOn(accountId, targetKey);
-      if (pending == null || !pending.inDoubt) continue;
+      final pending = pendingOn(accountId, targetKey)!;
       final result = await _start(accountId, pending, () async {
         final lookup = await _lookup(service, pending);
         return switch (lookup) {
@@ -297,13 +328,10 @@ class PendingPeopleOperations extends ChangeNotifier {
   /// Retoma la acción sin resultado sobre [targetKey]. Lanza [StateError] si
   /// no hay ninguna o si la cuenta tiene un envío o una consulta en curso.
   ///
-  /// - Acción en duda: consulta primero su acuse. Si existe, aplica su estado
-  ///   y no envía nada; si el servidor confirma que no existe (404), reenvía
-  ///   la misma operación, con el mismo identificador y contenido; si la
-  ///   consulta falla, conserva la acción y no envía nada.
-  /// - Acción que el servidor dijo no haber procesado (401 o 429) y que
-  ///   nunca estuvo en duda: no hay resultado que consultar; reenvía la misma
-  ///   operación.
+  /// Consulta primero su acuse. Si existe, aplica su estado y no envía nada;
+  /// si el servidor confirma que no existe (404), reenvía la misma operación,
+  /// con el mismo identificador y contenido; si la consulta falla, conserva
+  /// la acción y no envía nada.
   Future<PeopleWriteResult> resolve(
     PeopleService service, {
     required String accountId,
@@ -315,9 +343,6 @@ class PendingPeopleOperations extends ChangeNotifier {
     }
     _returnChecks[accountId]?.remove(targetKey);
     return _start(accountId, pending, () async {
-      if (!pending.inDoubt) {
-        return _saveAndPost(service, accountId, pending, unsaved: _Effect.keep);
-      }
       final lookup = await _lookup(service, pending);
       switch (lookup) {
         case ReceiptFound():
@@ -508,10 +533,8 @@ class PendingPeopleOperations extends ChangeNotifier {
         _pending[accountId]![targetKey] = current._markedInDoubt();
         return true;
       case _Effect.keep:
-        // Lo guardado ya dice «en duda» desde antes del envío. Si la acción
-        // no lo está (401 o 429 en su primer envío), queda así en el
-        // teléfono a propósito: tras un cierre de la aplicación se consulta
-        // su acuse antes de reenviarla.
+        // Solo se conserva una acción que ya estaba en duda (ver
+        // [_effectOf]), y lo guardado ya lo dice desde antes del envío.
         return false;
     }
   }
@@ -526,15 +549,18 @@ class PendingPeopleOperations extends ChangeNotifier {
   /// | 409 (estado, versión o idempotencia) y otros 4xx | termina | termina |
   /// | 403, 404 con el acuse de la operación | termina | termina |
   /// | 403, 404 sin acuse | termina | se conserva en duda |
-  /// | 401, 429 | se conserva, sin duda | se conserva en duda |
+  /// | 401, 429 | termina (no se procesó) | se conserva en duda |
   /// | 5xx, transporte, tiempo agotado, fuera de contrato | queda en duda | se conserva |
   ///
-  /// - Un envío que nunca estuvo en duda y recibe un rechazo termina: el
-  ///   servidor dijo que no lo aplicó. La persona puede intentarlo de nuevo
-  ///   como una acción nueva.
-  /// - 401 y 429: el servidor no procesó la solicitud; la acción se conserva
-  ///   y se repite la misma, con su identificador y contenido (ADR-002,
-  ///   ADR-004 y ADR-005, «Reintentos»: un 401 «no elimina» lo pendiente).
+  /// - Un envío que nunca estuvo en duda y recibe un rechazo, o un 401 o
+  ///   429, termina: el servidor dijo que no lo aplicó. No se conserva para
+  ///   enviarlo después, porque estas acciones no se encolan
+  ///   (REGLAS_DE_NEGOCIO 4.1: «se realiza expresamente en línea»); la
+  ///   persona lo intenta de nuevo, con conexión y acceso vigentes, como una
+  ///   acción nueva. La renovación única de acceso de ADR-004 depende del
+  ///   inicio de sesión real, que todavía no existe.
+  /// - 401 o 429 sobre una acción en duda no dice nada del primer envío: la
+  ///   acción sigue en duda.
   /// - Sobre una acción en duda, un 409 o un 400 son la evaluación de esta
   ///   misma operación: con el identificador ya registrado el servidor
   ///   habría devuelto su resultado guardado (ADR-005, «Reglas de
@@ -550,7 +576,8 @@ class PendingPeopleOperations extends ChangeNotifier {
     PeopleWriteApplied() || PeopleWriteRejected() => _Effect.settle,
     PeopleWriteFailed(:final kind, :final durable) => switch (kind) {
       PeopleFailureKind.outcomeUnknown => _Effect.keepInDoubt,
-      PeopleFailureKind.notProcessed => _Effect.keep,
+      PeopleFailureKind.notProcessed =>
+        wasInDoubt ? _Effect.keep : _Effect.settle,
       PeopleFailureKind.denied || PeopleFailureKind.notFound =>
         wasInDoubt && !durable ? _Effect.keep : _Effect.settle,
       PeopleFailureKind.stateConflict ||

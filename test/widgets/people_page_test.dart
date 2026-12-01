@@ -490,6 +490,61 @@ void main() {
     });
   });
 
+  group('Límites de los perfiles', () {
+    testWidgets('con un perfil cuyos límites el servidor no informó no se '
+        'puede invitar', (tester) async {
+      final session = peopleSession();
+      addTearDown(session.dispose);
+      final server = FakePeopleServer()
+        ..profiles = PermissionProfiles([
+          PermissionProfile(
+            code: 'WORKER',
+            version: '1.0',
+            permissions: {'animals.view'},
+          ),
+        ]);
+      await pumpPeopleApp(tester, session: session, server: server);
+      await openPeople(tester);
+      await tapPeople(tester, find.text(invitePersonLabel));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Teléfono de la persona'),
+        fakePhone,
+      );
+      await chooseProfile(tester, 'Veterinario particular');
+
+      await scrollPeopleTo(tester, find.text(profileWithoutLimitsMessage));
+      await tapPeople(tester, find.text(reviewInvitationLabel));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(server.received, isEmpty);
+    });
+
+    testWidgets('con 429 la invitación no se registra ni se guarda para '
+        'después', (tester) async {
+      final session = peopleSession();
+      addTearDown(session.dispose);
+      final server = FakePeopleServer()
+        ..results.add(
+          const PeopleWriteFailed(
+            message: UserMessage(
+              title: 'Se hicieron demasiadas solicitudes en poco tiempo.',
+              action: 'Espera unos minutos antes de intentar de nuevo.',
+            ),
+            kind: PeopleFailureKind.notProcessed,
+          ),
+        );
+      await pumpPeopleApp(tester, session: session, server: server);
+      await openPeople(tester);
+      await inviteWorker(tester);
+
+      expect(find.byType(InvitePersonPage), findsOneWidget);
+      expect(find.textContaining('No se registró la invitación'), findsOne);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text(resolvePendingLabel), findsNothing);
+      expect(find.textContaining('No sabemos'), findsNothing);
+    });
+  });
+
   group('Resultado desconocido (ADR-005)', () {
     testWidgets('la invitación queda en duda fuera del formulario y no se '
         'puede repetir para ese teléfono', (tester) async {
@@ -622,6 +677,55 @@ void main() {
       );
       expect(store.entries, isEmpty);
       expect(server.sent, hasLength(1));
+    });
+
+    testWidgets('lo que quedó en duda en un rancho no se consulta ni se '
+        'muestra con otro rancho activo ni en el área de cuenta: solo se '
+        'cuenta (RNF-02)', (tester) async {
+      final store = MemoryPendingIntentStore();
+      final server = FakePeopleServer()..loseNextResponse = true;
+      final first = peopleSession(secondRanch: true);
+      await pumpPeopleApp(tester, session: first, server: server, store: store);
+      await openPeople(tester);
+      await inviteWorker(tester);
+      expect(find.text(inviteInDoubtTitle), findsOneWidget);
+
+      // Otro proceso, con el otro rancho activo.
+      await tester.pumpWidget(const SizedBox());
+      first.dispose();
+      final second = peopleSession(secondRanch: true)
+        ..selectRanch(otherPeopleRanch.id);
+      await pumpPeopleApp(
+        tester,
+        session: second,
+        server: server,
+        store: store,
+      );
+      await openPeople(tester);
+
+      expect(
+        find.text('Hay 1 acción sin resultado en otro rancho.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(fakePhone), findsNothing);
+      expect(find.text(resolvePendingLabel), findsNothing);
+      expect(server.lookups, isEmpty);
+
+      // La misma cuenta, ya sin ningún vínculo (área de cuenta).
+      await tester.pumpWidget(const SizedBox());
+      second.dispose();
+      final third = accountOnlySession(account: ownerAccount);
+      addTearDown(third.dispose);
+      await pumpPeopleApp(tester, session: third, server: server, store: store);
+      await openPeople(tester);
+
+      expect(
+        find.text('Hay 1 acción sin resultado en otro rancho.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(fakePhone), findsNothing);
+      expect(server.lookups, isEmpty);
+      expect(store.entries, hasLength(1));
     });
 
     testWidgets('lo que quedó en duda con una cuenta no se muestra ni se '

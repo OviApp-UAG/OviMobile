@@ -28,6 +28,16 @@ const String confirmInvitationLabel = 'Enviar invitación';
 const String notHeldByGrantorMessage =
     'No la tienes en este rancho, así que no puedes concederla.';
 
+/// Explicación de una facultad que la persona ya tiene y que quien edita no
+/// puede cambiar.
+const String keptPermissionMessage =
+    'Ya la tiene y se conserva. No puedes cambiarla porque tú no la tienes.';
+
+/// Aviso cuando el servidor no informó los límites del perfil elegido.
+const String profileWithoutLimitsMessage =
+    'El servidor no informó qué facultades admite este perfil, así que por '
+    'ahora no se puede invitar con él.';
+
 /// Invita a una persona al rancho [ranch].
 ///
 /// Nada viene preseleccionado: quien invita elige el perfil y cada facultad.
@@ -108,10 +118,14 @@ class _InvitePersonPageState extends State<InvitePersonPage> {
       _phoneError = phone == null
           ? 'Escribe el teléfono con + y código de país, hasta 15 dígitos.'
           : null;
-      _profileError = profile == null ? 'Elige un perfil.' : null;
+      _profileError = profile == null
+          ? 'Elige un perfil.'
+          : widget.profiles.limitsFor(profile) == null
+          ? profileWithoutLimitsMessage
+          : null;
       _permissionsError = null;
     });
-    if (phone == null || profile == null) {
+    if (phone == null || _profileError != null || profile == null) {
       return;
     }
     final operation = PeopleOperation.invite(
@@ -172,13 +186,9 @@ class _InvitePersonPageState extends State<InvitePersonPage> {
     switch (result) {
       case PeopleWriteApplied():
         Navigator.of(context).pop<PeopleWriteResult>(result);
-      case PeopleWriteFailed(
-        kind: PeopleFailureKind.outcomeUnknown ||
-            PeopleFailureKind.notProcessed,
-      ):
-        // Quedó en duda o sin procesar: «Personas» la conserva y ofrece
-        // consultar su resultado o reenviarla igual. Quedarse aquí invitaría
-        // a capturarla otra vez.
+      case PeopleWriteFailed(kind: PeopleFailureKind.outcomeUnknown):
+        // Quedó en duda: «Personas» la conserva y ofrece consultar su
+        // resultado. Quedarse aquí invitaría a capturarla otra vez.
         Navigator.of(context).pop<PeopleWriteResult>(result);
       case PeopleWriteRejected(:final fieldMessages, :final generalMessages):
         setState(() {
@@ -287,12 +297,13 @@ class _InvitePersonPageState extends State<InvitePersonPage> {
                     style: theme.textTheme.bodyMedium,
                   )
                 else if (offers.isEmpty)
-                  const StatusPanel(
-                    kind: StatusKind.info,
+                  StatusPanel(
+                    kind: StatusKind.warning,
                     title: 'No hay facultades que conceder para este perfil.',
-                    message:
-                        'El servidor no informó los límites de este perfil. '
-                        'Puedes enviar la invitación sin facultades.',
+                    message: widget.profiles.limitsFor(_profile!) == null
+                        ? profileWithoutLimitsMessage
+                        : 'El perfil no admite ninguna facultad por ahora. '
+                              'Puedes enviar la invitación sin facultades.',
                   )
                 else
                   PermissionChecklist(
@@ -339,11 +350,16 @@ class PermissionChecklist extends StatelessWidget {
     required this.offers,
     required this.selected,
     required this.onChanged,
+    this.kept = const {},
     this.enabled = true,
   });
 
   final Map<String, PermissionOffer> offers;
   final Set<String> selected;
+
+  /// Facultades que la persona ya tiene y que quien edita no puede conceder
+  /// ni retirar: se muestran marcadas y fijas, porque se conservan.
+  final Set<String> kept;
   final void Function(String code, bool value) onChanged;
   final bool enabled;
 
@@ -361,11 +377,15 @@ class PermissionChecklist extends StatelessWidget {
               key: ValueKey('facultad-$code'),
               contentPadding: EdgeInsets.zero,
               controlAffinity: ListTileControlAffinity.leading,
-              value: selected.contains(code),
+              value: selected.contains(code) || kept.contains(code),
               title: Text(label),
-              subtitle: offer == PermissionOffer.notHeldByGrantor
-                  ? const Text(notHeldByGrantorMessage)
-                  : null,
+              subtitle: offer != PermissionOffer.notHeldByGrantor
+                  ? null
+                  : Text(
+                      kept.contains(code)
+                          ? keptPermissionMessage
+                          : notHeldByGrantorMessage,
+                    ),
               onChanged: enabled && offer == PermissionOffer.available
                   ? (value) => onChanged(code, value ?? false)
                   : null,

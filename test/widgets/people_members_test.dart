@@ -4,6 +4,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/api/user_messages.dart';
+import 'package:ovimobile/people/invite_person_page.dart'
+    show keptPermissionMessage;
 import 'package:ovimobile/people/member_page.dart';
 import 'package:ovimobile/people/people_grants.dart';
 import 'package:ovimobile/people/people_models.dart';
@@ -179,7 +181,7 @@ void main() {
 
       await scrollPeopleTo(
         tester,
-        find.text('Tiene 1 facultad que ya no se puede conservar.'),
+        find.text('Tiene 1 facultad que su perfil ya no admite.'),
       );
       expect(permissionBox('finance.view'), findsNothing);
       await tapPeople(tester, find.text(reviewPermissionsLabel));
@@ -209,7 +211,7 @@ void main() {
       expect(find.byType(CheckboxListTile), findsNothing);
       expect(find.text(reviewPermissionsLabel), findsNothing);
       expect(
-        find.textContaining('No se pudieron consultar los límites del perfil'),
+        find.textContaining('El servidor no informó qué facultades admite'),
         findsOneWidget,
       );
     });
@@ -248,8 +250,8 @@ void main() {
       );
     });
 
-    testWidgets('con 401 el cambio se conserva y se reenvía el mismo, sin '
-        'capturarlo otra vez', (tester) async {
+    testWidgets('con 401 el cambio no se aplica ni se guarda para después: '
+        'se dice y se puede intentar de nuevo', (tester) async {
       final session = peopleSession();
       addTearDown(session.dispose);
       final server =
@@ -271,27 +273,106 @@ void main() {
       await enterReason(tester, validReason);
       await tapDialog(tester, confirmPermissionsLabel);
 
-      expect(find.byType(MemberPage), findsNothing);
-      const title =
-          'El servidor todavía no procesó el cambio de permisos de una '
-          'persona como trabajador.';
-      await scrollPeopleTo(tester, find.text(title));
-      expect(find.textContaining('No sabemos'), findsNothing);
-
-      await tapPeople(tester, find.text(retryPendingLabel));
-
-      // El servidor dijo que no la procesó: no hay acuse que consultar.
-      expect(server.order, ['send', 'send']);
-      expect(server.received[1].operationId, server.received[0].operationId);
+      expect(find.byType(MemberPage), findsOneWidget);
+      await scrollPeopleTo(tester, find.text('Tu acceso ya no es válido.'));
       expect(
-        server.received[1].toRequestBody(),
-        server.received[0].toRequestBody(),
-      );
-      expect(find.text(title), findsNothing);
-      expect(
-        find.text('Se guardaron los permisos de la persona.'),
+        find.textContaining('No se cambiaron los permisos'),
         findsOneWidget,
       );
+      // Nada queda guardado para enviarse después (reglas 4.1).
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text(resolvePendingLabel), findsNothing);
+      expect(find.textContaining('No sabemos'), findsNothing);
+      expect(server.order, ['send']);
+    });
+
+    testWidgets('lo que la persona ya tiene dentro de su perfil se conserva '
+        'aunque quien edita no lo tenga o esta versión no lo reconozca', (
+      tester,
+    ) async {
+      final session = peopleSession();
+      addTearDown(session.dispose);
+      final server =
+          FakePeopleServer(
+              members: [
+                fakeMember(
+                  userId: workerAccount.id,
+                  permissions: const [
+                    'animals.view',
+                    // La dueña ficticia no tiene esta facultad.
+                    'health.capture',
+                    // Código de un catálogo más nuevo que esta versión.
+                    'catalogo.nuevo',
+                  ],
+                ),
+              ],
+            )
+            ..profiles = PermissionProfiles([
+              PermissionProfile(
+                code: 'WORKER',
+                version: '1.0',
+                permissions: {
+                  'animals.view',
+                  'animals.create',
+                  'health.capture',
+                  'catalogo.nuevo',
+                },
+              ),
+            ]);
+      await pumpPeopleApp(tester, session: session, server: server);
+      await openPeople(tester);
+      await openMember(tester, 'Trabajador');
+
+      await scrollPeopleTo(tester, permissionBox('health.capture'));
+      final kept = tester.widget<CheckboxListTile>(
+        permissionBox('health.capture'),
+      );
+      expect(kept.value, isTrue);
+      expect(kept.onChanged, isNull);
+      expect(find.text(keptPermissionMessage), findsOneWidget);
+      await scrollPeopleTo(
+        tester,
+        find.textContaining('1 facultad que esta versión no reconoce'),
+      );
+      expect(find.textContaining('su perfil ya no admite'), findsNothing);
+
+      await tapPeople(tester, permissionBox('animals.create'));
+      await tapPeople(tester, find.text(reviewPermissionsLabel));
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.text('Se retira:')),
+        findsNothing,
+      );
+      await enterReason(tester, validReason);
+      await tapDialog(tester, confirmPermissionsLabel);
+
+      expect(server.received.single.permissions, [
+        'animals.view',
+        'animals.create',
+        'health.capture',
+        'catalogo.nuevo',
+      ]);
+    });
+
+    testWidgets('si el servidor no informó los límites de ese perfil, no se '
+        'cambian sus permisos', (tester) async {
+      final session = peopleSession();
+      addTearDown(session.dispose);
+      final server = FakePeopleServer(
+        members: [fakeMember(userId: workerAccount.id, profile: 'PRIVATE_VET')],
+      );
+      await pumpPeopleApp(tester, session: session, server: server);
+      await openPeople(tester);
+      await openMember(tester, 'Perfil no reconocido');
+
+      expect(find.byType(CheckboxListTile), findsNothing);
+      expect(find.text(reviewPermissionsLabel), findsNothing);
+      expect(
+        find.textContaining('El servidor no informó qué facultades admite'),
+        findsOneWidget,
+      );
+      expect(server.received, isEmpty);
     });
   });
 
@@ -365,6 +446,8 @@ void main() {
       await pumpPeopleApp(tester, session: session, server: server);
       await openPeople(tester);
       await openMember(tester, 'Dueño');
+      // El oficial también puede ajustar los permisos de un codueño.
+      expect(find.byType(CheckboxListTile), findsWidgets);
 
       await tapPeople(tester, find.text(revokeAccessLabel));
       await enterReason(tester, 'Ya no participa en el rancho');
@@ -387,6 +470,18 @@ void main() {
       await openPeople(tester);
 
       await openMember(tester, 'Dueño');
+      // Tampoco le cambia los permisos: quitárselos sería retirarlo.
+      expect(find.byType(CheckboxListTile), findsNothing);
+      expect(find.text(reviewPermissionsLabel), findsNothing);
+      expect(
+        find.text(
+          memberActionExplanation(
+            MemberAction.onlyOfficialOwner,
+            revoke: false,
+          )!,
+        ),
+        findsOneWidget,
+      );
       await scrollPeopleTo(
         tester,
         find.text(
@@ -418,6 +513,14 @@ void main() {
       await openMember(tester, 'Dueño');
 
       expect(find.textContaining('Dueño oficial del rancho'), findsOneWidget);
+      // Ni retirarlo ni cambiarle los permisos.
+      expect(find.byType(CheckboxListTile), findsNothing);
+      expect(
+        find.text(
+          memberActionExplanation(MemberAction.officialOwner, revoke: false)!,
+        ),
+        findsOneWidget,
+      );
       await scrollPeopleTo(
         tester,
         find.text(
@@ -438,9 +541,24 @@ void main() {
       await pumpPeopleApp(tester, session: session, server: server);
       await openPeople(tester);
       await openMember(tester, 'Dueño');
+      expect(
+        find.text(
+          memberActionExplanation(
+            MemberAction.officialOwnerUnknown,
+            revoke: false,
+          )!,
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(CheckboxListTile), findsNothing);
       await scrollPeopleTo(
         tester,
-        find.textContaining('No se pudo confirmar quién es el dueño oficial'),
+        find.text(
+          memberActionExplanation(
+            MemberAction.officialOwnerUnknown,
+            revoke: true,
+          )!,
+        ),
       );
       expect(find.text(revokeAccessLabel), findsNothing);
     });
@@ -470,8 +588,7 @@ void main() {
       // Mientras siga en duda no se inicia otra acción sobre esa persona.
       await openMember(tester, 'Trabajador');
       await tapPeople(tester, find.text(revokeAccessLabel));
-      await enterReason(tester, 'Dejó de trabajar en el rancho');
-      await tapDialog(tester, revokeAccessLabel);
+      expect(find.byType(AlertDialog), findsNothing);
       await scrollPeopleTo(
         tester,
         find.text('Hay una acción sin resultado sobre esta persona.'),

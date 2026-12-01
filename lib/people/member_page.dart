@@ -35,13 +35,24 @@ String? memberActionExplanation(MemberAction action, {required bool revoke}) =>
             : 'Son tus propios permisos: no puedes cambiártelos tú.',
       MemberAction.notActive => 'Este acceso ya no está activo.',
       MemberAction.officialOwner =>
-        'Es el dueño oficial del rancho: nadie puede retirarlo desde aquí.',
+        revoke
+            ? 'Es el dueño oficial del rancho: nadie puede retirarlo desde '
+                  'aquí.'
+            : 'Es el dueño oficial del rancho: nadie puede cambiar sus '
+                  'permisos desde aquí.',
       MemberAction.onlyOfficialOwner =>
-        'Solo el dueño oficial del rancho puede retirar a otro dueño.',
+        revoke
+            ? 'Solo el dueño oficial del rancho puede retirar a otro dueño.'
+            : 'Solo el dueño oficial del rancho puede cambiar los permisos '
+                  'de otro dueño.',
       MemberAction.officialOwnerUnknown =>
-        'No se pudo confirmar quién es el dueño oficial, así que no se '
-            'ofrece retirar a un dueño. Actualiza «Personas» e intenta de '
-            'nuevo.',
+        revoke
+            ? 'No se pudo confirmar quién es el dueño oficial, así que no '
+                  'se ofrece retirar a un dueño. Actualiza «Personas» e '
+                  'intenta de nuevo.'
+            : 'No se pudo confirmar quién es el dueño oficial, así que no '
+                  'se ofrece cambiar los permisos de un dueño. Actualiza '
+                  '«Personas» e intenta de nuevo.',
     };
 
 /// Muestra el vínculo [member] y, según lo que la cuenta puede hacer, deja
@@ -92,8 +103,8 @@ class _MemberPageState extends State<MemberPage> {
   @override
   void initState() {
     super.initState();
-    // Solo parte de lo que se puede conservar: una facultad que ya no se
-    // puede ofrecer no aparece marcada (ver [_notKept]).
+    // Lo que la persona tiene y quien edita puede cambiar. Lo que tiene y no
+    // se puede cambiar va aparte (ver [_kept] y [_dropped]).
     final offers = _offers;
     _selected = {
       for (final code in _member.permissions)
@@ -112,14 +123,27 @@ class _MemberPageState extends State<MemberPage> {
           );
   }
 
-  /// Permisos que el vínculo tiene y que no se pueden ofrecer en la lista:
-  /// el perfil ya no los admite, quien concede no los tiene o esta versión
-  /// no los reconoce. No se conservan al guardar: la lista que se envía es
-  /// explícita y solo lleva lo que se pudo revisar (RF-04: no «aceptar
-  /// permisos ya retirados»).
-  List<String> _notKept(Map<String, PermissionOffer> offers) => [
+  /// Límites vigentes del perfil de la persona, o `null` si el servidor no
+  /// los informó: sin ellos no se cambian permisos.
+  Set<String>? get _limits => widget.profiles?.limitsFor(_member.profile);
+
+  /// Permisos que la persona tiene, que su perfil sigue admitiendo y que
+  /// quien edita no puede conceder ni retirar (no los tiene, o esta versión
+  /// no los reconoce). Se conservan tal cual en la lista que se envía:
+  /// conservar no es conceder.
+  List<String> _kept(Map<String, PermissionOffer> offers) => [
     for (final code in _member.permissions)
-      if (offers[code] != PermissionOffer.available) code,
+      if (offers.containsKey(code) && offers[code] != PermissionOffer.available)
+        code,
+  ];
+
+  /// Permisos que la persona tiene y que su perfil ya no admite. Son los
+  /// únicos que se retiran sin que nadie los desmarque: «no puede
+  /// conservarse un permiso que haya dejado de estar permitido»
+  /// (REGLAS_DE_NEGOCIO 2.2).
+  List<String> _dropped(Map<String, PermissionOffer> offers) => [
+    for (final code in _member.permissions)
+      if (!offers.containsKey(code)) code,
   ];
 
   bool _busyTarget(String targetKey) {
@@ -140,10 +164,14 @@ class _MemberPageState extends State<MemberPage> {
   }
 
   Future<void> _reviewPermissions() async {
+    if (_busyTarget('member:${_member.id}')) {
+      return;
+    }
     final offers = _offers;
-    final permissions = sortPermissions(
-      _selected.where((code) => offers[code] == PermissionOffer.available),
-    );
+    final permissions = sortPermissions({
+      ..._selected.where((code) => offers[code] == PermissionOffer.available),
+      ..._kept(offers),
+    });
     final before = _member.permissions.toSet();
     final added = [
       for (final code in permissions)
@@ -202,6 +230,9 @@ class _MemberPageState extends State<MemberPage> {
   }
 
   Future<void> _revoke() async {
+    if (_busyTarget('member:${_member.id}')) {
+      return;
+    }
     setState(() => _notice = null);
     final answer = await askReason(
       context,
@@ -249,12 +280,9 @@ class _MemberPageState extends State<MemberPage> {
     setState(() => _sending = false);
     switch (result) {
       case PeopleWriteApplied() ||
-          PeopleWriteFailed(
-            kind: PeopleFailureKind.outcomeUnknown ||
-                PeopleFailureKind.notProcessed,
-          ):
-        // Aplicado, en duda o sin procesar: «Personas» muestra el resultado
-        // o conserva la acción. Quedarse aquí invitaría a repetirla.
+          PeopleWriteFailed(kind: PeopleFailureKind.outcomeUnknown):
+        // Aplicado o en duda: «Personas» muestra el resultado o conserva la
+        // acción. Quedarse aquí invitaría a repetirla.
         Navigator.of(context).pop<PeopleWriteResult>(result);
       case PeopleWriteRejected(:final fieldMessages, :final generalMessages):
         setState(() {
@@ -294,6 +322,7 @@ class _MemberPageState extends State<MemberPage> {
       grantor: widget.grantor,
       accountId: widget.accountId,
       member: member,
+      officialOwnerId: widget.officialOwnerId,
     );
     final revoke = canRevoke(
       grantor: widget.grantor,
@@ -302,9 +331,13 @@ class _MemberPageState extends State<MemberPage> {
       officialOwnerId: widget.officialOwnerId,
     );
     final offers = _offers;
-    final notKept = _notKept(offers);
+    final kept = _kept(offers);
+    final keptUnknown = kept
+        .where((code) => offers[code] == PermissionOffer.unknownCode)
+        .length;
+    final dropped = _dropped(offers);
     final notice = _notice;
-    final canEdit = edit == MemberAction.allowed && widget.profiles != null;
+    final canEdit = edit == MemberAction.allowed && _limits != null;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Persona del rancho')),
@@ -346,10 +379,10 @@ class _MemberPageState extends State<MemberPage> {
                   Text(
                     edit != MemberAction.allowed
                         ? memberActionExplanation(edit, revoke: false)!
-                        : 'No se pudieron consultar los límites del perfil, '
-                              'así que por ahora no se pueden cambiar los '
-                              'permisos. Actualiza «Personas» e intenta de '
-                              'nuevo.',
+                        : 'El servidor no informó qué facultades admite '
+                              'su perfil, así que por ahora no se pueden '
+                              'cambiar sus permisos. Actualiza «Personas» e '
+                              'intenta de nuevo.',
                     style: theme.textTheme.bodyMedium,
                   ),
                 ] else ...[
@@ -365,31 +398,43 @@ class _MemberPageState extends State<MemberPage> {
                         kind: StatusKind.info,
                         title: 'Su perfil no admite facultades que conceder.',
                         message:
-                            'El servidor no informó límites para este perfil.',
+                            'Los límites vigentes de este perfil están '
+                            'vacíos.',
                       ),
                     )
                   else
                     PermissionChecklist(
                       offers: offers,
                       selected: _selected,
+                      kept: kept.toSet(),
                       enabled: !_sending,
                       onChanged: (code, value) => setState(() {
                         value ? _selected.add(code) : _selected.remove(code);
                       }),
                     ),
-                  if (notKept.isNotEmpty) ...[
+                  if (keptUnknown > 0) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      keptUnknown == 1
+                          ? 'Tiene además 1 facultad que esta versión no '
+                                'reconoce. Se conserva sin cambios.'
+                          : 'Tiene además $keptUnknown facultades que esta '
+                                'versión no reconoce. Se conservan sin '
+                                'cambios.',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ],
+                  if (dropped.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     StatusPanel(
                       kind: StatusKind.warning,
-                      title: notKept.length == 1
-                          ? 'Tiene 1 facultad que ya no se puede conservar.'
-                          : 'Tiene ${notKept.length} facultades que ya no se '
-                                'pueden conservar.',
+                      title: dropped.length == 1
+                          ? 'Tiene 1 facultad que su perfil ya no admite.'
+                          : 'Tiene ${dropped.length} facultades que su '
+                                'perfil ya no admite.',
                       message:
-                          'Su perfil ya no las admite, no las tienes tú o '
-                          'esta versión no las reconoce. Si guardas cambios, '
-                          'se retiran; si no guardas, el servidor decide qué '
-                          'sigue vigente.',
+                          'Un permiso que dejó de estar permitido no puede '
+                          'conservarse: si guardas cambios, se retira.',
                     ),
                   ],
                   const SizedBox(height: 16),

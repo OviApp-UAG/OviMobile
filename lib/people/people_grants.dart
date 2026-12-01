@@ -41,7 +41,9 @@ enum PermissionOffer {
 /// concederlas, en el orden en que se presentan.
 ///
 /// - Nada fuera de los límites vigentes del perfil ([profiles]): un permiso
-///   que el perfil ya no permite no se ofrece ni se conserva.
+///   que el perfil ya no permite no se ofrece ni se conserva. Lo que el
+///   vínculo ya tiene dentro de esos límites sí se conserva, aunque quien
+///   edita no pueda concederlo: conservar no es conceder.
 /// - Para dueño y trabajador, solo lo que [grantor] tiene en este rancho.
 /// - Para los perfiles veterinarios, los límites del perfil: sus facultades
 ///   profesionales no son del dueño que invita, sino del perfil y de la
@@ -116,14 +118,39 @@ enum MemberAction {
 }
 
 /// Si la cuenta [accountId] puede ajustar los permisos de [member].
+///
+/// Con un dueño aplica la misma regla que para retirarlo: quitarle sus
+/// facultades (por ejemplo, la de administrar personas) sería retirarlo de
+/// hecho, y «solo el oficial puede retirar un codueño. Un codueño no puede
+/// retirar al oficial ni a otros codueños» (REGLAS_DE_NEGOCIO 2.2).
 MemberAction canEditPermissions({
   required RanchMembership? grantor,
   required String accountId,
   required RanchMember member,
+  required String? officialOwnerId,
 }) {
   if (!canManagePeople(grantor)) return MemberAction.notGranted;
   if (sameAccount(member.userId, accountId)) return MemberAction.ownLink;
   if (!member.isActive) return MemberAction.notActive;
+  return _ownerRule(accountId, member, officialOwnerId);
+}
+
+/// Regla de los dueños: al oficial nadie lo toca, y a un codueño solo el
+/// oficial. Para los demás perfiles no restringe nada.
+MemberAction _ownerRule(
+  String accountId,
+  RanchMember member,
+  String? officialOwnerId,
+) {
+  if (officialOwnerId != null && sameAccount(member.userId, officialOwnerId)) {
+    return MemberAction.officialOwner;
+  }
+  if (member.profile == 'OWNER') {
+    if (officialOwnerId == null) return MemberAction.officialOwnerUnknown;
+    if (!sameAccount(accountId, officialOwnerId)) {
+      return MemberAction.onlyOfficialOwner;
+    }
+  }
   return MemberAction.allowed;
 }
 

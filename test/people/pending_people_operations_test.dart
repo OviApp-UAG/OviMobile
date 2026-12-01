@@ -513,6 +513,9 @@ void main() {
 
   group('Envío que nunca estuvo en duda y recibe una respuesta conocida', () {
     final cases = <String, PeopleWriteResult>{
+      // No se conserva para enviarse después: estas acciones no se encolan
+      // (REGLAS_DE_NEGOCIO 4.1).
+      '401/429 (no procesada)': _failure(PeopleFailureKind.notProcessed),
       '403': _failure(PeopleFailureKind.denied),
       '404': _failure(PeopleFailureKind.notFound),
       '409 estado': _failure(PeopleFailureKind.stateConflict),
@@ -538,91 +541,6 @@ void main() {
         expect(operations.canStart(_accountA, _invite().targetKey), isTrue);
       });
     }
-  });
-
-  group('401 o 429 en el primer envío (el servidor no la procesó)', () {
-    test('se conserva sin duda, con su identificador y contenido, y no se '
-        'inicia otra sobre el mismo destino', () async {
-      final operations = await open();
-      final response = _failure(PeopleFailureKind.notProcessed);
-      final service = _FakePeopleService()..sendResults.add(response);
-      final operation = _invite();
-
-      final result = await operations.submit(
-        service,
-        accountId: _accountA,
-        operation: operation,
-      );
-
-      expect(identical(result, response), isTrue);
-      final kept = operations.pendingFor(_accountA).single;
-      expect(kept.operation.operationId, operation.operationId);
-      expect(kept.inDoubt, isFalse);
-      expect(operations.canStart(_accountA, operation.targetKey), isFalse);
-      // En el teléfono queda como en duda: tras un cierre de la aplicación
-      // se consulta su acuse antes de reenviarla.
-      expect(_storedOperations(store, _accountA).single['in_doubt'], isTrue);
-    });
-
-    test('retomarla reenvía la misma operación sin consultar un acuse que no '
-        'puede existir', () async {
-      final operations = await open();
-      final service = _FakePeopleService()
-        ..sendResults.add(_failure(PeopleFailureKind.notProcessed));
-      final operation = _invite();
-      await operations.submit(
-        service,
-        accountId: _accountA,
-        operation: operation,
-      );
-
-      final result = await operations.resolve(
-        service,
-        accountId: _accountA,
-        targetKey: operation.targetKey,
-      );
-
-      expect(result, isA<PeopleWriteApplied>());
-      expect(service.order, ['send', 'send']);
-      expect(service.sent[1].operationId, service.sent[0].operationId);
-      expect(service.sent[1].toRequestBody(), service.sent[0].toRequestBody());
-      expect(operations.pendingFor(_accountA), isEmpty);
-      expect(store.entries.containsKey(_entryOf(_accountA)), isFalse);
-    });
-
-    test('si el reenvío queda sin respuesta pasa a estar en duda y la '
-        'siguiente vez consulta primero el acuse', () async {
-      final operations = await open();
-      final service = _FakePeopleService()
-        ..sendResults.addAll([
-          _failure(PeopleFailureKind.notProcessed),
-          _unknown,
-        ]);
-      final operation = _invite();
-      await operations.submit(
-        service,
-        accountId: _accountA,
-        operation: operation,
-      );
-      await operations.resolve(
-        service,
-        accountId: _accountA,
-        targetKey: operation.targetKey,
-      );
-      expect(operations.pendingFor(_accountA).single.inDoubt, isTrue);
-
-      service.lookupResults.add(
-        _receipt(operation.operationId, ApiReceiptStatus.confirmed),
-      );
-      await operations.resolve(
-        service,
-        accountId: _accountA,
-        targetKey: operation.targetKey,
-      );
-
-      expect(service.order, ['send', 'send', 'lookup']);
-      expect(operations.pendingFor(_accountA), isEmpty);
-    });
   });
 
   group('Retomar una acción en duda: primero el acuse', () {
@@ -920,6 +838,73 @@ void main() {
     });
   });
 
+  group('Al volver, solo lo del rancho activo y del área de cuenta', () {
+    test('la acción en duda de otro rancho no se consulta ni se devuelve; '
+        'solo se cuenta', () async {
+      final first = await open();
+      final service = _FakePeopleService();
+      final elsewhere = _invite(ranchId: _ranchB);
+      await sendInDoubt(first, service, elsewhere);
+      end(first);
+      final second = await open();
+      final returning = _FakePeopleService();
+
+      expect(second.awaitsReturnCheck(_accountA, ranchId: _ranchA), isFalse);
+      expect(second.awaitsReturnCheck(_accountA), isFalse);
+      expect(
+        await second.checkOnReturn(
+          returning,
+          accountId: _accountA,
+          ranchId: _ranchA,
+        ),
+        isEmpty,
+      );
+      // Tampoco desde el área de cuenta (sin rancho activo).
+      expect(
+        await second.checkOnReturn(returning, accountId: _accountA),
+        isEmpty,
+      );
+      expect(returning.order, isEmpty);
+      expect(second.pendingElsewhere(_accountA, ranchId: _ranchA), 1);
+      expect(second.pendingElsewhere(_accountA), 1);
+      expect(second.pendingFor(_accountA, ranchId: _ranchA), isEmpty);
+
+      // Con ese rancho activo sí se consulta.
+      returning.lookupResults.add(
+        _receipt(elsewhere.operationId, ApiReceiptStatus.confirmed),
+      );
+      final settled = await second.checkOnReturn(
+        returning,
+        accountId: _accountA,
+        ranchId: _ranchB,
+      );
+      expect(settled.single.operation.operationId, elsewhere.operationId);
+      expect(returning.order, ['lookup']);
+      expect(second.pendingElsewhere(_accountA, ranchId: _ranchA), 0);
+    });
+
+    test('aceptar y rechazar son del área de cuenta: se consultan con '
+        'cualquier rancho activo o sin ninguno', () async {
+      final first = await open();
+      final service = _FakePeopleService();
+      final accept = _accept();
+      await sendInDoubt(first, service, accept);
+      end(first);
+      final second = await open();
+      final returning = _FakePeopleService()
+        ..lookupResults.add(
+          _receipt(accept.operationId, ApiReceiptStatus.confirmed),
+        );
+
+      expect(second.pendingElsewhere(_accountA), 0);
+      final settled = await second.checkOnReturn(
+        returning,
+        accountId: _accountA,
+      );
+      expect(settled.single.operation.operationId, accept.operationId);
+    });
+  });
+
   group('Persistencia y reinicio del proceso', () {
     test('una acción con resultado desconocido se recupera en otro proceso '
         'con el mismo identificador y contenido, en duda', () async {
@@ -939,7 +924,7 @@ void main() {
       expect(restored.operation.ranchName, operation.ranchName);
       expect(restored.firstSentAt, firstSent);
       expect(restored.inDoubt, isTrue);
-      expect(second.awaitsReturnCheck(_accountA), isTrue);
+      expect(second.awaitsReturnCheck(_accountA, ranchId: _ranchA), isTrue);
       expect(second.canStart(_accountA, operation.targetKey), isFalse);
     });
 
@@ -965,7 +950,7 @@ void main() {
       expect(restored.operation.operationId, operation.operationId);
       expect(restored.operation.toRequestBody(), operation.toRequestBody());
       expect(restored.inDoubt, isTrue);
-      expect(second.awaitsReturnCheck(_accountA), isTrue);
+      expect(second.awaitsReturnCheck(_accountA, ranchId: _ranchA), isTrue);
 
       // El proceso anterior ya no existe: su respuesta tardía no cambia nada.
       gate.complete(const PeopleWriteApplied());
@@ -989,6 +974,7 @@ void main() {
       final confirmed = await second.checkOnReturn(
         returning,
         accountId: _accountA,
+        ranchId: _ranchA,
       );
 
       expect(confirmed, hasLength(1));
@@ -1001,7 +987,7 @@ void main() {
       expect(returning.lookups, [operation.operationId]);
       expect(second.pendingFor(_accountA), isEmpty);
       expect(store.entries.containsKey(_entryOf(_accountA)), isFalse);
-      expect(second.awaitsReturnCheck(_accountA), isFalse);
+      expect(second.awaitsReturnCheck(_accountA, ranchId: _ranchA), isFalse);
     });
 
     final notConfirmed = <String, ReceiptLookupResult Function(String)>{
@@ -1030,6 +1016,7 @@ void main() {
           final settled = await second.checkOnReturn(
             returning,
             accountId: _accountA,
+            ranchId: _ranchA,
           );
 
           expect(settled.single.operation.operationId, operation.operationId);
@@ -1057,6 +1044,7 @@ void main() {
         final confirmed = await second.checkOnReturn(
           returning,
           accountId: _accountA,
+          ranchId: _ranchA,
         );
 
         expect(confirmed, isEmpty);
@@ -1065,7 +1053,7 @@ void main() {
         expect(kept.operation.operationId, operation.operationId);
         expect(kept.inDoubt, isTrue);
         expect(_storedOperations(store, _accountA).single['in_doubt'], isTrue);
-        expect(second.awaitsReturnCheck(_accountA), isFalse);
+        expect(second.awaitsReturnCheck(_accountA, ranchId: _ranchA), isFalse);
 
         // Una segunda llamada no vuelve a consultar.
         expect(
@@ -1106,6 +1094,7 @@ void main() {
         final confirmed = await second.checkOnReturn(
           returning,
           accountId: _accountA,
+          ranchId: _ranchA,
         );
 
         expect(confirmed, isEmpty);
@@ -1130,6 +1119,7 @@ void main() {
       final confirmed = await second.checkOnReturn(
         returning,
         accountId: _accountA,
+        ranchId: _ranchA,
       );
 
       expect(confirmed.map((item) => item.operation.operationId), [_op1]);
@@ -1150,7 +1140,10 @@ void main() {
       final service = _FakePeopleService();
       await sendInDoubt(operations, service, _invite());
 
-      expect(operations.awaitsReturnCheck(_accountA), isFalse);
+      expect(
+        operations.awaitsReturnCheck(_accountA, ranchId: _ranchA),
+        isFalse,
+      );
       expect(
         await operations.checkOnReturn(service, accountId: _accountA),
         isEmpty,

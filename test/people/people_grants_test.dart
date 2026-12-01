@@ -254,17 +254,64 @@ void main() {
           grantor: grantor(),
           accountId: _me,
           member: member(),
+          officialOwnerId: _official,
         ),
         MemberAction.allowed,
       );
     });
 
-    test('también a un codueño o al dueño oficial: ajustar no es retirar', () {
+    test('al dueño oficial nadie le cambia los permisos: quitárselos sería '
+        'retirarlo de hecho', () {
       expect(
         canEditPermissions(
           grantor: grantor(),
           accountId: _me,
           member: member(userId: _official, profile: 'OWNER'),
+          officialOwnerId: _official,
+        ),
+        MemberAction.officialOwner,
+      );
+    });
+
+    test('a un codueño solo el dueño oficial le cambia los permisos', () {
+      final coOwner = member(profile: 'OWNER');
+      expect(
+        canEditPermissions(
+          grantor: grantor(),
+          accountId: _me,
+          member: coOwner,
+          officialOwnerId: _official,
+        ),
+        MemberAction.onlyOfficialOwner,
+      );
+      expect(
+        canEditPermissions(
+          grantor: grantor(),
+          accountId: _official,
+          member: coOwner,
+          officialOwnerId: _official,
+        ),
+        MemberAction.allowed,
+      );
+    });
+
+    test('sin saber quién es el dueño oficial no se ofrece cambiar los '
+        'permisos de un dueño, pero sí los de un trabajador', () {
+      expect(
+        canEditPermissions(
+          grantor: grantor(),
+          accountId: _me,
+          member: member(profile: 'OWNER'),
+          officialOwnerId: null,
+        ),
+        MemberAction.officialOwnerUnknown,
+      );
+      expect(
+        canEditPermissions(
+          grantor: grantor(),
+          accountId: _me,
+          member: member(),
+          officialOwnerId: null,
         ),
         MemberAction.allowed,
       );
@@ -276,11 +323,17 @@ void main() {
           grantor: grantor(permissions: {'animals.view'}),
           accountId: _me,
           member: member(),
+          officialOwnerId: _official,
         ),
         MemberAction.notGranted,
       );
       expect(
-        canEditPermissions(grantor: null, accountId: _me, member: member()),
+        canEditPermissions(
+          grantor: null,
+          accountId: _me,
+          member: member(),
+          officialOwnerId: _official,
+        ),
         MemberAction.notGranted,
       );
     });
@@ -291,6 +344,7 @@ void main() {
           grantor: grantor(),
           accountId: _me.toUpperCase(),
           member: member(userId: _me),
+          officialOwnerId: _official,
         ),
         MemberAction.ownLink,
       );
@@ -302,6 +356,7 @@ void main() {
           grantor: grantor(),
           accountId: _me,
           member: member(status: MembershipStatus.revoked),
+          officialOwnerId: _official,
         ),
         MemberAction.notActive,
       );
