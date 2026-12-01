@@ -105,7 +105,11 @@ class _PendingReviewsPageState extends State<PendingReviewsPage> {
     super.initState();
     widget.operations.addListener(_operationsChanged);
     // Fuera de la construcción: la lectura notifica.
-    Future<void>.microtask(() => widget.operations.restore(_accountId));
+    Future<void>.microtask(() async {
+      await widget.operations.restore(_accountId);
+      // Si ya se había leído, no hay notificación que lo dispare.
+      _scheduleReturnCheck();
+    });
     unawaited(_reloadAll());
     unawaited(_loadAffiliation());
   }
@@ -127,7 +131,8 @@ class _PendingReviewsPageState extends State<PendingReviewsPage> {
   /// acuse una vez sin que la persona lo pida (ADR-005). No envía nada.
   void _scheduleReturnCheck() {
     final operations = widget.operations;
-    if (_returnCheckScheduled ||
+    if (!mounted ||
+        _returnCheckScheduled ||
         operations.restoreStateFor(_accountId) !=
             PendingReviewRestoreState.ready ||
         !operations.awaitsReturnCheck(_accountId, ranchId: _ranchId)) {

@@ -186,6 +186,9 @@ class _DuplicateReviewPageState extends State<DuplicateReviewPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        // Con texto grande en una pantalla angosta el contenido se desplaza
+        // y las dos acciones siguen a la vista.
+        scrollable: true,
         title: Text(
           link ? '¿Enlazar como duplicado?' : '¿Admitir como parto distinto?',
         ),
@@ -522,11 +525,13 @@ class _SubmissionCard extends StatelessWidget {
               '${formatInstantDate(submission.receivedAt)}, '
               '${_time(submission.receivedAt)}',
             ),
-            Text(
-              mine
-                  ? 'Lo capturó tu cuenta.'
-                  : 'Lo capturó otra persona del rancho.',
-            ),
+            // Sin autor en la respuesta no se afirma quién lo capturó.
+            if (submission.actorId != null)
+              Text(
+                mine
+                    ? 'Lo capturó tu cuenta.'
+                    : 'Lo capturó otra persona del rancho.',
+              ),
             Text(
               photos == 0
                   ? 'Fotografías: ninguna'
