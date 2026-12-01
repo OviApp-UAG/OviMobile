@@ -16,6 +16,10 @@ import 'session/session_controller.dart';
 import 'session/session_navigation_coordinator.dart';
 import 'session/session_protection_gate.dart';
 import 'session/session_protection_ports.dart';
+import 'session_exit/api_session_revoker.dart';
+import 'session_exit/session_exit_controller.dart';
+import 'session_exit/session_exit_frame.dart';
+import 'session_exit/session_exit_ports.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
@@ -40,6 +44,7 @@ class OviApp extends StatefulWidget {
     this.requireSignIn = true,
     this.openLocalStore,
     this.sessionNavigation,
+    this.sessionExit,
     this.destinations,
     this.accessTokenProvider,
   });
@@ -65,6 +70,11 @@ class OviApp extends StatefulWidget {
   /// adapters are available. Without them only unauthenticated navigation runs.
   final SessionNavigationDependencies? sessionNavigation;
 
+  /// Cierre y cambio de sesión (MOB-022): credenciales por retirar,
+  /// revocación en el servidor y módulos con pendientes propios. Sin ellas
+  /// el cierre es solo local y usa el almacén seguro del sistema.
+  final SessionExitDependencies? sessionExit;
+
   /// Destinos opcionales del área operativa para pruebas.
   final List<AppDestination>? destinations;
   final AccessTokenProvider? accessTokenProvider;
@@ -78,6 +88,7 @@ class _OviAppState extends State<OviApp> {
   late final ConnectionController _connection;
   late final LocalStoreController _localStore;
   late final SessionNavigationCoordinator _navigation;
+  late final SessionExitController _sessionExit;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
   late ProtectedBackGuard _backGuard;
@@ -119,9 +130,14 @@ class _OviAppState extends State<OviApp> {
       onCaptured: _networkChanged,
     );
 
+    RemoteSessionRevoker? sessionRevoker;
     final config = widget.apiConfig ?? ApiConfig.fromEnvironment();
     if (config is ApiConfigured) {
       final client = widget.httpClient ?? (_ownedHttpClient = http.Client());
+      // Sin token: la renovación que se revoca viaja sola (MOB-022).
+      sessionRevoker = ApiSessionRevoker(
+        ApiClient(config: config, httpClient: client),
+      );
       if (widget.accessTokenProvider != null) {
         _deliveryApi = ApiClient(
           config: config,
@@ -158,6 +174,14 @@ class _OviAppState extends State<OviApp> {
     } else {
       _connection = ConnectionController.notConfigured(config);
     }
+    _sessionExit = SessionExitController(
+      session: _session,
+      navigation: _navigation,
+      localStore: _localStore,
+      connection: _connection,
+      defaultRevoker: sessionRevoker,
+      dependencies: widget.sessionExit,
+    );
   }
 
   Future<Set<String>> _withdrawn(
@@ -242,6 +266,7 @@ class _OviAppState extends State<OviApp> {
     _deliveryGeneration++;
     _session.removeListener(_accountChanged);
     _connection.removeListener(_networkChanged);
+    _sessionExit.dispose();
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _localStore.dispose();
     _navigation.dispose();
@@ -252,6 +277,14 @@ class _OviAppState extends State<OviApp> {
     _ownedHttpClient?.close();
     super.dispose();
   }
+
+  /// Avisos del cierre de sesión y salida desde pantallas sin acceso
+  /// (MOB-022).
+  Widget _exitFramed(Widget content) => SessionExitFrame(
+    controller: _sessionExit,
+    navigation: _navigation,
+    child: content,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -282,28 +315,32 @@ class _OviAppState extends State<OviApp> {
                 localizationsDelegates: GlobalMaterialLocalizations.delegates,
                 theme: buildOviTheme(),
                 builder: (context, navigator) {
-                  if (!_navigation.hasSession) return navigator!;
+                  if (!_navigation.hasSession) return _exitFramed(navigator!);
                   final identity = _navigation.identity;
                   final permission = _navigation.shellPermission;
                   if (identity == null || permission == null) {
-                    return OfflineAccessBlockedPage(
-                      status: OfflineAccessStatus.unverifiable,
-                      onReconnect: identity != null && _deliveryApi != null
-                          ? _reconnect
-                          : null,
+                    return _exitFramed(
+                      OfflineAccessBlockedPage(
+                        status: OfflineAccessStatus.unverifiable,
+                        onReconnect: identity != null && _deliveryApi != null
+                            ? _reconnect
+                            : null,
+                      ),
                     );
                   }
-                  return SessionProtectionGate(
-                    controller: _navigation.protection,
-                    backGuard: _backGuard,
-                    policy: _navigation.policy,
-                    identity: identity,
-                    permission: permission,
-                    metadata: _navigation.metadata,
-                    onReconnect: _deliveryApi != null ? _reconnect : null,
-                    contentBuilder: (_) => SessionNavigationScope(
-                      coordinator: _navigation,
-                      child: navigator!,
+                  return _exitFramed(
+                    SessionProtectionGate(
+                      controller: _navigation.protection,
+                      backGuard: _backGuard,
+                      policy: _navigation.policy,
+                      identity: identity,
+                      permission: permission,
+                      metadata: _navigation.metadata,
+                      onReconnect: _deliveryApi != null ? _reconnect : null,
+                      contentBuilder: (_) => SessionNavigationScope(
+                        coordinator: _navigation,
+                        child: navigator!,
+                      ),
                     ),
                   );
                 },

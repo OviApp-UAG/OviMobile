@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../session/session_controller.dart';
 import '../session/session_models.dart';
+import '../session_exit/sign_out_page.dart';
 import '../ui/status_views.dart';
 
 /// Destino «Cuenta y rancho»: cuenta en uso y selección del rancho activo.
@@ -51,6 +52,7 @@ class _SessionView extends StatelessWidget {
         const SectionHeading('Tu cuenta', large: true),
         const SizedBox(height: 4),
         Text(session.account.name, style: theme.textTheme.bodyLarge),
+        const SignOutEntry(),
         const SizedBox(height: 20),
         const SectionHeading('Tus ranchos', large: true),
         const SizedBox(height: 12),
