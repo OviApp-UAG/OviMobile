@@ -601,6 +601,9 @@ void main() {
     );
     expect(find.textContaining('No sabemos'), findsNothing);
 
+    // «Cuenta y rancho» quedó desplazada hasta «Crear rancho»: con la
+    // sección «Personas» (MOB-008) el aviso ya no cabe en esa posición.
+    await scrollTo(tester, find.text(pendingCreationAction));
     await tester.tap(find.text(pendingCreationAction));
     await tester.pumpAndSettle();
     await tapSubmit(tester);

@@ -552,6 +552,48 @@ void main() {
       );
       expect(requests, isEmpty);
     });
+
+    group('PATCH', () {
+      test(
+        'usa PATCH con la misma URL, encabezados y cuerpo que POST',
+        () async {
+          final client = clientFor(
+            (_) => jsonResponse(successBody({'id': 'x'}), 200),
+            token: () => 'token-de-prueba',
+          );
+          await client.post('ranches/', body: body);
+          await client.patch('ranches/', body: body);
+          final [posted, patched] = requests;
+          expect(patched.method, 'PATCH');
+          expect(patched.url, posted.url);
+          expect(
+            patched.url.toString(),
+            'https://api-prueba.example.test/api/v1/ranches/',
+          );
+          for (final header in ['Content-Type', 'Accept', 'Authorization']) {
+            expect(
+              patched.headers[header],
+              posted.headers[header],
+              reason: header,
+            );
+          }
+          expect(
+            patched.headers['Content-Type'],
+            'application/json; charset=utf-8',
+          );
+          expect(patched.bodyBytes, posted.bodyBytes);
+          expect(jsonDecode(utf8.decode(patched.bodyBytes)), body);
+        },
+      );
+
+      test('un error de transporte se informa igual que en POST', () async {
+        final client = clientFor((_) => throw http.ClientException('sin red'));
+        final result =
+            await client.patch('ranches/', body: body) as ApiTransportError;
+        expect(result.problem, ApiTransportProblem.noConnection);
+        expect(requests, hasLength(1));
+      });
+    });
   });
 
   group('Transporte', () {

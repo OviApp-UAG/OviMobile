@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
+import 'package:ovimobile/people/people_service.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
@@ -114,6 +115,7 @@ Future<void> pumpOviApp(
   SessionController? session,
   LocalStoreOpenFn? openLocalStore,
   RanchService? ranchService,
+  PeopleService? peopleService,
   PendingIntentStore? pendingIntentStore,
   SessionNavigationDependencies? sessionNavigation,
 }) async {
@@ -125,6 +127,7 @@ Future<void> pumpOviApp(
       sessionController: session,
       openLocalStore: openLocalStore ?? neverOpensLocalStore,
       ranchService: ranchService,
+      peopleService: peopleService,
       // Sin plugins nativos: el almacén seguro real no existe en el host.
       pendingIntentStore: pendingIntentStore ?? MemoryPendingIntentStore(),
       sessionNavigation:
