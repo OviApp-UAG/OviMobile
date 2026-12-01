@@ -1068,4 +1068,76 @@ void main() {
       expect(calls, 0);
     });
   });
+
+  group('send: acuse en la respuesta de éxito (ADR-005)', () {
+    test('201 con el acuse de esta operación → requestRegistered', () async {
+      final service = serviceFor(
+        (_) => success(
+          {'id': 'solicitud-1', 'status': 'PENDING'},
+          201,
+          meta: receiptMeta(status: 'CONFIRMED'),
+        ),
+      );
+      final result = await service.send(
+        _ranchId,
+        requestDraft(),
+        operationId: _operationId,
+      );
+      expect(result, isA<AffiliationWriteDone>());
+    });
+
+    test('202 con el acuse UNDER_REVIEW de esta operación → '
+        'withdrawalRegistered', () async {
+      final service = serviceFor(
+        (_) => success(
+          {'withdrawal_request_id': _otherAssociationId},
+          202,
+          meta: receiptMeta(status: 'UNDER_REVIEW'),
+        ),
+      );
+      final result = await service.send(
+        _ranchId,
+        withdrawalDraft(),
+        operationId: _operationId,
+      ) as AffiliationWriteDone;
+      expect(result.outcome, AffiliationWriteOutcome.withdrawalRegistered);
+    });
+
+    test('un acuse de otra operación no acredita el resultado', () async {
+      final service = serviceFor(
+        (_) => success(
+          {'id': 'solicitud-1', 'status': 'PENDING'},
+          201,
+          meta: receiptMeta(
+            operationId: _otherOperationId,
+            status: 'CONFIRMED',
+          ),
+        ),
+      );
+      final result = await service.send(
+        _ranchId,
+        requestDraft(),
+        operationId: _operationId,
+      ) as AffiliationWriteFailed;
+      expect(result.kind, AffiliationFailureKind.outcomeUnknown);
+    });
+
+    test('un acuse cuyo estado no corresponde al HTTP no acredita el '
+        'resultado', () async {
+      final service = serviceFor(
+        (_) => success(
+          {'withdrawal_request_id': _otherAssociationId},
+          202,
+          // 202 solo admite UNDER_REVIEW: este acuse está mal formado.
+          meta: receiptMeta(status: 'CONFIRMED'),
+        ),
+      );
+      final result = await service.send(
+        _ranchId,
+        withdrawalDraft(),
+        operationId: _operationId,
+      ) as AffiliationWriteFailed;
+      expect(result.kind, AffiliationFailureKind.outcomeUnknown);
+    });
+  });
 }

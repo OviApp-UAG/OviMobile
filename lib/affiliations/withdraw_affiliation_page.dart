@@ -59,6 +59,9 @@ class _WithdrawAffiliationPageState extends State<WithdrawAffiliationPage> {
   final TextEditingController _reason = TextEditingController();
   final ScrollController _scroll = ScrollController();
   bool _submitting = false;
+
+  /// El diálogo de confirmación está abierto: un segundo toque no abre otro.
+  bool _confirming = false;
   String? _reasonError;
   ({String title, String message})? _notice;
 
@@ -78,7 +81,7 @@ class _WithdrawAffiliationPageState extends State<WithdrawAffiliationPage> {
   }
 
   Future<void> _submit() async {
-    if (_submitting) {
+    if (_submitting || _confirming) {
       return;
     }
     final reason = _reason.text.trim();
@@ -91,32 +94,44 @@ class _WithdrawAffiliationPageState extends State<WithdrawAffiliationPage> {
       return;
     }
     setState(() => _reasonError = null);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('¿Solicitar la baja de ${widget.associationName}?'),
-        content: const SingleChildScrollView(
-          child: Text(
-            'La solicitud se registra de inmediato y no se puede cancelar '
-            'desde la aplicación. La afiliación termina cuando la asociación '
-            'la confirme o, a más tardar, a los 5 días hábiles.',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('No, regresar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text(confirmWithdrawalAction),
-          ),
-        ],
-      ),
-    );
+    _confirming = true;
+    final bool? confirmed;
+    try {
+      confirmed = await _confirm();
+    } finally {
+      _confirming = false;
+    }
     if (confirmed != true || !mounted) {
       return;
     }
+    await _send(reason);
+  }
+
+  Future<bool?> _confirm() => showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('¿Solicitar la baja de ${widget.associationName}?'),
+      content: const SingleChildScrollView(
+        child: Text(
+          'La solicitud se registra de inmediato y no se puede cancelar '
+          'desde la aplicación. La afiliación termina cuando la asociación '
+          'la confirme o, a más tardar, a los 5 días hábiles.',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('No, regresar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text(confirmWithdrawalAction),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _send(String reason) async {
     if (!_sessionMatches) {
       // La sesión ya no es la que abrió el formulario: no se envía nada.
       Navigator.of(context).pop();
@@ -136,30 +151,39 @@ class _WithdrawAffiliationPageState extends State<WithdrawAffiliationPage> {
       _submitting = true;
       _notice = null;
     });
-    final result = await writes.start(
-      widget.service,
-      accountId: widget.accountId,
-      ranchId: widget.ranch.id,
-      draft: WithdrawalDraft(
-        affiliationId: widget.affiliation.id,
-        baseVersion: widget.affiliation.version,
-        reason: reason,
-        associationName: widget.associationName,
-      ),
-    );
+    final AffiliationWriteResult result;
+    try {
+      result = await writes.start(
+        widget.service,
+        accountId: widget.accountId,
+        ranchId: widget.ranch.id,
+        draft: WithdrawalDraft(
+          affiliationId: widget.affiliation.id,
+          baseVersion: widget.affiliation.version,
+          reason: reason,
+          associationName: widget.associationName,
+        ),
+      );
+    } finally {
+      // También si el envío lanza: el formulario nunca se queda «enviando»
+      // sin salida. La escritura ya quedó registrada fuera de él.
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+    }
     if (!mounted) {
       return;
     }
     switch (result) {
-      case AffiliationWriteRejected(:final fieldMessages):
+      case AffiliationWriteRejected(:final fieldMessages, :final summary):
         setState(() {
           _submitting = false;
           _reasonError = fieldMessages[AffiliationField.reason];
           _notice = (
             title: 'El servidor rechazó la solicitud. No se registró nada.',
-            message: result.summary.isEmpty
+            message: summary.isEmpty
                 ? 'Revisa el motivo e intenta de nuevo.'
-                : result.summary,
+                : summary,
           );
         });
         _scrollToTop();

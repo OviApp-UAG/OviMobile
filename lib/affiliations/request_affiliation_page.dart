@@ -216,34 +216,40 @@ class _RequestAffiliationPageState extends State<RequestAffiliationPage> {
       _fieldErrors = const {};
       _notice = null;
     });
-    final result = await writes.start(
-      widget.service,
-      accountId: widget.accountId,
-      ranchId: widget.ranch.id,
-      draft: AffiliationRequestDraft(
-        associationId: selected.id,
-        associationName: selected.name,
-        optionalSections: _optional,
-        termsVersion: termsVersion,
-      ),
-    );
+    final AffiliationWriteResult result;
+    try {
+      result = await writes.start(
+        widget.service,
+        accountId: widget.accountId,
+        ranchId: widget.ranch.id,
+        draft: AffiliationRequestDraft(
+          associationId: selected.id,
+          associationName: selected.name,
+          optionalSections: _optional,
+          termsVersion: termsVersion,
+        ),
+      );
+    } finally {
+      // También si el envío lanza: el formulario nunca se queda «enviando»
+      // sin salida. La escritura ya quedó registrada fuera de él.
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+    }
     if (!mounted) {
       return;
     }
     switch (result) {
-      case AffiliationWriteRejected(
-        :final fieldMessages,
-        :final generalMessages,
-      ):
+      case AffiliationWriteRejected(:final fieldMessages, :final summary):
         setState(() {
           _submitting = false;
           _fieldErrors = fieldMessages;
           _notice = (
             kind: StatusKind.error,
             title: 'El servidor rechazó la solicitud. No se registró nada.',
-            message: result.summary.isEmpty
+            message: summary.isEmpty
                 ? 'Revisa los datos e intenta de nuevo.'
-                : [...fieldMessages.values, ...generalMessages].join(' '),
+                : summary,
             reference: null,
           );
         });
@@ -324,7 +330,7 @@ class _RequestAffiliationPageState extends State<RequestAffiliationPage> {
                           Text(
                             'Pide a una asociación que afilie a '
                             '${widget.ranch.name}. La asociación acepta o '
-                            'rechaza la solicitud con su motivo.',
+                            'rechaza la solicitud.',
                             style: theme.textTheme.bodyLarge,
                           ),
                           const SizedBox(height: 8),

@@ -77,9 +77,8 @@ final class ApiAffiliationService implements AffiliationService {
           message: const UserMessage(
             title: 'Tu cuenta no puede consultar la afiliación de este rancho.',
             action:
-                'El servidor solo la muestra a quien tiene permiso en el '
-                'rancho. Si lo necesitas, pide a un dueño del rancho que te '
-                'lo conceda.',
+                'El servidor solo la muestra a los dueños del rancho que '
+                'tienen permiso para consultarla.',
           ),
           problem: AffiliationReadProblem.permissionDenied,
           supportReference: result.requestId,
@@ -156,7 +155,7 @@ final class ApiAffiliationService implements AffiliationService {
       body: draft.toJson(operationId: operationId),
     );
     return switch (result) {
-      ApiSuccess() => _readDone(result, draft),
+      ApiSuccess() => _readDone(result, draft, operationId),
       ApiNormalizedError(statusCode: 400, code: 'VALIDATION_ERROR') =>
         affiliationRejectedFrom(
           message: result.message,
@@ -209,14 +208,24 @@ final class ApiAffiliationService implements AffiliationService {
   ///   (ADR-005: el acuse actualizado se devuelve «con el estado HTTP
   ///   correspondiente»).
   ///
-  /// Cualquier otro éxito, o un `data` que no tiene esa forma, no permite
-  /// saber qué pasó: resultado desconocido.
+  /// Cualquier otro éxito, un `data` que no tiene esa forma o un acuse que
+  /// no es el de la operación enviada no permiten saber qué pasó: resultado
+  /// desconocido.
   static AffiliationWriteResult _readDone(
     ApiSuccess result,
     AffiliationWriteDraft draft,
+    String operationId,
   ) {
     final data = result.data;
-    if (data is Map<String, Object?>) {
+    final receipt = result.receipt;
+    // ADR-005: la entrega con resultado durable trae `meta.receipt`. Si
+    // viene, debe ser un acuse bien formado de ESTA operación; uno mal
+    // formado o de otra operación no acredita qué pasó con la enviada. Si
+    // no viene, se decide por el estado HTTP y `data`, como en el alta de
+    // ranchos.
+    final receiptAgrees =
+        receipt is ApiReceiptAbsent || _isReceiptOf(receipt, operationId);
+    if (receiptAgrees && data is Map<String, Object?>) {
       switch (draft) {
         case AffiliationRequestDraft():
           if (result.statusCode == 201 &&

@@ -97,6 +97,15 @@ class _AffiliationPageState extends State<AffiliationPage> {
   Map<String, String> _associationNames = const {};
 
   int _loadToken = 0;
+
+  /// Acciones de esta pantalla que esperan el resultado de una escritura
+  /// (un formulario abierto, «Consultar resultado» o la consulta al volver)
+  /// y lo mostrarán ellas mismas.
+  int _awaitingResults = 0;
+
+  /// Había una escritura sin resultado o un envío en curso la última vez
+  /// que cambió el registro.
+  bool _hadWork = false;
   final ScrollController _scroll = ScrollController();
   SessionController? _session;
   bool _closing = false;
@@ -108,6 +117,7 @@ class _AffiliationPageState extends State<AffiliationPage> {
   void initState() {
     super.initState();
     widget.writes.addListener(_writesChanged);
+    _hadWork = _hasWork;
     if (widget.writes.restoreStateFor(_accountId, _ranchId) !=
         AffiliationRestoreState.ready) {
       // Fuera de la construcción: la lectura notifica.
@@ -157,11 +167,31 @@ class _AffiliationPageState extends State<AffiliationPage> {
         : const <String>{};
   }
 
+  /// Hay una escritura sin resultado o un envío en curso en este rancho.
+  bool get _hasWork =>
+      widget.writes.pendingFor(_accountId, _ranchId) != null ||
+      widget.writes.inFlightFor(_accountId, _ranchId) != null;
+
   void _writesChanged() {
     if (!mounted) {
       return;
     }
+    final hadWork = _hadWork;
+    _hadWork = _hasWork;
     setState(() {});
+    if (hadWork && !_hadWork && _awaitingResults == 0) {
+      // Una escritura terminó sin que esta pantalla esperara su resultado
+      // (la inició otra instancia, de la que la persona ya salió): lo que se
+      // muestra pudo quedar viejo, así que se vuelve a leer del servidor.
+      setState(
+        () => _notice = const _Notice(
+          kind: StatusKind.info,
+          title: pendingSettledElsewhereTitle,
+          message: pendingSettledElsewhereMessage,
+        ),
+      );
+      unawaited(_reload());
+    }
     _scheduleReturnCheck();
   }
 
@@ -172,10 +202,12 @@ class _AffiliationPageState extends State<AffiliationPage> {
       return;
     }
     Future<void>.microtask(() async {
-      final done = await widget.writes.checkOnReturn(
-        widget.service,
-        accountId: _accountId,
-        ranchId: _ranchId,
+      final done = await _awaiting(
+        () => widget.writes.checkOnReturn(
+          widget.service,
+          accountId: _accountId,
+          ranchId: _ranchId,
+        ),
       );
       if (done != null && mounted) {
         _showResult(done);
@@ -270,20 +302,33 @@ class _AffiliationPageState extends State<AffiliationPage> {
   String _associationName(String associationId) =>
       _associationNames[associationId] ?? unknownAssociationName;
 
+  /// Corre [action], que mostrará por sí misma el resultado de la escritura
+  /// que inicie (ver [_awaitingResults]).
+  Future<T> _awaiting<T>(Future<T> Function() action) async {
+    _awaitingResults++;
+    try {
+      return await action();
+    } finally {
+      _awaitingResults--;
+    }
+  }
+
   Future<void> _openRequest(List<AffiliationRecord> affiliations) async {
-    final result = await Navigator.of(context).push<AffiliationWriteResult>(
-      MaterialPageRoute<AffiliationWriteResult>(
-        builder: (_) => RequestAffiliationPage(
-          service: widget.service,
-          writes: widget.writes,
-          termsVersion: widget.termsVersion,
-          accountId: _accountId,
-          ranch: widget.ranch,
-          pendingAssociationIds: {
-            for (final affiliation in affiliations)
-              if (affiliation.status == AffiliationStatus.pending)
-                affiliation.associationId,
-          },
+    final result = await _awaiting(
+      () => Navigator.of(context).push<AffiliationWriteResult>(
+        MaterialPageRoute<AffiliationWriteResult>(
+          builder: (_) => RequestAffiliationPage(
+            service: widget.service,
+            writes: widget.writes,
+            termsVersion: widget.termsVersion,
+            accountId: _accountId,
+            ranch: widget.ranch,
+            pendingAssociationIds: {
+              for (final affiliation in affiliations)
+                if (affiliation.status == AffiliationStatus.pending)
+                  affiliation.associationId,
+            },
+          ),
         ),
       ),
     );
@@ -293,15 +338,17 @@ class _AffiliationPageState extends State<AffiliationPage> {
   }
 
   Future<void> _openWithdrawal(AffiliationRecord affiliation) async {
-    final result = await Navigator.of(context).push<AffiliationWriteResult>(
-      MaterialPageRoute<AffiliationWriteResult>(
-        builder: (_) => WithdrawAffiliationPage(
-          service: widget.service,
-          writes: widget.writes,
-          accountId: _accountId,
-          ranch: widget.ranch,
-          affiliation: affiliation,
-          associationName: _associationName(affiliation.associationId),
+    final result = await _awaiting(
+      () => Navigator.of(context).push<AffiliationWriteResult>(
+        MaterialPageRoute<AffiliationWriteResult>(
+          builder: (_) => WithdrawAffiliationPage(
+            service: widget.service,
+            writes: widget.writes,
+            accountId: _accountId,
+            ranch: widget.ranch,
+            affiliation: affiliation,
+            associationName: _associationName(affiliation.associationId),
+          ),
         ),
       ),
     );
@@ -320,10 +367,12 @@ class _AffiliationPageState extends State<AffiliationPage> {
       return;
     }
     setState(() => _notice = null);
-    final result = await widget.writes.retry(
-      widget.service,
-      accountId: _accountId,
-      ranchId: _ranchId,
+    final result = await _awaiting(
+      () => widget.writes.retry(
+        widget.service,
+        accountId: _accountId,
+        ranchId: _ranchId,
+      ),
     );
     if (mounted) {
       _showResult(result);
@@ -340,8 +389,8 @@ class _AffiliationPageState extends State<AffiliationPage> {
             kind: StatusKind.success,
             title: 'Solicitud de afiliación registrada.',
             message:
-                'La asociación la revisará y responderá con su motivo. '
-                '$affiliationDoesNotBlockText',
+                'La asociación la revisará. Cuando responda, el estado '
+                'cambiará aquí. $affiliationDoesNotBlockText',
           ),
           AffiliationWriteOutcome.withdrawalRegistered => const _Notice(
             kind: StatusKind.success,
@@ -530,14 +579,18 @@ class _AffiliationPageState extends State<AffiliationPage> {
       for (final affiliation in affiliations)
         if (affiliation.status.isLive) affiliation,
     ];
+    // Un estado que esta versión no reconoce no se trata como vigente, pero
+    // tampoco se manda al historial: podría no ser cosa del pasado.
     final requests = [
       for (final affiliation in affiliations)
-        if (affiliation.status == AffiliationStatus.pending) affiliation,
+        if (affiliation.status == AffiliationStatus.pending ||
+            affiliation.status == AffiliationStatus.unrecognized)
+          affiliation,
     ];
     final history = [
       for (final affiliation in affiliations)
-        if (!affiliation.status.isLive &&
-            affiliation.status != AffiliationStatus.pending)
+        if (affiliation.status == AffiliationStatus.rejected ||
+            affiliation.status == AffiliationStatus.ended)
           affiliation,
     ];
     final grants = _grants;

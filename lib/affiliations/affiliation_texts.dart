@@ -51,6 +51,16 @@ const String singleAffiliationText =
     'Un rancho tiene a lo sumo una afiliación vigente. Para afiliarte a otra '
     'asociación, primero debe terminar la actual.';
 
+/// Aviso cuando una solicitud sin resultado se resolvió mientras esta
+/// pantalla no la estaba esperando (por ejemplo, se salió y se volvió a
+/// entrar durante la consulta).
+const String pendingSettledElsewhereTitle =
+    'La solicitud pendiente ya tiene resultado.';
+
+const String pendingSettledElsewhereMessage =
+    'Abajo aparece el estado actual de la afiliación, consultado de nuevo '
+    'con el servidor.';
+
 /// Nombre que se muestra cuando el directorio no entrega el de la asociación.
 const String unknownAssociationName = 'Asociación (nombre no disponible)';
 
@@ -75,12 +85,12 @@ const String resendAction = 'Reintentar el envío';
 /// Explicación cuando el vínculo no trae la concesión para solicitar.
 const String missingRequestGrantText =
     'Tu cuenta no tiene la concesión para solicitar la afiliación de este '
-    'rancho. Si la necesitas, pide a un dueño del rancho que te la conceda.';
+    'rancho. La solicita un dueño del rancho que tenga esa concesión.';
 
 /// Explicación cuando el vínculo no trae la concesión para pedir la baja.
 const String missingWithdrawalGrantText =
     'Tu cuenta no tiene la concesión para solicitar la baja en este rancho. '
-    'Si la necesitas, pide a un dueño del rancho que te la conceda.';
+    'La solicita un dueño del rancho que tenga esa concesión.';
 
 /// Aviso cuando la aplicación no conoce la versión de las condiciones.
 const String termsNotConfiguredTitle =

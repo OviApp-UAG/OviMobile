@@ -23,6 +23,7 @@ import 'package:ovimobile/api/operation_receipts.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/session/session_controller.dart';
+import 'package:ovimobile/session/session_protection_ports.dart';
 
 import '../support/affiliation_fakes.dart';
 import '../support/fixtures.dart';
@@ -190,6 +191,22 @@ ReceiptFound receipt(String operationId, ApiReceiptStatus status) =>
         resourceVersion: null,
       ),
     );
+
+/// Reloj de prueba que se puede adelantar.
+final class _ManualClock implements MonotonicClock {
+  Duration elapsed = Duration.zero;
+
+  @override
+  MonotonicReading read() => MonotonicReading(elapsed, 'fixture');
+}
+
+/// Avanza cuadros con una espera en curso (el indicador de carga no deja
+/// que la interfaz se asiente).
+Future<void> pumpBusy(WidgetTester tester) async {
+  for (var i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+}
 
 void main() {
   group('Entrada desde «Cuenta y rancho»', () {
@@ -401,6 +418,12 @@ void main() {
       );
       expect(find.text('Estado: Afiliación activa'), findsNothing);
       expect(find.text(requestWithdrawalAction), findsNothing);
+      // Tampoco se da por pasado ni se dice que el rancho no está afiliado.
+      expect(find.text('Historial'), findsNothing);
+      expect(
+        find.text('Este rancho no está afiliado a ninguna asociación.'),
+        findsNothing,
+      );
     });
 
     testWidgets('sin el nombre de la asociación no se muestra su '
@@ -493,6 +516,35 @@ void main() {
       await pumpAffiliation(tester, FakeAffiliationService(), session: session);
       await expectShown(tester, button(requestAffiliationAction));
       expect(find.text(missingRequestGrantText), findsNothing);
+    });
+
+    testWidgets('si el servidor niega la solicitud (403), lo dice y no queda '
+        'nada pendiente', (tester) async {
+      // API-013 exige además ser dueño: la aplicación no lo decide por
+      // perfil, envía y muestra lo que responde el servidor.
+      final session = affiliationSession(
+        profile: 'WORKER',
+        permissions: {affiliationRequestGrant},
+      );
+      final service = FakeAffiliationService()
+        ..results.add(
+          AffiliationWriteFailed(
+            message: describeErrorCode('PERMISSION_DENIED'),
+            kind: AffiliationFailureKind.knownRejection,
+          ),
+        );
+      await pumpAffiliation(tester, service, session: session);
+      await openRequestForm(tester);
+      await fillAndSubmitRequest(tester);
+
+      expect(service.calls, hasLength(1));
+      expect(find.byType(RequestAffiliationPage), findsNothing);
+      expect(
+        find.text('No tienes permiso para esta acción en el rancho activo.'),
+        findsOneWidget,
+      );
+      expect(find.text(pendingAffiliationInDoubtTitle), findsNothing);
+      expect(find.text(pendingAffiliationNotProcessedTitle), findsNothing);
     });
 
     testWidgets('un dueño sin la concesión no ve el botón de solicitar', (
@@ -913,6 +965,49 @@ void main() {
       await expectShown(tester, find.text('Estado: Salida en curso'));
     });
 
+    testWidgets('si se sale durante la consulta y se vuelve a entrar, al '
+        'resolverse se vuelve a leer el estado del servidor', (tester) async {
+      final service = FakeAffiliationService()
+        ..results.add(unknownAffiliationOutcome);
+      await pumpAffiliation(tester, service);
+      await openRequestForm(tester);
+      await fillAndSubmitRequest(tester);
+
+      // «Consultar resultado»: acuse ausente y reenvío que tarda.
+      final resend = Completer<AffiliationWriteResult>();
+      service.pendingSend = resend;
+      await reveal(tester, button(checkResultAction));
+      await tester.tap(button(checkResultAction));
+      await pumpBusy(tester);
+      expect(service.order, ['send', 'lookup', 'send']);
+
+      // La persona sale y vuelve a entrar con el reenvío todavía en curso.
+      await tester.tap(find.byType(BackButton));
+      await pumpBusy(tester);
+      expect(find.byType(AffiliationPage), findsNothing);
+      await tester.tap(button(openAffiliationAction));
+      await pumpBusy(tester);
+      expect(find.byType(AffiliationPage), findsOneWidget);
+      expect(find.text(requestAffiliationAction), findsOneWidget);
+      final readsBefore = service.listCalls.length;
+
+      // El servidor la registra mientras la pantalla nueva está abierta.
+      service.affiliations[ranchOne.id] = [
+        affiliationRecord(status: AffiliationStatus.pending),
+      ];
+      resend.complete(
+        const AffiliationWriteDone(
+          outcome: AffiliationWriteOutcome.requestRegistered,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text(pendingSettledElsewhereTitle), findsOneWidget);
+      expect(service.listCalls.length, readsBefore + 1);
+      expect(find.text(pendingAffiliationInDoubtTitle), findsNothing);
+      await expectShown(tester, find.text('Estado: Solicitud pendiente'));
+    });
+
     testWidgets('la solicitud en duda de un rancho no aparece en otro', (
       tester,
     ) async {
@@ -1113,6 +1208,47 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(WithdrawAffiliationPage), findsNothing);
       expect(service.calls, hasLength(1));
+    });
+  });
+
+  group('Bloqueo local (ADR-004)', () {
+    testWidgets('la afiliación queda tras el bloqueo de 5 minutos', (
+      tester,
+    ) async {
+      final clock = _ManualClock();
+      final session = affiliationSession();
+      addTearDown(session.dispose);
+      final service = FakeAffiliationService()
+        ..affiliations[ranchOne.id] = [activeAffiliation()];
+      await pumpOviApp(
+        tester,
+        session: session,
+        affiliationService: service,
+        affiliationTermsVersion: testTermsVersion,
+        sessionNavigation: testSessionNavigation(session, clock: clock),
+      );
+      await openAffiliation(tester);
+      expect(
+        find.text('Afiliación de ${ranchOne.name}').hitTestable(),
+        findsOneWidget,
+      );
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      clock.elapsed = const Duration(minutes: 5);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sesión bloqueada'), findsOneWidget);
+      expect(
+        find.text('Afiliación de ${ranchOne.name}').hitTestable(),
+        findsNothing,
+      );
+      expect(
+        find.text('Estado: Afiliación activa').hitTestable(),
+        findsNothing,
+      );
     });
   });
 
