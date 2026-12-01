@@ -116,6 +116,28 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Incorpora un vínculo nuevo solo mientras su cuenta siga en sesión.
+  bool addMembership(
+    RanchMembership membership, {
+    required String accountId,
+    bool activate = false,
+  }) {
+    final current = _state;
+    if (current is! ActiveSession ||
+        current.account.id != accountId ||
+        !membership.isActive ||
+        _find(current.memberships, membership.ranch.id) != null) {
+      return false;
+    }
+    _state = ActiveSession._(
+      account: current.account,
+      memberships: [...current.memberships, membership],
+      activeMembership: activate ? membership : current.activeMembership,
+    );
+    notifyListeners();
+    return true;
+  }
+
   /// Quita la cuenta y el rancho activo de la aplicación.
   void clear() {
     if (_state is NoSession) {

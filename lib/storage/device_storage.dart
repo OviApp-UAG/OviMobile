@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart' as cipher;
 
 import 'local_store.dart';
+import 'pending_intent_store.dart';
 
 /// Opciones del almacén seguro en Android.
 ///
@@ -34,6 +35,40 @@ final class SecureLocalKeyStore implements LocalKeyStore {
   @override
   Future<void> write(String entry, String value) =>
       _storage.write(key: entry, value: value);
+}
+
+/// Opciones del almacén seguro para las intenciones de escritura en línea
+/// sin resultado (por ejemplo, el alta de un rancho en duda).
+///
+/// Espacio de nombres propio: estas entradas nunca se mezclan con las claves
+/// de las bases locales ni comparten su ciclo de vida. `resetOnError: false`
+/// por la misma razón que arriba: ante un error se prefiere fallar y avisar
+/// antes que borrar un pendiente.
+const AndroidOptions pendingIntentAndroidOptions = AndroidOptions(
+  resetOnError: false,
+  migrateWithBackup: true,
+  storageNamespace: 'ovimobile_pending_intents',
+);
+
+/// Intenciones pendientes en el almacén seguro del sistema.
+final class SecurePendingIntentStore implements PendingIntentStore {
+  const SecurePendingIntentStore([
+    this._storage = const FlutterSecureStorage(
+      aOptions: pendingIntentAndroidOptions,
+    ),
+  ]);
+
+  final FlutterSecureStorage _storage;
+
+  @override
+  Future<String?> read(String entry) => _storage.read(key: entry);
+
+  @override
+  Future<void> write(String entry, String value) =>
+      _storage.write(key: entry, value: value);
+
+  @override
+  Future<void> delete(String entry) => _storage.delete(key: entry);
 }
 
 /// Bases cifradas con SQLCipher en la carpeta privada de la aplicación.

@@ -58,12 +58,48 @@ class ApiClient {
   Future<ApiResult> post(
     String relativePath, {
     required Map<String, Object?> body,
+    bool Function()? canSend,
+  }) => _sendJson('POST', relativePath, body, canSend: canSend);
+
+  /// Modifica un recurso con JSON una sola vez. Se conserva el control
+  /// de sesión de [post] cuando el llamador proporciona [canSend].
+  Future<ApiResult> patch(
+    String relativePath, {
+    required Map<String, Object?> body,
+    bool Function()? canSend,
+  }) => _sendJson('PATCH', relativePath, body, canSend: canSend);
+
+  Future<ApiResult> _sendJson(
+    String method,
+    String relativePath,
+    Map<String, Object?> body, {
+    bool Function()? canSend,
   }) async {
-    final request = http.Request('POST', _resolveRequest(relativePath))
+    final request = http.Request(method, _resolveRequest(relativePath))
       ..followRedirects = false
       ..headers['Content-Type'] = 'application/json; charset=utf-8'
       ..bodyBytes = utf8.encode(jsonEncode(body));
-    return _send<ApiResult>(request, _readJson, (error) => error);
+    return _send<ApiResult>(
+      request,
+      _readJson,
+      (error) => error,
+      canSend: canSend,
+    );
+  }
+
+  /// Sends a single DELETE through the common ADR-001/002 reader.
+  Future<ApiResult> delete(
+    String relativePath, {
+    bool Function()? canSend,
+  }) async {
+    final request = http.Request('DELETE', _resolveRequest(relativePath))
+      ..followRedirects = false;
+    return _send<ApiResult>(
+      request,
+      _readJson,
+      (error) => error,
+      canSend: canSend,
+    );
   }
 
   /// Entrega el cuerpo 2xx sin decodificar texto o JSON ni verificar el hash.
@@ -121,6 +157,7 @@ class ApiClient {
     T Function(http.Response) read,
     T Function(ApiTransportError) transportError, {
     String accept = 'application/json',
+    bool Function()? canSend,
   }) => _exchange(
     (headers) async {
       request.headers.addAll(headers);
@@ -129,6 +166,7 @@ class ApiClient {
     read,
     transportError,
     accept: accept,
+    canSend: canSend,
   );
 
   static ApiResult _readJson(http.Response response) => readContractResponse(
@@ -142,9 +180,19 @@ class ApiClient {
     T Function(http.Response) read,
     T Function(ApiTransportError) transportError, {
     String accept = 'application/json',
+    bool Function()? canSend,
   }) async {
     try {
-      final headers = await _headers(accept);
+      const cancelled = ApiTransportError(ApiTransportProblem.noConnection);
+      if (canSend != null && !canSend()) return transportError(cancelled);
+      final headers = await (canSend == null
+          ? _headers(accept)
+          : _headers(accept).timeout(timeout));
+      // The session may change while the token provider is awaiting credentials.
+      if (canSend != null &&
+          (!canSend() || !headers.containsKey('Authorization'))) {
+        return transportError(cancelled);
+      }
       return read(await send(headers).timeout(timeout));
     } on TimeoutException {
       return transportError(

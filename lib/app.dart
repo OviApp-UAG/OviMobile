@@ -3,12 +3,44 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'affiliations/affiliation_models.dart' show normalizeTermsVersion;
+import 'affiliations/affiliation_scope.dart';
+import 'affiliations/affiliation_service.dart';
+import 'affiliations/api_affiliation_service.dart';
+import 'affiliations/pending_affiliation_writes.dart';
 import 'api/api_client.dart';
 import 'api/connection_status.dart';
+import 'api/operation_receipts.dart';
 import 'auth/auth_page.dart';
 import 'config/api_config.dart';
+import 'conflicts/conflict_center.dart';
+import 'conflicts/conflict_current.dart';
+import 'conflicts/conflict_queue_port.dart';
+import 'conflicts/conflict_scope.dart';
+import 'features/animals/animal_service.dart';
+import 'features/animals/api_animal_service.dart';
+import 'features/animals/pending_animal_registrations.dart';
+import 'features/evidence/evidence_source.dart';
+import 'features/health/api_health_service.dart';
+import 'features/health/health_service.dart';
+import 'features/health/pending_health_captures.dart';
+import 'features/pending_reviews/api_pending_review_service.dart';
+import 'features/pending_reviews/pending_review_operations.dart';
+import 'features/pending_reviews/pending_review_scope.dart';
+import 'features/pending_reviews/pending_review_service.dart';
+import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
+import 'offline_trust/offline_trust_controller.dart';
+import 'offline_trust/offline_trust_frame.dart';
+import 'people/api_people_service.dart';
+import 'people/pending_people_operations.dart';
+import 'people/people_service.dart';
+import 'ranches/api_ranch_service.dart';
+import 'ranches/pending_ranch_creations.dart';
+import 'ranches/ranch_change_notices.dart';
+import 'ranches/ranch_service.dart';
+import 'ranches/ranch_service_scope.dart';
 import 'pages/session_locked_page.dart';
 import 'session/offline_access_policy.dart';
 import 'session/api_offline_authorization.dart';
@@ -19,6 +51,10 @@ import 'session/session_protection_ports.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
+import 'storage/pending_intent_store.dart';
+import 'sync/queue_sync_engine.dart';
+import 'sync/sync_queue_port.dart';
+import 'sync/sync_status_page.dart';
 import 'ui/ovi_theme.dart';
 
 export 'ui/ovi_theme.dart' show buildOviTheme, oviSeedColor;
@@ -39,7 +75,17 @@ class OviApp extends StatefulWidget {
     this.sessionController,
     this.requireSignIn = true,
     this.openLocalStore,
+    this.ranchService,
+    this.animalService,
+    this.peopleService,
+    this.healthService,
+    this.affiliationService,
+    this.affiliationTermsVersion,
+    this.pendingReviewService,
+    this.evidenceSource,
+    this.pendingIntentStore,
     this.sessionNavigation,
+    this.offlineTrust,
     this.destinations,
     this.accessTokenProvider,
   });
@@ -61,9 +107,43 @@ class OviApp extends StatefulWidget {
   /// que solo se invocan cuando hay una sesión.
   final LocalStoreOpenFn? openLocalStore;
 
+  /// Servicio para crear ranchos. Si no se proporciona y la API está
+  /// configurada, se usa OviAPI; sin API configurada no hay servicio y la
+  /// interfaz no ofrece «Crear rancho».
+  final RanchService? ranchService;
+
+  /// Servicio para consultar y registrar animales. Si no se proporciona y la
+  /// API está configurada, se usa OviAPI; sin API configurada no hay
+  /// servicio y «Animales» lo explica.
+  final AnimalService? animalService;
+  final HealthService? healthService;
+  final PeopleService? peopleService;
+  final AffiliationService? affiliationService;
+  final String? affiliationTermsVersion;
+
+  /// Servicio de «Pendientes del rancho» (MOB-018). Si no se proporciona y
+  /// la API está configurada, se usa OviAPI; sin API configurada no hay
+  /// servicio y la entrada no aparece.
+  final PendingReviewService? pendingReviewService;
+
+  /// De dónde sale una fotografía de evidencia (cámara o galería). Sin
+  /// selector de plataforma (MOB-014) queda en `null` y adjuntar no se
+  /// ofrece.
+  final EvidenceSource? evidenceSource;
+
+  /// Dónde se guardan las altas de rancho sin resultado para que sobrevivan
+  /// al cierre de la aplicación. Por omisión, el almacén seguro del sistema;
+  /// las pruebas de widgets, que no tienen plugins nativos, pasan uno en
+  /// memoria.
+  final PendingIntentStore? pendingIntentStore;
+
   /// Unset in production until API-028 and the native clock and unlock
   /// adapters are available. Without them only unauthenticated navigation runs.
   final SessionNavigationDependencies? sessionNavigation;
+
+  /// Contraste de tiempo y trato de retiros de acceso (MOB-021). Sin estas
+  /// dependencias el módulo queda inerte.
+  final OfflineTrustDependencies? offlineTrust;
 
   /// Destinos opcionales del área operativa para pruebas.
   final List<AppDestination>? destinations;
@@ -77,7 +157,40 @@ class _OviAppState extends State<OviApp> {
   late final SessionController _session;
   late final ConnectionController _connection;
   late final LocalStoreController _localStore;
+
+  /// Altas de rancho sin resultado conocido, por cuenta. Viven fuera de
+  /// cualquier formulario y se guardan en el teléfono: sobreviven al cierre
+  /// de la aplicación.
+  late final PendingRanchCreations _pendingRanchCreations;
+
+  /// Acciones sobre personas sin resultado conocido, por cuenta. Igual que
+  /// las altas de rancho: fuera de las pantallas y guardadas en el teléfono.
+  late final PendingPeopleOperations _pendingPeopleOperations;
+
+  /// Confirmaciones de cambio de rancho y de alta. Viven fuera del
+  /// [MaterialApp] porque todo cambio de sesión reinicia el navegador.
+  late final RanchChangeNotices _ranchChangeNotices;
+  RanchService? _apiRanchService;
+
+  /// Altas de animales sin resultado conocido, por cuenta y rancho. Viven
+  /// fuera del [MaterialApp] porque todo cambio de sesión reinicia el
+  /// navegador (MOB-006).
+  final PendingAnimalRegistrations _pendingAnimalRegistrations =
+      PendingAnimalRegistrations();
+  AnimalService? _apiAnimalService;
+  PeopleService? _apiPeopleService;
+  HealthService? _apiHealthService;
+  AffiliationService? _apiAffiliationService;
+  late final PendingAffiliationWrites _pendingAffiliationWrites;
+  final PendingHealthCaptures _pendingHealthCaptures = PendingHealthCaptures();
+
+  /// Resoluciones de duplicados y cargas de fotografías sin resultado
+  /// conocido, por cuenta (MOB-018). Fuera del [MaterialApp] y guardadas en
+  /// el teléfono, igual que las altas de rancho.
+  late final PendingReviewOperations _pendingReviewOperations;
+  PendingReviewService? _apiPendingReviewService;
   late final SessionNavigationCoordinator _navigation;
+  late final OfflineTrustController _offlineTrust;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
   late ProtectedBackGuard _backGuard;
@@ -89,13 +202,33 @@ class _OviAppState extends State<OviApp> {
   LocalStoreOpenFn get _openStore =>
       widget.openLocalStore ?? deviceLocalStoreFactory().open;
 
+  /// Sincronización de la cola de capturas del rancho activo (MOB-020).
+  late final QueueSyncEngine _queueSync;
+
+  /// Conflictos y rechazos de la cola del rancho activo (MOB-023). Vive
+  /// fuera del [MaterialApp] por la misma razón que los avisos de rancho.
+  late final ConflictCenter _conflicts;
+  ConflictCurrentReader? _conflictCurrentReader;
+
   @override
   void initState() {
     super.initState();
     _session = widget.sessionController ?? SessionController();
+    final intentStore =
+        widget.pendingIntentStore ?? const SecurePendingIntentStore();
+    _pendingRanchCreations = PendingRanchCreations(store: intentStore);
+    _pendingPeopleOperations = PendingPeopleOperations(store: intentStore);
+    _pendingReviewOperations = PendingReviewOperations(store: intentStore);
+    _pendingAffiliationWrites = PendingAffiliationWrites(store: intentStore);
+    _ranchChangeNotices = RanchChangeNotices(_session);
+    _offlineTrust = OfflineTrustController(
+      session: _session,
+      openStore: _openStore,
+      dependencies: widget.offlineTrust,
+    );
     _navigation = SessionNavigationCoordinator(
       _session,
-      widget.sessionNavigation,
+      _offlineTrust.guard(widget.sessionNavigation),
       withdrawnRanches: widget.accessTokenProvider == null ? null : _withdrawn,
       loadGrant: widget.accessTokenProvider == null
           ? null
@@ -113,6 +246,7 @@ class _OviAppState extends State<OviApp> {
               (store) => store.withdrawGrant(id, grant, ranches),
             ),
     );
+    _offlineTrust.attach(_navigation);
     _localStore = LocalStoreController(
       access: _navigation,
       openStore: _openStore,
@@ -122,6 +256,26 @@ class _OviAppState extends State<OviApp> {
     final config = widget.apiConfig ?? ApiConfig.fromEnvironment();
     if (config is ApiConfigured) {
       final client = widget.httpClient ?? (_ownedHttpClient = http.Client());
+      final businessApi = ApiClient(
+        config: config,
+        httpClient: client,
+        accessTokenProvider: _serviceAccessToken,
+      );
+      final receipts = ApiOperationReceiptLookup(businessApi);
+      _apiRanchService = ApiRanchService(businessApi, receipts: receipts);
+      _apiPeopleService = ApiPeopleService(businessApi, receipts: receipts);
+      _apiAnimalService = ApiAnimalService(businessApi, receipts: receipts);
+      _apiHealthService = ApiHealthService(businessApi, receipts: receipts);
+      _apiAffiliationService = ApiAffiliationService(
+        businessApi,
+        receipts: receipts,
+      );
+      _apiPendingReviewService = ApiPendingReviewService(
+        businessApi,
+        httpClient: client,
+        receipts: receipts,
+      );
+      _conflictCurrentReader = ApiConflictCurrentReader(businessApi);
       if (widget.accessTokenProvider != null) {
         _deliveryApi = ApiClient(
           config: config,
@@ -158,6 +312,59 @@ class _OviAppState extends State<OviApp> {
     } else {
       _connection = ConnectionController.notConfigured(config);
     }
+    // MOB-020. Lee la cola del almacenamiento que ya abre `_localStore`, con
+    // sus mismas reglas de cuenta, rancho y bloqueo, y anota sus envíos en
+    // el almacén de intenciones, en una entrada propia por cuenta.
+    _queueSync = QueueSyncEngine(
+      queue: LocalStoreSyncQueue(() => _localStore.store),
+      // La entrega autenticada con identidad de cuenta/dispositivo pertenece
+      // a LocalStore.deliver. Un segundo transporte duplicaría los envíos.
+      transport: null,
+      attempts: intentStore,
+      accessChanges: _localStore,
+      serverChecks: _connection,
+      serverReachable: () => _connection.status is ConnectionAvailable,
+    );
+    _conflicts = ConflictCenter(
+      queue: LocalStoreConflictQueue(
+        store: () => _localStore.store,
+        changes: _localStore,
+      ),
+      actor: () => conflictActorOf(_session),
+      actorChanges: _session,
+      intents: intentStore,
+      currentReader: _conflictCurrentReader,
+    );
+    _session.addListener(_restorePendingRanchCreation);
+    _restorePendingRanchCreation();
+  }
+
+  /// Al tener sesión, lee el alta de rancho guardada de esa cuenta para que
+  /// «Cuenta y rancho» la muestre aunque la aplicación se haya cerrado. Sin
+  /// servicio de ranchos no hay nada que retomar y no se lee.
+  void _restorePendingRanchCreation() {
+    final state = _session.state;
+    if (state is ActiveSession &&
+        (widget.ranchService ?? _apiRanchService) != null) {
+      unawaited(_pendingRanchCreations.restore(state.account.id));
+    }
+  }
+
+  Future<String> _serviceAccessToken() async {
+    final session = _session.state;
+    if (session is! ActiveSession) {
+      throw http.ClientException('Se requiere una sesión activa.');
+    }
+    final token = await widget.accessTokenProvider?.call();
+    if (!mounted ||
+        !identical(session, _session.state) ||
+        token == null ||
+        token.isEmpty) {
+      throw http.ClientException(
+        'No hay credenciales vigentes para esta sesión.',
+      );
+    }
+    return token;
   }
 
   Future<Set<String>> _withdrawn(
@@ -243,7 +450,18 @@ class _OviAppState extends State<OviApp> {
     _session.removeListener(_accountChanged);
     _connection.removeListener(_networkChanged);
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
+    _session.removeListener(_restorePendingRanchCreation);
+    _queueSync.dispose();
+    _conflicts.dispose();
     _localStore.dispose();
+    _pendingRanchCreations.dispose();
+    _pendingAnimalRegistrations.dispose();
+    _pendingReviewOperations.dispose();
+    _pendingPeopleOperations.dispose();
+    _pendingHealthCaptures.dispose();
+    _pendingAffiliationWrites.dispose();
+    _offlineTrust.dispose();
+    _ranchChangeNotices.dispose();
     _navigation.dispose();
     if (widget.sessionController == null) {
       _session.dispose();
@@ -253,8 +471,63 @@ class _OviAppState extends State<OviApp> {
     super.dispose();
   }
 
+  Widget _framed(Widget navigator) =>
+      OfflineTrustFrame(controller: _offlineTrust, child: navigator);
+
   @override
   Widget build(BuildContext context) {
+    Widget app = _buildApp(context);
+    app = PendingReviewScope(
+      service: widget.pendingReviewService ?? _apiPendingReviewService,
+      operations: _pendingReviewOperations,
+      evidenceSource: widget.evidenceSource,
+      child: app,
+    );
+    app = PendingHealthCapturesScope(
+      captures: _pendingHealthCaptures,
+      child: app,
+    );
+    app = HealthServiceScope(
+      service: widget.healthService ?? _apiHealthService,
+      child: app,
+    );
+    app = PendingAnimalRegistrationsScope(
+      registrations: _pendingAnimalRegistrations,
+      child: app,
+    );
+    app = AnimalServiceScope(
+      service: widget.animalService ?? _apiAnimalService,
+      child: app,
+    );
+    app = PendingPeopleOperationsScope(
+      operations: _pendingPeopleOperations,
+      child: app,
+    );
+    app = PeopleServiceScope(
+      service: widget.peopleService ?? _apiPeopleService,
+      child: app,
+    );
+    app = AffiliationScope(
+      service: widget.affiliationService ?? _apiAffiliationService,
+      writes: _pendingAffiliationWrites,
+      termsVersion:
+          normalizeTermsVersion(widget.affiliationTermsVersion) ??
+          affiliationTermsVersionFromEnvironment(),
+      child: app,
+    );
+    app = RanchChangeNoticesScope(notices: _ranchChangeNotices, child: app);
+    app = PendingRanchCreationsScope(
+      creations: _pendingRanchCreations,
+      child: app,
+    );
+    app = RanchServiceScope(
+      service: widget.ranchService ?? _apiRanchService,
+      child: app,
+    );
+    return ConflictScope(center: _conflicts, child: app);
+  }
+
+  Widget _buildApp(BuildContext context) {
     return SessionScope(
       controller: _session,
       child: LocalStoreScope(
@@ -282,12 +555,13 @@ class _OviAppState extends State<OviApp> {
                 localizationsDelegates: GlobalMaterialLocalizations.delegates,
                 theme: buildOviTheme(),
                 builder: (context, navigator) {
-                  if (!_navigation.hasSession) return navigator!;
+                  if (!_navigation.hasSession || _navigation.isAccountOnly) {
+                    return _framed(navigator!);
+                  }
                   final identity = _navigation.identity;
                   final permission = _navigation.shellPermission;
                   if (identity == null || permission == null) {
-                    return OfflineAccessBlockedPage(
-                      status: OfflineAccessStatus.unverifiable,
+                    return _UnverifiableAccess(
                       onReconnect: identity != null && _deliveryApi != null
                           ? _reconnect
                           : null,
@@ -303,18 +577,60 @@ class _OviAppState extends State<OviApp> {
                     onReconnect: _deliveryApi != null ? _reconnect : null,
                     contentBuilder: (_) => SessionNavigationScope(
                       coordinator: _navigation,
-                      child: navigator!,
+                      child: _framed(navigator!),
                     ),
                   );
                 },
                 home: widget.requireSignIn && !_navigation.hasSession
                     ? const AuthPage.signIn()
+                    : _navigation.isAccountOnly
+                    ? const AccountOnlyShell()
                     : AppShell(destinations: widget.destinations),
               );
             },
           ),
         ),
       ),
+    ).withQueueSync(_queueSync);
+  }
+}
+
+/// «Acceso offline no disponible» para una sesión con vínculos y sin
+/// autorización offline que verificar.
+///
+/// Es donde queda la cuenta que acaba de crear un rancho mientras ese rancho
+/// no tenga autorización offline (API-028). La confirmación del alta, con su
+/// advertencia de coincidencia si la hubo, se muestra aquí: de otro modo la
+/// persona no sabría que el rancho se creó y podría capturarlo de nuevo. Usa
+/// el texto del aviso para este caso ([RanchChangeNotice.withoutAccess]),
+/// que no dice que ya trabaja en el rancho; un aviso sin ese texto (un
+/// cambio de rancho) no se muestra. El aviso solo informa; no monta
+/// contenido de ningún rancho ni concede permisos. Sigue pendiente hasta que
+/// la persona lo descarta, así que si después hay acceso, el inicio todavía
+/// lo entrega.
+class _UnverifiableAccess extends StatefulWidget {
+  const _UnverifiableAccess({this.onReconnect});
+  final VoidCallback? onReconnect;
+
+  @override
+  State<_UnverifiableAccess> createState() => _UnverifiableAccessState();
+}
+
+class _UnverifiableAccessState extends State<_UnverifiableAccess> {
+  @override
+  Widget build(BuildContext context) {
+    final notices = RanchChangeNoticesScope.maybeOf(context);
+    final notice = notices?.peek();
+    return OfflineAccessBlockedPage(
+      status: OfflineAccessStatus.unverifiable,
+      onReconnect: widget.onReconnect,
+      notice: notice == null || notice.withoutAccess == null
+          ? null
+          : RanchChangeNoticePanel(
+              notice: notice,
+              withoutAccess: true,
+              onDismiss: () => setState(() => notices!.withdraw(notice)),
+            ),
     );
   }
 }

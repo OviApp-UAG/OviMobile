@@ -8,14 +8,21 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:ovimobile/affiliations/affiliation_service.dart';
 import 'package:ovimobile/app.dart';
 import 'package:ovimobile/config/api_config.dart';
+import 'package:ovimobile/features/animals/animal_service.dart';
+import 'package:ovimobile/people/people_service.dart';
+import 'package:ovimobile/ranches/ranch_service.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 import 'package:ovimobile/session/session_navigation_coordinator.dart';
 import 'package:ovimobile/session/session_protection_ports.dart';
 import 'package:ovimobile/storage/local_store.dart';
 import 'package:ovimobile/storage/local_store_failure.dart';
+import 'package:ovimobile/storage/pending_intent_store.dart';
+
+import 'pending_intent_fakes.dart';
 
 const testBaseUrl = 'https://api-prueba.example.test';
 
@@ -109,6 +116,13 @@ Future<void> pumpOviApp(
   http.Client? client,
   SessionController? session,
   LocalStoreOpenFn? openLocalStore,
+  RanchService? ranchService,
+  AnimalService? animalService,
+  PeopleService? peopleService,
+  AffiliationService? affiliationService,
+  String? affiliationTermsVersion,
+  PendingIntentStore? pendingIntentStore,
+  SessionNavigationDependencies? sessionNavigation,
 }) async {
   await tester.pumpWidget(
     OviApp(
@@ -117,13 +131,25 @@ Future<void> pumpOviApp(
       httpClient: client ?? healthyClient(),
       sessionController: session,
       openLocalStore: openLocalStore ?? neverOpensLocalStore,
-      sessionNavigation: session == null
-          ? null
-          : testSessionNavigation(session),
+      ranchService: ranchService,
+      animalService: animalService,
+      peopleService: peopleService,
+      affiliationService: affiliationService,
+      affiliationTermsVersion: affiliationTermsVersion,
+      // Sin plugins nativos: el almacén seguro real no existe en el host.
+      pendingIntentStore: pendingIntentStore ?? MemoryPendingIntentStore(),
+      sessionNavigation:
+          sessionNavigation ??
+          (session == null ? null : testSessionNavigation(session)),
     ),
   );
   await tester.pumpAndSettle();
-  if (session?.state is ActiveSession) await unlockTestSession(tester);
+  // Una cuenta sin vínculos queda en el área de cuenta, fuera de la puerta
+  // de protección: no hay nada que desbloquear.
+  final state = session?.state;
+  if (state is ActiveSession && state.memberships.isNotEmpty) {
+    await unlockTestSession(tester);
+  }
 }
 
 Future<void> unlockTestSession(WidgetTester tester) async {
@@ -131,13 +157,21 @@ Future<void> unlockTestSession(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// Dependencias de protección de sesión para pruebas. La autorización offline
+/// cubre los ranchos de la sesión en el momento de leerla; [membershipAllows]
+/// decide qué vínculos admite (por omisión, los que tienen permisos) y
+/// [clock] permite avanzar el tiempo (por omisión, siempre en cero, con el
+/// arranque `fixture`).
 SessionNavigationDependencies testSessionNavigation(
-  SessionController session,
-) => SessionNavigationDependencies(
+  SessionController session, {
+  bool Function(RanchMembership, OfflinePermission)? membershipAllows,
+  MonotonicClock clock = const _FixtureClock(),
+}) => SessionNavigationDependencies(
   deviceId: 'test-device',
-  clock: const _FixtureClock(),
+  clock: clock,
   unlockProvider: const _FixtureUnlock(),
-  membershipAllows: (membership, _) => membership.permissions.isNotEmpty,
+  membershipAllows:
+      membershipAllows ?? (membership, _) => membership.permissions.isNotEmpty,
   readAuthorization: (identity) async {
     final state = session.state;
     if (state is! ActiveSession || state.account.id != identity.accountId) {

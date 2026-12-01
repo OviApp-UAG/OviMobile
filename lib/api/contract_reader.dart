@@ -87,6 +87,7 @@ ApiResult readContractResponse({
       data: decoded['data'],
       hasBody: true,
       requestId: metaRequestId,
+      meta: Map.unmodifiable(meta),
       receipt: _readReceipt(meta, statusCode),
     );
   }
@@ -134,9 +135,34 @@ final _utcInstant = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$');
 
 ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
   if (!meta.containsKey('receipt')) return const ApiReceiptAbsent();
-  const malformed = ApiReceiptMalformed();
-  final raw = meta['receipt'];
-  if (raw is! Map<String, Object?>) return malformed;
+  // La consulta de un acuse ya guardado responde 200 con su estado registrado.
+  return readReceiptObject(
+        meta['receipt'],
+        statusOf: (status) => switch ((statusCode, status)) {
+          (200 || 201, 'CONFIRMED') => ApiReceiptStatus.confirmed,
+          (200 || 201, 'EVIDENCE_PENDING') => ApiReceiptStatus.evidencePending,
+          (200 || 202, 'UNDER_REVIEW') => ApiReceiptStatus.underReview,
+          (200 || 409, 'CONFLICT') => ApiReceiptStatus.conflict,
+          (200 || 400 || 403 || 413 || 415, 'REJECTED') =>
+            ApiReceiptStatus.rejected,
+          _ => null,
+        },
+      ) ??
+      const ApiReceiptMalformed();
+}
+
+/// Lee la base común de un Acuse de ADR-005 (`operation_id`, `status`,
+/// `received_at`, `resource_id` y `resource_version`), venga en
+/// `meta.receipt` de una entrega o en `data` de la consulta
+/// `GET sync/operations/{operation_id}/`.
+///
+/// [statusOf] traduce el código de estado y devuelve `null` si no se admite
+/// en ese contexto. Devuelve `null` si el objeto no cumple el contrato.
+ApiReceipt? readReceiptObject(
+  Object? raw, {
+  required ApiReceiptStatus? Function(Object? status) statusOf,
+}) {
+  if (raw is! Map<String, Object?>) return null;
   final operation = raw['operation_id'];
   final instant = raw['received_at'];
   final resource = raw['resource_id'];
@@ -155,15 +181,15 @@ ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
             'purge_local_copy',
           }.contains(key),
         )) {
-      return malformed;
+      return null;
     }
   }
   final refs = <String, String>{};
   if (raw.containsKey('client_refs')) {
     final children = raw['client_refs'];
-    if (children is! List<Object?>) return malformed;
+    if (children is! List<Object?>) return null;
     for (final item in children) {
-      if (item is! Map<String, Object?>) return malformed;
+      if (item is! Map<String, Object?>) return null;
       final ref = item['client_ref'];
       final animal = item['animal_id'];
       if (ref is! String ||
@@ -172,7 +198,7 @@ ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
           !_uuid.hasMatch(animal) ||
           refs.containsKey(ref) ||
           refs.containsValue(animal)) {
-        return malformed;
+        return null;
       }
       refs[ref] = animal;
     }
@@ -185,22 +211,15 @@ ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
       (resource != null &&
           (resource is! String || !_uuid.hasMatch(resource))) ||
       (version != null && (version is! int || version <= 0))) {
-    return malformed;
+    return null;
   }
   final receivedAt = DateTime.tryParse(instant);
   if (receivedAt == null ||
       !receivedAt.toIso8601String().startsWith(instant.substring(0, 19))) {
-    return malformed;
+    return null;
   }
-  final status = switch ((statusCode, raw['status'])) {
-    (200 || 201, 'CONFIRMED') => ApiReceiptStatus.confirmed,
-    (200 || 201, 'EVIDENCE_PENDING') => ApiReceiptStatus.evidencePending,
-    (200 || 202, 'UNDER_REVIEW') => ApiReceiptStatus.underReview,
-    (200 || 409, 'CONFLICT') => ApiReceiptStatus.conflict,
-    (200 || 400 || 403 || 415 || 413, 'REJECTED') => ApiReceiptStatus.rejected,
-    _ => null,
-  };
-  if (status == null) return malformed;
+  final status = statusOf(raw['status']);
+  if (status == null) return null;
 
   // ADR-005 can omit resource fields on the restricted channel.
   return ApiReceipt(
@@ -213,6 +232,22 @@ ApiReceiptMetadata _readReceipt(Map<String, Object?> meta, int statusCode) {
     clientRefs: Map.unmodifiable(refs),
   );
 }
+
+/// Lee un objeto `error` de ADR-002 (`code`, `message`, `details`).
+/// Devuelve `null` si no cumple el contrato.
+({String code, String message, List<ApiErrorDetail> details})? readErrorObject(
+  Object? raw,
+) {
+  if (raw is! Map<String, Object?>) return null;
+  final code = _nonEmpty(raw['code']);
+  final message = _nonEmpty(raw['message']);
+  final details = _readDetails(raw['details']);
+  if (code == null || message == null || details == null) return null;
+  return (code: code, message: message, details: details);
+}
+
+/// Indica si [value] tiene la forma de un `operation_id` (UUID versión 4).
+bool isOperationId(String value) => _operationUuid.hasMatch(value);
 
 /// Devuelve `null` si `details` no es una lista de incidencias válidas.
 List<ApiErrorDetail>? _readDetails(Object? raw) {

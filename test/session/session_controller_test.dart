@@ -118,6 +118,202 @@ void main() {
       expect(controller.state, isA<NoSession>());
     });
 
+    group('addMembership', () {
+      const newRanch = Ranch(
+        id: 'rancho-ficticio-nuevo',
+        name: 'Rancho Ficticio Nuevo',
+      );
+
+      test('sin sesión devuelve false y no cambia nada', () {
+        final controller = SessionController();
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+        expect(
+          controller.addMembership(
+            membership(newRanch),
+            accountId: fakeAccount.id,
+            activate: true,
+          ),
+          isFalse,
+        );
+        expect(controller.state, isA<NoSession>());
+        expect(notifications, 0);
+      });
+
+      test('agrega sin activar: el rancho activo y permisos no cambian', () {
+        final controller = SessionController()
+          ..establish(
+            account: fakeAccount,
+            memberships: [
+              membership(ranchOne, permissions: {'PERMISO_A'}),
+            ],
+          );
+        final before = controller.state as ActiveSession;
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+
+        expect(
+          controller.addMembership(
+            membership(newRanch, permissions: {'PERMISO_NUEVO'}),
+            accountId: fakeAccount.id,
+          ),
+          isTrue,
+        );
+        final state = controller.state as ActiveSession;
+        expect(state.account, before.account);
+        expect(state.memberships.map((m) => m.ranch), [ranchOne, newRanch]);
+        expect(state.activeRanch, ranchOne);
+        expect(state.effectivePermissions, {'PERMISO_A'});
+        expect(notifications, 1);
+      });
+
+      test('al activar el rancho nuevo no queda ningún permiso del '
+          'anterior', () {
+        final controller = SessionController()
+          ..establish(
+            account: fakeAccount,
+            memberships: [
+              membership(ranchOne, permissions: {'PERMISO_A', 'PERMISO_COMUN'}),
+            ],
+          );
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+
+        expect(
+          controller.addMembership(
+            membership(newRanch, permissions: {'PERMISO_COMUN', 'PERMISO_N'}),
+            accountId: fakeAccount.id,
+            activate: true,
+          ),
+          isTrue,
+        );
+        final state = controller.state as ActiveSession;
+        expect(state.activeRanch, newRanch);
+        expect(state.effectivePermissions, {'PERMISO_COMUN', 'PERMISO_N'});
+        expect(state.effectivePermissions, isNot(contains('PERMISO_A')));
+        expect(notifications, 1);
+
+        // Volver al rancho anterior recupera solo sus propios permisos.
+        controller.selectRanch(ranchOne.id);
+        expect((controller.state as ActiveSession).effectivePermissions, {
+          'PERMISO_A',
+          'PERMISO_COMUN',
+        });
+      });
+
+      test('vínculo nuevo sin concesiones deja el rancho activo sin '
+          'permisos', () {
+        final controller = SessionController()
+          ..establish(
+            account: fakeAccount,
+            memberships: [
+              membership(ranchOne, permissions: {'PERMISO_A'}),
+            ],
+          );
+        controller.addMembership(
+          membership(newRanch, permissions: const {}),
+          accountId: fakeAccount.id,
+          activate: true,
+        );
+        expect(
+          (controller.state as ActiveSession).effectivePermissions,
+          isEmpty,
+        );
+      });
+
+      test('activa aunque antes no hubiera rancho activo', () {
+        final controller = twoRanchSession();
+        expect(
+          controller.addMembership(
+            membership(newRanch),
+            accountId: fakeAccount.id,
+            activate: true,
+          ),
+          isTrue,
+        );
+        final state = controller.state as ActiveSession;
+        expect(state.activeRanch, newRanch);
+        expect(state.memberships, hasLength(3));
+      });
+
+      test('un vínculo revocado no se incorpora', () {
+        final controller = twoRanchSession()..selectRanch(ranchOne.id);
+        final before = controller.state;
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+        expect(
+          controller.addMembership(
+            membership(newRanch, status: MembershipStatus.revoked),
+            accountId: fakeAccount.id,
+            activate: true,
+          ),
+          isFalse,
+        );
+        expect(identical(controller.state, before), isTrue);
+        expect(notifications, 0);
+      });
+
+      test('un rancho ya vinculado no se duplica ni se sustituye', () {
+        final controller = twoRanchSession()..selectRanch(ranchTwo.id);
+        final before = controller.state as ActiveSession;
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+        expect(
+          controller.addMembership(
+            membership(
+              ranchOne,
+              profile: 'OWNER',
+              permissions: {'PERMISO_AMPLIADO'},
+            ),
+            accountId: fakeAccount.id,
+            activate: true,
+          ),
+          isFalse,
+        );
+        final state = controller.state as ActiveSession;
+        expect(identical(state, before), isTrue);
+        expect(state.activeRanch, ranchTwo);
+        expect(state.memberships, hasLength(2));
+        expect(
+          state.memberships
+              .firstWhere((m) => m.ranch.id == ranchOne.id)
+              .permissions,
+          {'PERMISO_PRUEBA_A'},
+        );
+        expect(notifications, 0);
+      });
+
+      test('si la cuenta en sesión no es la que creó el rancho, no cambia '
+          'nada', () {
+        // La sesión cambió de cuenta mientras se creaba el rancho.
+        final controller = twoRanchSession(account: longAccount)
+          ..selectRanch(ranchOne.id);
+        final before = controller.state;
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+        expect(
+          controller.addMembership(
+            membership(newRanch),
+            accountId: fakeAccount.id,
+            activate: true,
+          ),
+          isFalse,
+        );
+        expect(identical(controller.state, before), isTrue);
+        expect(notifications, 0);
+      });
+
+      test('la lista resultante sigue sin poder modificarse', () {
+        final controller = twoRanchSession()
+          ..addMembership(membership(newRanch), accountId: fakeAccount.id);
+        final state = controller.state as ActiveSession;
+        expect(
+          () => state.memberships.add(membership(foreignRanch)),
+          throwsUnsupportedError,
+        );
+      });
+    });
+
     test('las listas expuestas no se pueden modificar', () {
       final state = twoRanchSession().state as ActiveSession;
       expect(

@@ -127,6 +127,16 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     _lifecycleChanges.notifyListeners();
   }
 
+  /// An active account with no active membership. It has no ranch whose
+  /// records could be shown, so the host may present the online account area
+  /// (create a ranch, RF-02) outside the protection gate. This grants no
+  /// offline permission: [shellPermission], [localStoreAccess] and
+  /// [canAccess] stay closed.
+  bool get isAccountOnly {
+    final session = _session.state;
+    return session is ActiveSession && session.memberships.isEmpty;
+  }
+
   OfflineIdentity? get identity {
     final session = _session.state;
     final deviceId = _dependencies?.deviceId;
