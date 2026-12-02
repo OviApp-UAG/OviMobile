@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/connection_status.dart';
 import '../api/user_messages.dart';
+import '../features/commercial/commercial_page.dart';
 import '../ui/status_views.dart';
 
 /// Texto de bienvenida de la pantalla de inicio.
@@ -25,6 +26,8 @@ class HomePage extends StatelessWidget {
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
+        const SizedBox(height: 20),
+        const CommercialEntryButton(),
         const SizedBox(height: 20),
         const Divider(height: 1),
         const SizedBox(height: 16),

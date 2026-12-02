@@ -11,6 +11,7 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Contexto de cuenta y rancho (`SessionController`): solo se puede activar un rancho de los vínculos activos de la cuenta y los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho no se arrastran los anteriores (reglas de negocio 2.1 y ADR-004).
 - Cliente de OviAPI con lector común del contrato (ADR-001 y ADR-002). Distingue éxito, error normalizado, error de transporte (sin red o tiempo agotado) y respuesta fuera de contrato (HTML, JSON no reconocido, cuerpo ausente, o encabezado `X-Request-ID` ausente o distinto de `meta.request_id`). Conserva `request_id`, tolera campos nuevos y nunca decide por el texto de `message`.
 - En Inicio, estado de conexión con el servidor mediante `GET /api/v1/health/`: comprobando, disponible, sin configurar o con fallo, con botón «Reintentar». La comprobación se hace una vez al abrir y luego solo a petición; no reintenta por su cuenta.
+- Ofertas comerciales (MOB-041/RF-21): acceso desde Inicio y Cuenta y rancho, publicación confirmada en línea, precio en MXN o «A consultar», visibilidad y campos públicos elegidos, reserva sin traspaso ni cobro y disponibilidad reflejada desde OviAPI. Reglas y límites: [`docs/MOB-041.md`](docs/MOB-041.md).
 - Mensajes en español de México que dicen qué ocurrió y qué hacer, sin códigos técnicos. Si hay `request_id`, aparece solo como «Referencia para soporte», en texto secundario.
 - Interfaz fija en español de México (`es-MX`), incluidas las etiquetas propias de Material que leen los lectores de pantalla.
 - Tema Material 3 con el verde de marca `0xFF395C4B`, botones de al menos 48 px lógicos y avisos con texto e icono, no solo color.
@@ -512,6 +513,9 @@ lib/features/animals/           Animales (MOB-010): validación, modelos y
                                 catálogos, borrador del alta, puerto
                                 AnimalService, conexión con OviAPI, altas en
                                 duda, lista, ficha y alta
+lib/features/commercial/        Ofertas comerciales (MOB-041): modelos,
+                                servicio API-054, privacidad, publicación,
+                                gestión y disponibilidad
 lib/features/health/            Sanidad (MOB-025): modelos y validación, puerto
                                 HealthService, conexión con OviAPI, capturas
                                 pendientes, formulario, revisión y «Sanidad»
@@ -545,6 +549,8 @@ test/features/animals/          Pruebas de validación, modelos, borrador,
 test/features/health/           Pruebas de MOB-025: validación, contenido del
                                 contrato, respuestas simuladas de OviAPI y
                                 acuse antes de reenviar
+test/features/commercial/      Pruebas de MOB-041: contrato API, privacidad,
+                                confirmación en línea y reglas de reserva/cierre
 test/storage/                   Pruebas de migraciones, repositorios,
                                 separación por cuenta, controlador y
                                 resistencia a reintentos y cierres abruptos
@@ -568,6 +574,8 @@ tool/src/device_guard.dart      Protección compartida: no tocar un dispositivo
 docs/VERIFICACIONES.md          Comprobaciones, evidencia y dispositivos ensayados
 docs/MOB-008.md                 Personas, invitaciones y permisos: reglas,
                                 rutas, diferencias con el contrato y límites
+docs/MOB-041.md                 Ofertas comerciales: confirmación, privacidad,
+                                disponibilidad, reserva e integración MOB-037
 docs/evidencia/                 Evidencia conservada de los ensayos
 .github/workflows/              Verificación automática en cada Pull Request
 android/                        Proyecto nativo, Android 10+, wrappers de Gradle,

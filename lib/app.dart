@@ -20,6 +20,9 @@ import 'conflicts/conflict_scope.dart';
 import 'features/animals/animal_service.dart';
 import 'features/animals/api_animal_service.dart';
 import 'features/animals/pending_animal_registrations.dart';
+import 'features/commercial/api_commercial_service.dart';
+import 'features/commercial/commercial_scope.dart';
+import 'features/commercial/commercial_service.dart';
 import 'features/evidence/evidence_source.dart';
 import 'features/health/api_health_service.dart';
 import 'features/health/health_service.dart';
@@ -79,6 +82,7 @@ class OviApp extends StatefulWidget {
     this.animalService,
     this.peopleService,
     this.healthService,
+    this.commercialService,
     this.affiliationService,
     this.affiliationTermsVersion,
     this.pendingReviewService,
@@ -117,6 +121,7 @@ class OviApp extends StatefulWidget {
   /// servicio y «Animales» lo explica.
   final AnimalService? animalService;
   final HealthService? healthService;
+  final CommercialService? commercialService;
   final PeopleService? peopleService;
   final AffiliationService? affiliationService;
   final String? affiliationTermsVersion;
@@ -178,6 +183,7 @@ class _OviAppState extends State<OviApp> {
   final PendingAnimalRegistrations _pendingAnimalRegistrations =
       PendingAnimalRegistrations();
   AnimalService? _apiAnimalService;
+  CommercialService? _apiCommercialService;
   PeopleService? _apiPeopleService;
   HealthService? _apiHealthService;
   AffiliationService? _apiAffiliationService;
@@ -265,6 +271,7 @@ class _OviAppState extends State<OviApp> {
       _apiRanchService = ApiRanchService(businessApi, receipts: receipts);
       _apiPeopleService = ApiPeopleService(businessApi, receipts: receipts);
       _apiAnimalService = ApiAnimalService(businessApi, receipts: receipts);
+      _apiCommercialService = ApiCommercialService(businessApi);
       _apiHealthService = ApiHealthService(businessApi, receipts: receipts);
       _apiAffiliationService = ApiAffiliationService(
         businessApi,
@@ -497,6 +504,10 @@ class _OviAppState extends State<OviApp> {
     );
     app = AnimalServiceScope(
       service: widget.animalService ?? _apiAnimalService,
+      child: app,
+    );
+    app = CommercialServiceScope(
+      service: widget.commercialService ?? _apiCommercialService,
       child: app,
     );
     app = PendingPeopleOperationsScope(
