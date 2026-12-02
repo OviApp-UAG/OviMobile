@@ -15,6 +15,7 @@ final class ApiFinanceService implements FinanceService {
   final OperationReceiptLookup _receipts;
 
   String _entries(String ranchId) => 'ranches/$ranchId/financial-entries/';
+  String _periods(String ranchId) => 'ranches/$ranchId/financial-periods/';
 
   @override
   Future<FinanceResult> listEntries({required String ranchId}) async {
@@ -52,6 +53,170 @@ final class ApiFinanceService implements FinanceService {
       return FinanceLoaded(entries);
     }
     return _failed(result);
+  }
+
+  @override
+  Future<FinanceResult> cashReport({
+    required String ranchId,
+    required String from,
+    required String to,
+  }) async {
+    final result = await _client.get(
+      'ranches/$ranchId/reports/cash/?fecha_desde=$from&fecha_hasta=$to',
+    );
+    if (result is ApiSuccess) {
+      final report = FinanceCashReport.tryParse(result.data);
+      if (report != null) return FinanceCashLoaded(report);
+      return FinanceFailed(
+        message: const UserMessage(
+          title: 'No se pudo leer el informe de caja.',
+          action: 'Revisa el periodo y vuelve a intentarlo.',
+        ),
+        supportReference: result.requestId,
+      );
+    }
+    return _failed(result);
+  }
+
+  @override
+  Future<List<FinancePeriod>> periods({required String ranchId}) async {
+    final result = await _client.get(_periods(ranchId));
+    if (result is! ApiSuccess) return const [];
+    final raw = result.data;
+    final values = raw is List<Object?>
+        ? raw
+        : raw is Map<String, Object?> && raw['results'] is List<Object?>
+        ? raw['results'] as List<Object?>
+        : const <Object?>[];
+    return values
+        .map(FinancePeriod.tryParse)
+        .whereType<FinancePeriod>()
+        .toList();
+  }
+
+  @override
+  Future<FinanceOperationResult> feedBudget({
+    required String ranchId,
+    required FeedBudgetQuery query,
+  }) async {
+    final ids = query.animalIds.map(Uri.encodeComponent).join(',');
+    final result = await _client.get(
+      'ranches/$ranchId/reports/feed-budget/?formula_id=${Uri.encodeComponent(query.formulaId)}&formula_version=${query.formulaVersion}&animal_ids=$ids&fecha_desde=${_date(query.from)}&fecha_hasta=${_date(query.to)}',
+    );
+    if (result is ApiSuccess) {
+      return FinanceOperationResult(succeeded: true, data: result.data);
+    }
+    return FinanceOperationResult(
+      succeeded: false,
+      message: _failed(result).message.title,
+    );
+  }
+
+  @override
+  Future<FinanceOperationResult> preparePeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  }) => _periodAction(
+    ranchId,
+    period,
+    'prepare',
+    reason,
+    operationId,
+    includeVersion: false,
+  );
+
+  @override
+  Future<FinanceOperationResult> closePeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  }) => _periodAction(
+    ranchId,
+    period,
+    'close',
+    reason,
+    operationId,
+    includeVersion: true,
+  );
+
+  @override
+  Future<FinanceOperationResult> reopenPeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  }) => _periodAction(
+    ranchId,
+    period,
+    'reopen',
+    reason,
+    operationId,
+    includeVersion: true,
+  );
+
+  Future<FinanceOperationResult> _periodAction(
+    String ranchId,
+    FinancePeriod period,
+    String action,
+    String reason,
+    String operationId, {
+    required bool includeVersion,
+  }) async {
+    final result = await _client.post(
+      '${_periods(ranchId)}${period.id}/$action/',
+      body: {
+        'operation_id': operationId,
+        if (includeVersion) 'base_version': period.version,
+        'motivo': reason.trim(),
+      },
+    );
+    return result is ApiSuccess
+        ? FinanceOperationResult(succeeded: true, data: result.data)
+        : FinanceOperationResult(
+            succeeded: false,
+            message: _failed(result).message.title,
+          );
+  }
+
+  @override
+  Future<FinanceOperationResult> compensatingAdjustment({
+    required String ranchId,
+    required FinancePeriod period,
+    required String entryId,
+    required FinanceEntryDraft draft,
+    required String reason,
+    required String operationId,
+  }) async {
+    final validation = draft.validate();
+    if (validation != null) {
+      return FinanceOperationResult(succeeded: false, message: validation);
+    }
+    final result = await _client.post(
+      '${_entries(ranchId)}$entryId/adjustments/',
+      body: {
+        'operation_id': operationId,
+        'financial_period_id': period.id,
+        'motivo': reason.trim(),
+        'fecha_hecho': _date(draft.eventDate),
+        'tipo': draft.type == FinanceType.income ? 'INCOME' : 'EXPENSE',
+        'categoria_codigo': draft.category.code,
+        'descripcion': draft.description.trim(),
+        'importe_mxn': draft.amountMxn,
+        'estado_pago': draft.status == FinancePaymentState.paid
+            ? 'PAID'
+            : 'PENDING',
+        if (draft.paymentDate != null) 'fecha_pago': _date(draft.paymentDate!),
+      },
+    );
+    return result is ApiSuccess
+        ? FinanceOperationResult(succeeded: true, data: result.data)
+        : FinanceOperationResult(
+            succeeded: false,
+            message: _failed(result).message.title,
+          );
   }
 
   @override

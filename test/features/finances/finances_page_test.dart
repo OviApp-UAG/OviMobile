@@ -15,6 +15,15 @@ final class _Service implements FinanceService {
   DateTime? lastPaymentDate;
   String? lastPaymentReference;
   FinanceEntryDraft? lastDraft;
+  List<FinancePeriod> periodList = const [
+    FinancePeriod(
+      id: 'period-1',
+      period: '2026-11',
+      status: 'OPEN',
+      version: 1,
+    ),
+  ];
+  int budgetCalls = 0;
   @override
   Future<FinanceResult> listEntries({required String ranchId}) async {
     listCalls++;
@@ -70,9 +79,215 @@ final class _Service implements FinanceService {
   @override
   Future<ReceiptLookupResult> lookup(String operationId) async =>
       const ReceiptAbsent();
+  @override
+  Future<FinanceResult> cashReport({
+    required String ranchId,
+    required String from,
+    required String to,
+  }) async => const FinanceCashLoaded(
+    FinanceCashReport(
+      period: '2026-11',
+      scope: 'Rancho',
+      incomeCollectedMxn: 10000,
+      expensesPaidMxn: 4700,
+      availableBalanceMxn: 5300,
+    ),
+  );
+  @override
+  Future<List<FinancePeriod>> periods({required String ranchId}) async =>
+      periodList;
+  @override
+  Future<FinanceOperationResult> feedBudget({
+    required String ranchId,
+    required FeedBudgetQuery query,
+  }) async {
+    budgetCalls++;
+    return const FinanceOperationResult(
+      succeeded: true,
+      data: {'costo_previsto_mxn': 760.00},
+    );
+  }
+
+  @override
+  Future<FinanceOperationResult> preparePeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  }) async => const FinanceOperationResult(succeeded: true);
+  @override
+  Future<FinanceOperationResult> closePeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  }) async => const FinanceOperationResult(succeeded: true);
+  @override
+  Future<FinanceOperationResult> reopenPeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  }) async => const FinanceOperationResult(succeeded: true);
+  @override
+  Future<FinanceOperationResult> compensatingAdjustment({
+    required String ranchId,
+    required FinancePeriod period,
+    required String entryId,
+    required FinanceEntryDraft draft,
+    required String reason,
+    required String operationId,
+  }) async => const FinanceOperationResult(succeeded: true);
+}
+
+void _useTallViewport(WidgetTester tester) {
+  tester.view.physicalSize = const Size(800, 2400);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
 }
 
 void main() {
+  testWidgets('encargado can prepare but cannot definitively close', (
+    tester,
+  ) async {
+    _useTallViewport(tester);
+    final service = _Service();
+    final session = SessionController()
+      ..establish(
+        account: const Account(id: 'account-a', name: 'A'),
+        memberships: [
+          RanchMembership(
+            ranch: const Ranch(id: 'ranch-a', name: 'Rancho A'),
+            profile: 'WORKER',
+            permissions: const [
+              'finance.view',
+              'finance.capture',
+              'finance.close',
+            ],
+            status: MembershipStatus.active,
+          ),
+        ],
+      );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SessionScope(
+          controller: session,
+          child: FinanceServiceScope(
+            service: service,
+            child: const FinancesPage(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Preparar / revisar'), findsOneWidget);
+    expect(find.text('Cerrar definitivamente'), findsNothing);
+  });
+
+  testWidgets('owner without a live connection cannot close or reopen', (
+    tester,
+  ) async {
+    _useTallViewport(tester);
+    final service = _Service();
+    service.periodList = const [
+      FinancePeriod(
+        id: 'period-1',
+        period: '2026-11',
+        status: 'CLOSED',
+        version: 2,
+      ),
+    ];
+    final session = SessionController()
+      ..establish(
+        account: const Account(id: 'account-a', name: 'A'),
+        memberships: [
+          RanchMembership(
+            ranch: const Ranch(id: 'ranch-a', name: 'Rancho A'),
+            profile: 'OWNER',
+            permissions: const ['finance.view', 'finance.close'],
+            status: MembershipStatus.active,
+          ),
+        ],
+      );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SessionScope(
+          controller: session,
+          child: FinanceServiceScope(
+            service: service,
+            child: const FinancesPage(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Cerrar definitivamente'), findsNothing);
+    expect(find.text('Autorizar reapertura'), findsNothing);
+    expect(
+      find.text('Cierre, reapertura y ajustes requieren conexión con OviAPI.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('renders the 760 MXN feed amount as a scoped forecast', (
+    tester,
+  ) async {
+    _useTallViewport(tester);
+    final service = _Service();
+    final session = SessionController()
+      ..establish(
+        account: const Account(id: 'account-a', name: 'A'),
+        memberships: [
+          RanchMembership(
+            ranch: const Ranch(id: 'ranch-a', name: 'Rancho A'),
+            profile: 'OWNER',
+            permissions: const ['finance.view'],
+            status: MembershipStatus.active,
+          ),
+        ],
+      );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SessionScope(
+          controller: session,
+          child: FinanceServiceScope(
+            service: service,
+            child: const FinancesPage(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Consultar alimento previsto'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'ID de fórmula'),
+      'formula-a',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'IDs de animales separados por coma'),
+      'animal-1, animal-2',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Desde (AAAA-MM-DD)'),
+      '2026-11-04',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Hasta (AAAA-MM-DD)'),
+      '2026-11-08',
+    );
+    await tester.tap(find.text('Consultar'));
+    await tester.pumpAndSettle();
+    expect(service.budgetCalls, 1);
+    expect(find.textContaining('760.00 MXN'), findsOneWidget);
+    expect(find.textContaining('2026-11-04 a 2026-11-08'), findsOneWidget);
+    expect(
+      find.textContaining('alcance: rancho, 2 animales seleccionados'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('no consumo ni pago observado'), findsOneWidget);
+  });
+
   testWidgets(
     'blocks users without finance.view without loading or exposing amounts',
     (tester) async {
@@ -137,6 +352,18 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.textContaining('5300.00'), findsOneWidget);
+      expect(find.textContaining('no es utilidad neta'), findsWidgets);
+      expect(
+        find.text('Caja · periodo 2026-11 · alcance: Rancho'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('alcance: Rancho'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Registrar cobro, pago o compromiso'),
+        180,
+        scrollable: find.byType(Scrollable).last,
+      );
       await tester.tap(find.text('Registrar cobro, pago o compromiso'));
       await tester.pumpAndSettle();
       await tester.tap(find.byType(DropdownButtonFormField<FinanceCategory>));
@@ -225,9 +452,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).last, const Offset(0, -800));
+      await tester.pumpAndSettle();
       expect(find.text('Cobro A'), findsOneWidget);
       expect(find.text('Cobro B'), findsNothing);
       session.selectRanch('ranch-b');
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).last, const Offset(0, -800));
       await tester.pumpAndSettle();
       expect(find.text('Cobro A'), findsNothing);
       expect(find.text('Cobro B'), findsOneWidget);
@@ -279,6 +510,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Propuesta de venta'),
+        180,
+        scrollable: find.byType(Scrollable).last,
+      );
       expect(find.text('Propuesta de venta'), findsOneWidget);
       await tester.tap(find.text('Confirmar cobro'));
       await tester.pumpAndSettle();

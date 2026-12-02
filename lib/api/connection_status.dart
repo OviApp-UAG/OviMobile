@@ -105,4 +105,7 @@ class ConnectionScope extends InheritedNotifier<ConnectionController> {
     assert(scope != null, 'No hay un ConnectionScope en el árbol.');
     return scope!.notifier!;
   }
+
+  static ConnectionController? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ConnectionScope>()?.notifier;
 }

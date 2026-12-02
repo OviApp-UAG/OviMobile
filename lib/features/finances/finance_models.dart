@@ -54,6 +54,7 @@ final class FinanceEntry {
     this.receiptId,
     this.originSaleId,
     this.isProposal = false,
+    this.allocations = const [],
   });
 
   final String id;
@@ -71,6 +72,7 @@ final class FinanceEntry {
   final String? receiptId;
   final String? originSaleId;
   final bool isProposal;
+  final List<FinanceAllocation> allocations;
 
   String get statusLabel => switch (paymentState) {
     FinancePaymentState.pending => 'Pendiente',
@@ -121,6 +123,23 @@ final class FinanceEntry {
         (state == FinancePaymentState.paid && paymentDate == null)) {
       return null;
     }
+    final rawAllocations = value['reparto'];
+    final allocations = <FinanceAllocation>[];
+    if (rawAllocations is Map<String, Object?> &&
+        rawAllocations['miembros'] is List<Object?>) {
+      for (final member in rawAllocations['miembros'] as List<Object?>) {
+        if (member is! Map<String, Object?>) continue;
+        final amount = _number(member['importe_mxn']);
+        if (amount == null) continue;
+        allocations.add(
+          FinanceAllocation(
+            label:
+                '${member['animal_id'] ?? member['lote_id'] ?? 'Asignación'}',
+            amountMxn: amount,
+          ),
+        );
+      }
+    }
     return FinanceEntry(
       id: id,
       ranchId: ranchId,
@@ -140,8 +159,143 @@ final class FinanceEntry {
           value['origin_sale_id'] as String? ?? value['movement_id'] as String?,
       isProposal:
           value['source'] == 'SALE_PROPOSAL' || value['es_propuesta'] == true,
+      allocations: allocations,
     );
   }
+}
+
+final class FinanceAllocation {
+  const FinanceAllocation({required this.label, required this.amountMxn});
+  final String label;
+  final double amountMxn;
+}
+
+/// Totales del informe de caja, conservando su periodo y alcance.
+final class FinanceCashReport {
+  const FinanceCashReport({
+    required this.period,
+    required this.scope,
+    required this.incomeCollectedMxn,
+    required this.expensesPaidMxn,
+    required this.availableBalanceMxn,
+    this.investmentMxn,
+    this.operatingExpensesMxn,
+    this.pendingCommitmentsMxn = 0,
+  });
+  final String period;
+  final String scope;
+  final double incomeCollectedMxn;
+  final double expensesPaidMxn;
+  final double availableBalanceMxn;
+  final double? investmentMxn;
+  final double? operatingExpensesMxn;
+  final double pendingCommitmentsMxn;
+
+  static FinanceCashReport? tryParse(Object? value) {
+    if (value is! Map<String, Object?>) return null;
+    final period = value['periodo'] ?? value['period'];
+    final scope = value['alcance'] ?? value['scope'];
+    final balance = _number(value['saldo_caja_mxn'] ?? value['saldo_mxn']);
+    final income = _number(
+      value['cobros_mxn'] ?? value['ingresos_cobrados_mxn'],
+    );
+    final expenses = _number(
+      value['pagos_mxn'] ?? value['egresos_pagados_mxn'],
+    );
+    if (period is! String ||
+        scope is! String ||
+        balance == null ||
+        income == null ||
+        expenses == null) {
+      return null;
+    }
+    return FinanceCashReport(
+      period: period,
+      scope: scope,
+      incomeCollectedMxn: income,
+      expensesPaidMxn: expenses,
+      availableBalanceMxn: balance,
+      investmentMxn: _number(
+        value['inversion_mxn'] ??
+            value['inversion_equipo_mxn'] ??
+            value['inversion_pagada_mxn'],
+      ),
+      operatingExpensesMxn: _number(
+        value['gastos_operativos_mxn'] ?? value['egresos_operativos_mxn'],
+      ),
+      pendingCommitmentsMxn: _number(value['compromisos_pendientes_mxn']) ?? 0,
+    );
+  }
+}
+
+final class FinancePeriod {
+  const FinancePeriod({
+    required this.id,
+    required this.period,
+    required this.status,
+    required this.version,
+  });
+  final String id;
+  final String period;
+  final String status;
+  final int version;
+  static FinancePeriod? tryParse(Object? value) {
+    if (value is! Map<String, Object?> ||
+        value['id'] is! String ||
+        value['periodo'] is! String ||
+        value['status'] is! String ||
+        value['version'] is! int) {
+      return null;
+    }
+    return FinancePeriod(
+      id: value['id'] as String,
+      period: value['periodo'] as String,
+      status: value['status'] as String,
+      version: value['version'] as int,
+    );
+  }
+}
+
+final class FeedBudgetQuery {
+  const FeedBudgetQuery({
+    required this.formulaId,
+    required this.formulaVersion,
+    required this.animalIds,
+    required this.from,
+    required this.to,
+  });
+  final String formulaId;
+  final int formulaVersion;
+  final List<String> animalIds;
+  final DateTime from;
+  final DateTime to;
+}
+
+final class FinanceOperationResult {
+  const FinanceOperationResult({
+    required this.succeeded,
+    this.message,
+    this.data,
+  });
+  final bool succeeded;
+  final String? message;
+  final Object? data;
+}
+
+final class FinanceCapabilities {
+  const FinanceCapabilities({
+    required this.profile,
+    required this.permissions,
+    required this.online,
+  });
+  final String profile;
+  final Set<String> permissions;
+  final bool online;
+  bool get canPrepare =>
+      profile == 'WORKER' && permissions.contains('finance.capture');
+  bool get canCloseOrAdjust =>
+      profile == 'OWNER' && permissions.contains('finance.close') && online;
+  bool get canPrepareNow => canPrepare && online;
 }
 
 double? _number(Object? value) => switch (value) {
@@ -202,6 +356,11 @@ final class FinanceLoaded extends FinanceResult {
   FinanceLoaded(Iterable<FinanceEntry> entries)
     : entries = List.unmodifiable(entries);
   final List<FinanceEntry> entries;
+}
+
+final class FinanceCashLoaded extends FinanceResult {
+  const FinanceCashLoaded(this.report);
+  final FinanceCashReport report;
 }
 
 final class FinanceFailed extends FinanceResult {

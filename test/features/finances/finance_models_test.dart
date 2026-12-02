@@ -2,6 +2,50 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/features/finances/finance_models.dart';
 
 void main() {
+  test('A-20 cash and planned feed remain distinct and scoped', () {
+    final report = FinanceCashReport.tryParse({
+      'periodo': '2026-11',
+      'alcance': 'Rancho',
+      'cobros_mxn': 10000.00,
+      'pagos_mxn': 4700.00,
+      'saldo_caja_mxn': 5300.00,
+      'inversion_mxn': 0,
+      'gastos_operativos_mxn': 4700.00,
+    });
+    expect(report, isNotNull);
+    expect(report!.availableBalanceMxn, 5300.00);
+    expect(report.period, '2026-11');
+    expect(report.scope, 'Rancho');
+    const plannedFeed = 2 * 7.60 * 10 * 5;
+    expect(plannedFeed, 760.00);
+    expect(report.availableBalanceMxn, isNot(plannedFeed));
+  });
+
+  test(
+    'role and connection capabilities gate close and compensating changes',
+    () {
+      const worker = FinanceCapabilities(
+        profile: 'WORKER',
+        permissions: {'finance.capture', 'finance.view'},
+        online: true,
+      );
+      expect(worker.canPrepare, isTrue);
+      expect(worker.canCloseOrAdjust, isFalse);
+      const ownerOffline = FinanceCapabilities(
+        profile: 'OWNER',
+        permissions: {'finance.close', 'finance.view'},
+        online: false,
+      );
+      expect(ownerOffline.canCloseOrAdjust, isFalse);
+      const ownerOnline = FinanceCapabilities(
+        profile: 'OWNER',
+        permissions: {'finance.close', 'finance.view'},
+        online: true,
+      );
+      expect(ownerOnline.canCloseOrAdjust, isTrue);
+    },
+  );
+
   group('FinanceEntryDraft', () {
     test('requires payment date only for a liquidated entry', () {
       final pending = FinanceEntryDraft(
