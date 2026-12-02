@@ -134,6 +134,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Nuevo borrador'), findsOneWidget);
     expect(find.text('Generar fichas'), findsNothing);
+    // El centro de conflictos lee la cola SQLite real al abrir el almacén;
+    // esa E/S termina fuera del reloj simulado y debe drenarse antes de cerrar.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pump();
     await tester.pumpWidget(const SizedBox());
   });
 
