@@ -19,6 +19,42 @@ abstract interface class FinanceService {
     required String operationId,
   });
   Future<ReceiptLookupResult> lookup(String operationId);
+  Future<FinanceResult> cashReport({
+    required String ranchId,
+    required String from,
+    required String to,
+  });
+  Future<List<FinancePeriod>> periods({required String ranchId});
+  Future<FinanceOperationResult> feedBudget({
+    required String ranchId,
+    required FeedBudgetQuery query,
+  });
+  Future<FinanceOperationResult> preparePeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  });
+  Future<FinanceOperationResult> closePeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  });
+  Future<FinanceOperationResult> reopenPeriod({
+    required String ranchId,
+    required FinancePeriod period,
+    required String reason,
+    required String operationId,
+  });
+  Future<FinanceOperationResult> compensatingAdjustment({
+    required String ranchId,
+    required FinancePeriod period,
+    required String entryId,
+    required FinanceEntryDraft draft,
+    required String reason,
+    required String operationId,
+  });
 }
 
 class FinanceServiceScope extends InheritedWidget {

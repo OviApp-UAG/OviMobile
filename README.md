@@ -138,9 +138,11 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 - `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
 - No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
 
-## Finanzas (MOB-038)
+## Finanzas (MOB-038 y MOB-039)
 
 El destino **Finanzas** consulta y captura movimientos del rancho activo en MXN con `finance.view` y `finance.manage`/`finance.capture`. Distingue compromisos pendientes de cobros y pagos reales, conserva fecha del hecho y fecha de pago, y permite registrar abonos sin exceder el saldo. Las propuestas originadas por ventas requieren confirmar manualmente el pago. Cada envío contiene una identidad de operación estable; los registros y las propuestas se filtran por `ranch_id`. Detalle, contrato y límites de la cola offline: [docs/MOB-038.md](docs/MOB-038.md).
+
+MOB-039 agrega consulta del informe de caja y periodos, repartos por miembro y presupuesto de alimento previsto. La pantalla muestra periodo y alcance, y separa saldo disponible, inversión, gastos operativos y alimento previsto; el saldo nunca se rotula como utilidad neta. El encargado financiero prepara/revisa; solo el perfil `OWNER` con `finance.close` y conexión disponible puede cerrar, reabrir o registrar un ajuste compensatorio idempotente. Los contratos, reglas y pruebas están en [docs/MOB-039.md](docs/MOB-039.md). Los cierres, reaperturas y ajustes no se encolan sin conexión.
 
 ## Animales (MOB-010)
 
