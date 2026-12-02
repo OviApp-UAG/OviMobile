@@ -14,6 +14,7 @@ import '../session/session_controller.dart';
 import '../session/session_models.dart';
 import '../ui/status_views.dart';
 import '../features/pending_reviews/pending_reviews_entry.dart';
+import '../features/commercial/commercial_page.dart';
 
 export '../ranches/ranch_change_notices.dart'
     show coincidenceMessage, coincidenceTitle;
@@ -409,6 +410,8 @@ class _SessionViewState extends State<_SessionView> {
           ),
           // Pendientes del rancho activo (MOB-018).
           const PendingReviewsEntry(),
+          const SizedBox(height: 12),
+          const CommercialEntryButton(),
         ],
         if (canCreate) ...[
           const SizedBox(height: 16),
