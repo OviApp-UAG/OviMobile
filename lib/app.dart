@@ -20,6 +20,9 @@ import 'conflicts/conflict_scope.dart';
 import 'features/animals/animal_service.dart';
 import 'features/animals/api_animal_service.dart';
 import 'features/animals/pending_animal_registrations.dart';
+import 'features/diets/api_diet_service.dart';
+import 'features/diets/diet_service.dart';
+import 'features/diets/pending_diet_writes.dart';
 import 'features/evidence/evidence_source.dart';
 import 'features/health/api_health_service.dart';
 import 'features/health/health_service.dart';
@@ -79,6 +82,7 @@ class OviApp extends StatefulWidget {
     this.animalService,
     this.peopleService,
     this.healthService,
+    this.dietService,
     this.affiliationService,
     this.affiliationTermsVersion,
     this.pendingReviewService,
@@ -117,6 +121,10 @@ class OviApp extends StatefulWidget {
   /// servicio y «Animales» lo explica.
   final AnimalService? animalService;
   final HealthService? healthService;
+
+  /// Servicio de perfiles y dietas (MOB-033). Si no se proporciona y la API
+  /// está configurada, se usa OviAPI.
+  final DietService? dietService;
   final PeopleService? peopleService;
   final AffiliationService? affiliationService;
   final String? affiliationTermsVersion;
@@ -180,6 +188,11 @@ class _OviAppState extends State<OviApp> {
   AnimalService? _apiAnimalService;
   PeopleService? _apiPeopleService;
   HealthService? _apiHealthService;
+  DietService? _apiDietService;
+
+  /// Validaciones y asignaciones de nutrición sin resultado conocido, por
+  /// cuenta y rancho (MOB-033).
+  late final PendingDietWrites _pendingDietWrites;
   AffiliationService? _apiAffiliationService;
   late final PendingAffiliationWrites _pendingAffiliationWrites;
   final PendingHealthCaptures _pendingHealthCaptures = PendingHealthCaptures();
@@ -220,6 +233,7 @@ class _OviAppState extends State<OviApp> {
     _pendingPeopleOperations = PendingPeopleOperations(store: intentStore);
     _pendingReviewOperations = PendingReviewOperations(store: intentStore);
     _pendingAffiliationWrites = PendingAffiliationWrites(store: intentStore);
+    _pendingDietWrites = PendingDietWrites(store: intentStore);
     _ranchChangeNotices = RanchChangeNotices(_session);
     _offlineTrust = OfflineTrustController(
       session: _session,
@@ -266,6 +280,7 @@ class _OviAppState extends State<OviApp> {
       _apiPeopleService = ApiPeopleService(businessApi, receipts: receipts);
       _apiAnimalService = ApiAnimalService(businessApi, receipts: receipts);
       _apiHealthService = ApiHealthService(businessApi, receipts: receipts);
+      _apiDietService = ApiDietService(businessApi, receipts: receipts);
       _apiAffiliationService = ApiAffiliationService(
         businessApi,
         receipts: receipts,
@@ -459,6 +474,7 @@ class _OviAppState extends State<OviApp> {
     _pendingReviewOperations.dispose();
     _pendingPeopleOperations.dispose();
     _pendingHealthCaptures.dispose();
+    _pendingDietWrites.dispose();
     _pendingAffiliationWrites.dispose();
     _offlineTrust.dispose();
     _ranchChangeNotices.dispose();
@@ -481,6 +497,11 @@ class _OviAppState extends State<OviApp> {
       service: widget.pendingReviewService ?? _apiPendingReviewService,
       operations: _pendingReviewOperations,
       evidenceSource: widget.evidenceSource,
+      child: app,
+    );
+    app = PendingDietWritesScope(writes: _pendingDietWrites, child: app);
+    app = DietServiceScope(
+      service: widget.dietService ?? _apiDietService,
       child: app,
     );
     app = PendingHealthCapturesScope(

@@ -245,6 +245,18 @@ Límites principales (todos en [docs/MOB-018.md](docs/MOB-018.md)):
 - **Las fotografías de los dos envíos de un posible duplicado no se pueden ver**, solo cuántas son.
 - **Sin integración probada:** las rutas de duplicados (API-027) y de archivos (API-020) están en ramas de OviAPI sin integrar, y la consulta de acuses (API-028) no existe en `testing`. Una interfaz con datos simulados no sustituye la integración aceptada.
 
+## Perfiles y dietas (MOB-033)
+
+«Animales» → **«Perfiles y dietas»** (`lib/features/diets/`). Parte móvil en línea de RF-09 (reglas 6.3; escenario A-19). El detalle —rutas, respuestas, estado del servidor, dudas y pruebas— está en [docs/MOB-033.md](docs/MOB-033.md).
+
+- **Revisar y validar en línea:** con `nutrition.validate`, un profesional valida una versión de perfil o de fórmula después de ver su fuente, vigencia, condición y límites; nada viene marcado y se confirma con motivo. Una fórmula solo se valida con su perfil destino validado y vigente y una evaluación del servidor que cumple todos sus límites; un dato no evaluable lo impide.
+- **Asignar solo dietas autorizadas:** por condición (participantes explícitos, uno por uno) o a un animal. Solo se ofrecen versiones validadas y vigentes con perfil validado; la asignación conserva la versión, la cantidad la escribe la persona y la aplicación no calcula raciones. Una dieta vigente de otra condición en las mismas fechas se advierte como condiciones que compiten sin perfil combinado validado y no se asigna.
+- **Cambios clínicos o de etapa:** una asignación pendiente de reevaluación se muestra con su cantidad registrada, sin proponer otra.
+- **ADR-005:** las acciones se guardan en el teléfono antes de enviarse (`PendingIntentStore`, entrada `diet_writes`); una en duda solo se reintenta consultando su acuse, y solo con 404 se reenvía la misma. Se ven solo con la misma cuenta y rancho. Funciones habilitadas por concesión, no por perfil, y bajo la puerta de sesión de MOB-006.
+- **No cambia el esquema de SQLite** (versión 3). Código en `lib/features/diets/`; doble de pruebas en `test/support/diet_fakes.dart`.
+
+Límite principal: **sin integración probada.** OviAPI `testing` no tiene todavía la validación ni las asignaciones (API-042) y su lista de perfiles no entrega fuente ni vigencia; se probó contra el contrato con un servicio simulado.
+
 ## Almacenamiento local
 
 Implementa la parte de dispositivo de RF-14, RNF-02 y RNF-07 (reglas de negocio 4.2–4.4, ADR-005 y ADR-007). Código en `lib/storage/`.
