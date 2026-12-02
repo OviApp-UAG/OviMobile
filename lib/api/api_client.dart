@@ -30,6 +30,14 @@ class ApiClient {
   final Duration timeout;
   final http.Client _httpClient;
 
+  /// Uses the same transport while obtaining credentials for a specific flow.
+  ApiClient withAccessTokenProvider(AccessTokenProvider provider) => ApiClient(
+    config: config,
+    httpClient: _httpClient,
+    timeout: timeout,
+    accessTokenProvider: provider,
+  );
+
   /// Pin one credential for an entire exchange, including receipt recovery.
   /// Clearing the session prevents any further authenticated requests.
   Future<ApiClient?> forDelivery(bool Function() isCurrent) async {
@@ -48,10 +56,15 @@ class ApiClient {
   }
 
   /// Consulta una ruta relativa a `/api/v1/`, por ejemplo `health/`.
-  Future<ApiResult> get(String relativePath) async {
+  Future<ApiResult> get(String relativePath, {bool Function()? canSend}) async {
     final request = http.Request('GET', _resolveRequest(relativePath))
       ..followRedirects = false;
-    return _send<ApiResult>(request, _readJson, (error) => error);
+    return _send<ApiResult>(
+      request,
+      _readJson,
+      (error) => error,
+      canSend: canSend,
+    );
   }
 
   /// Envía JSON una sola vez. Un error de transporte no indica si se aplicó.
@@ -59,7 +72,14 @@ class ApiClient {
     String relativePath, {
     required Map<String, Object?> body,
     bool Function()? canSend,
-  }) => _sendJson('POST', relativePath, body, canSend: canSend);
+    void Function()? onDispatch,
+  }) => _sendJson(
+    'POST',
+    relativePath,
+    body,
+    canSend: canSend,
+    onDispatch: onDispatch,
+  );
 
   /// Modifica un recurso con JSON una sola vez. Se conserva el control
   /// de sesión de [post] cuando el llamador proporciona [canSend].
@@ -74,6 +94,7 @@ class ApiClient {
     String relativePath,
     Map<String, Object?> body, {
     bool Function()? canSend,
+    void Function()? onDispatch,
   }) async {
     final request = http.Request(method, _resolveRequest(relativePath))
       ..followRedirects = false
@@ -84,6 +105,7 @@ class ApiClient {
       _readJson,
       (error) => error,
       canSend: canSend,
+      onDispatch: onDispatch,
     );
   }
 
@@ -132,6 +154,8 @@ class ApiClient {
     String relativePath, {
     required Map<String, String> fields,
     required List<int> bytes,
+    bool Function()? canSend,
+    void Function()? onDispatch,
   }) {
     final request = http.MultipartRequest('POST', _resolveRequest(relativePath))
       ..followRedirects = false
@@ -139,7 +163,13 @@ class ApiClient {
       ..files.add(
         http.MultipartFile.fromBytes('file', bytes, filename: 'evidencia'),
       );
-    return _send<ApiResult>(request, _readJson, (error) => error);
+    return _send<ApiResult>(
+      request,
+      _readJson,
+      (error) => error,
+      canSend: canSend,
+      onDispatch: onDispatch,
+    );
   }
 
   Uri _resolveRequest(String relativePath) {
@@ -158,9 +188,11 @@ class ApiClient {
     T Function(ApiTransportError) transportError, {
     String accept = 'application/json',
     bool Function()? canSend,
+    void Function()? onDispatch,
   }) => _exchange(
     (headers) async {
       request.headers.addAll(headers);
+      onDispatch?.call();
       return http.Response.fromStream(await _httpClient.send(request));
     },
     read,
