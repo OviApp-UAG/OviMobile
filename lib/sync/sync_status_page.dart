@@ -14,7 +14,13 @@ class QueueSyncScope extends InheritedNotifier<QueueSyncEngine> {
     super.key,
     required QueueSyncEngine engine,
     required super.child,
+    this.reconnect,
   }) : super(notifier: engine);
+
+  final Future<void> Function()? reconnect;
+
+  static Future<void> Function()? reconnectOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<QueueSyncScope>()?.reconnect;
 
   /// Motor de sincronización, o `null` si no hay uno en el árbol.
   static QueueSyncEngine? maybeOf(BuildContext context) =>
@@ -27,8 +33,10 @@ class QueueSyncScope extends InheritedNotifier<QueueSyncEngine> {
 /// aplicación cambiando una sola línea, sin volver a sangrar el árbol que
 /// otras entregas también modifican.
 extension QueueSyncWrap on Widget {
-  Widget withQueueSync(QueueSyncEngine engine) =>
-      QueueSyncScope(engine: engine, child: this);
+  Widget withQueueSync(
+    QueueSyncEngine engine, {
+    Future<void> Function()? reconnect,
+  }) => QueueSyncScope(engine: engine, reconnect: reconnect, child: this);
 }
 
 /// Etiqueta del botón que entrega lo pendiente sin esperar.
@@ -199,6 +207,7 @@ class SyncStatusPage extends StatelessWidget {
         break;
     }
     final running = snapshot.phase == SyncPhase.running;
+    final reconnect = QueueSyncScope.reconnectOf(context);
     final theme = Theme.of(context);
     return [
       if (running)
@@ -215,7 +224,9 @@ class SyncStatusPage extends StatelessWidget {
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: FilledButton.icon(
-            onPressed: running || !engine.canSync ? null : engine.syncNow,
+            onPressed: running
+                ? null
+                : (engine.canSync ? engine.syncNow : reconnect),
             icon: const Icon(Icons.sync),
             label: const Text(syncNowLabel),
           ),

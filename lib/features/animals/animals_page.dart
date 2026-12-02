@@ -2,10 +2,14 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../producer/producer_field_tools.dart';
+
 import '../../session/session_controller.dart';
 import '../../session/session_models.dart';
 import '../../ui/status_views.dart';
+import '../diets/diets_page.dart';
 import '../health/health_page.dart';
+import '../transfers/transfers_page.dart';
 import 'animal_catalogs.dart';
 import 'animal_display.dart';
 import 'animal_fields.dart';
@@ -138,6 +142,7 @@ class _AnimalsViewState extends State<_AnimalsView> {
 
   bool _loading = false;
   bool _loadingMore = false;
+  bool _fromDevice = false;
   List<AnimalRecord> _animals = const [];
   AnimalPagination? _pagination;
   AnimalListFailed? _failure;
@@ -209,9 +214,14 @@ class _AnimalsViewState extends State<_AnimalsView> {
     setState(() {
       _loading = false;
       switch (result) {
-        case AnimalListLoaded(:final animals, :final pagination):
+        case AnimalListLoaded(
+          :final animals,
+          :final pagination,
+          :final fromDevice,
+        ):
           _animals = animals;
           _pagination = pagination;
+          _fromDevice = fromDevice;
         case final AnimalListFailed failure:
           _failure = failure;
       }
@@ -236,9 +246,14 @@ class _AnimalsViewState extends State<_AnimalsView> {
     setState(() {
       _loadingMore = false;
       switch (result) {
-        case AnimalListLoaded(:final animals, pagination: final next):
+        case AnimalListLoaded(
+          :final animals,
+          pagination: final next,
+          :final fromDevice,
+        ):
           _animals = [..._animals, ...animals];
           _pagination = next;
+          _fromDevice = _fromDevice || fromDevice;
         case final AnimalListFailed failure:
           _moreFailure = failure;
       }
@@ -278,6 +293,7 @@ class _AnimalsViewState extends State<_AnimalsView> {
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => AnimalRecordPage(
+            initialFromDevice: _fromDevice,
             service: widget.service,
             ranchId: _ranchId,
             animalId: animal.id,
@@ -480,6 +496,20 @@ class _AnimalsViewState extends State<_AnimalsView> {
         // Acceso a la captura de sanidad (MOB-025); solo se dibuja con la
         // concesión de captura sanitaria.
         padded(const HealthEntryButton()),
+        padded(const ProducerRanchTools()),
+        if (_fromDevice)
+          padded(
+            const StatusPanel(
+              kind: StatusKind.info,
+              title: 'Copia en este teléfono',
+              message: 'Se muestran los últimos datos consultados.',
+            ),
+          ),
+        // Perfiles y dietas (MOB-033); solo con concesiones de nutrición.
+        padded(const DietsEntryButton()),
+        // Transferencias entre ranchos (MOB-037); solo con una concesión de
+        // movimientos o una operación de transferencia sin resultado.
+        padded(const TransfersEntryButton()),
         if (_canRegister)
           padded(
             FilledButton.icon(

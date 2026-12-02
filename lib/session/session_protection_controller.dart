@@ -49,7 +49,11 @@ final class SessionProtectionController extends ChangeNotifier {
   void suspend() {
     if (_disposed || _background) return;
     _background = true;
-    _generation++;
+    // Keep this attempt bound to the same lock while Android's own credential
+    // activity covers Flutter. Other providers and account changes invalidate it.
+    if (!_unlocking || _unlockProvider is! SystemActivityUnlockProvider) {
+      _generation++;
+    }
     _timer?.cancel();
     notifyListeners();
   }

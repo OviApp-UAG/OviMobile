@@ -1,6 +1,13 @@
 enum ContactChannel { email, phone }
 
-enum AccessResult { preview, invalidCredentials, unavailable }
+enum AccessResult {
+  preview,
+  authenticated,
+  additionalAuthentication,
+  institutionalAccount,
+  invalidCredentials,
+  unavailable,
+}
 
 enum VerificationSendResult { sent, unavailable }
 

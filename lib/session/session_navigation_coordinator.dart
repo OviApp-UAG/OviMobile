@@ -309,7 +309,6 @@ final class SessionNavigationCoordinator extends ChangeNotifier
         _supersededStoredIdentities.add(request.identity);
         _metadata = metadata;
         _generation++;
-        if (_dropUnavailableSelection()) return;
         notifyListeners();
       case OfflineAuthorizationWithdrawn(:final ranches):
         final read = _dependencies?.readAuthorization;
@@ -358,7 +357,6 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     _metadata = metadata?.withoutRanches(
       _withdrawnGrants[(request.identity, metadata.authorization.id)] ?? {},
     );
-    if (_dropUnavailableSelection()) return;
     notifyListeners();
   }
 
@@ -367,8 +365,17 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     Future<OfflineAuthorizationMetadata?> Function(OfflineIdentity) read,
   ) async {
     try {
-      final stored = await loadGrant?.call(owner) ?? await read(owner);
+      // Without the optional hooks the read starts synchronously and adds no
+      // extra turns, as before the hooks existed.
+      final load = loadGrant;
+      final stored =
+          (load == null ? null : await load(owner)) ?? await read(owner);
       if (stored == null || stored.authorization.identity != owner) return null;
+      if (withdrawnRanches == null) {
+        return stored.withoutRanches(
+          _withdrawnGrants[(owner, stored.authorization.id)] ?? const {},
+        );
+      }
       return await _filterGrant(stored);
     } on Exception {
       return null;

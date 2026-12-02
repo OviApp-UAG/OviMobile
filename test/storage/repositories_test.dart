@@ -357,6 +357,22 @@ BEGIN SELECT RAISE(ABORT, 'falla de prueba'); END''');
           receiptFor(id, status),
         );
       }
+      final confirmedRow = (await store.queue.find(ranch1, confirmed))!;
+      final confirmedAt = confirmedRow.updatedAt!;
+      expect(
+        (await store.queue.pending(
+          ranch1,
+          confirmedSince: confirmedAt,
+        )).map((row) => row.operationId),
+        unorderedEquals([confirmed, review, pending]),
+      );
+      expect(
+        (await store.queue.pending(
+          ranch1,
+          confirmedSince: confirmedAt.add(const Duration(seconds: 1)),
+        )).map((row) => row.operationId),
+        unorderedEquals([review, pending]),
+      );
 
       expect(await store.queue.purgeConfirmed(ranch1), 1);
       expect(await store.queue.find(ranch1, confirmed), isNull);
@@ -1027,6 +1043,10 @@ VALUES ('d-1', 'unknown', 'hidden', '$ranch1', '{}')
       expect(await copies(otherDb, ranch1), accountCopies);
       // ignore: avoid_print
       print('MOB-019 SQLite: $bytes bytes, ${clock.elapsedMilliseconds} ms.');
-    });
+      // Ensayo de capacidad con SQLite real: siembra 2000 capturas una por
+      // una y en Windows tarda de 26 a 28 s aislado, igual en la rama de
+      // MOB-019. Los 30 s por omisión no alcanzan con la suite completa en
+      // paralelo. No mide ni limita el tiempo: solo lo informa.
+    }, timeout: const Timeout(Duration(minutes: 2)));
   });
 }

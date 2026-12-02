@@ -411,6 +411,7 @@ final class AnimalRecord {
     this.includesEstimatedAge = true,
     this.includesStage = true,
     this.includesCorral = true,
+    this.includesEvidence = true,
   });
 
   final String id;
@@ -421,7 +422,7 @@ final class AnimalRecord {
   final AnimalSex sex;
   final String breedCode;
   final String colorCode;
-  final CalendarDate entryDate;
+  final CalendarDate? entryDate;
   final CalendarDate? birthDate;
   final EstimatedAge? estimatedAge;
   final String inventoryCode;
@@ -449,6 +450,7 @@ final class AnimalRecord {
   final bool includesEstimatedAge;
   final bool includesStage;
   final bool includesCorral;
+  final bool includesEvidence;
 
   /// Hay datos de nacimiento que el perfil actual no puede consultar.
   bool get birthInfoWithheld => !includesBirthDate || !includesEstimatedAge;
@@ -471,7 +473,7 @@ final class AnimalRecord {
   /// (1.6.2.D). Es el único criterio de la ficha y de la lista.
   bool get evidencePending =>
       quality == RecordQuality.evidencePending ||
-      evidenceIds.isEmpty ||
+      (includesEvidence && evidenceIds.isEmpty) ||
       pendingMissing.any((item) => item.field == 'evidence_ids');
 
   /// Lee un Animal y devuelve `null` si no cumple el contrato:
@@ -497,6 +499,9 @@ final class AnimalRecord {
       return null;
     }
     final id = json['id'];
+    // OviAPI's inventory projection sends dimensions rather than the full
+    // contract representation. Fields it did not send stay unavailable.
+    final projected = isUuidV4(json['ranch_id']) && json['edad'] is Map;
     final version = json['version'];
     final folio = json['folio'];
     final sex = AnimalSex.fromCode(json['sexo']);
@@ -504,21 +509,24 @@ final class AnimalRecord {
     final color = json['color_codigo'];
     final entryDate = CalendarDate.tryParse(json['fecha_ingreso']);
     final inventory = json['estado_inventario'];
-    final stage = json['etapa'];
-    final condition = json['condicion'];
+    final rawStage = json['etapa'];
+    final stage = projected && rawStage is Map ? rawStage['etapa'] : rawStage;
+    final condition = json['condicion'] ?? (projected ? 'NOT_AVAILABLE' : null);
     final quality = json['estado_registro'];
     if (!isUuidV4(id) ||
         version is! int ||
         version < 1 ||
         version > _maxVersion ||
         parseInstant(json['created_at']) == null ||
-        parseInstant(json['updated_at']) == null ||
+        ((!projected || json.containsKey('updated_at')) &&
+            parseInstant(json['updated_at']) == null) ||
         folio is! String ||
         !folioPattern.hasMatch(folio) ||
         sex == null ||
         !isCode(breed) ||
         !isCode(color) ||
-        entryDate == null ||
+        ((!projected || json.containsKey('fecha_ingreso')) &&
+            entryDate == null) ||
         !isCode(inventory) ||
         (stage != null && !isCode(stage)) ||
         !isCode(condition) ||
@@ -539,7 +547,9 @@ final class AnimalRecord {
     final corral = json['corral_id'];
     if (corral != null && !isUuidV4(corral)) return null;
 
-    final rawMissing = json['faltantes'];
+    final rawMissing =
+        json['faltantes'] ??
+        (projected && !json.containsKey('faltantes') ? const [] : null);
     if (rawMissing is! List<Object?>) return null;
     final missing = <MissingField>[];
     for (final item in rawMissing) {
@@ -548,7 +558,9 @@ final class AnimalRecord {
       missing.add(parsed);
     }
 
-    final rawEvidence = json['evidence_ids'];
+    final rawEvidence =
+        json['evidence_ids'] ??
+        (projected && !json.containsKey('evidence_ids') ? const [] : null);
     if (rawEvidence is! List<Object?>) return null;
     final evidence = <String>[];
     for (final item in rawEvidence) {
@@ -590,6 +602,7 @@ final class AnimalRecord {
       includesEstimatedAge: json.containsKey('edad_estimada'),
       includesStage: json.containsKey('etapa'),
       includesCorral: json.containsKey('corral_id'),
+      includesEvidence: json.containsKey('evidence_ids'),
     );
   }
 }

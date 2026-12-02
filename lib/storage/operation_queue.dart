@@ -772,18 +772,28 @@ final class OperationQueue {
     return rows.isEmpty ? null : QueuedOperation._fromRow(rows.single);
   });
 
-  /// Operaciones pendientes del rancho, en orden de captura.
-  Future<List<QueuedOperation>> pending(String ranchId) =>
-      _admit(ranchId, OfflineCapability.consult, (allows) async {
-        final kinds = _kinds(allows);
-        final rows = await _db.query(
-          _visibleOperations,
-          where: 'ranch_id = ? AND $_pendingSql AND kind IN (${_marks(kinds)})',
-          whereArgs: [ranchId, ...kinds],
-          orderBy: 'created_at, rowid',
-        );
-        return [for (final row in rows) QueuedOperation._fromRow(row)];
-      });
+  /// Operaciones pendientes y, para la vista de sincronización, los acuses
+  /// confirmados desde que abrió la aplicación.
+  Future<List<QueuedOperation>> pending(
+    String ranchId, {
+    DateTime? confirmedSince,
+  }) => _admit(ranchId, OfflineCapability.consult, (allows) async {
+    final kinds = _kinds(allows);
+    final stateFilter = confirmedSince == null
+        ? _pendingSql
+        : "($_pendingSql OR (state = 'CONFIRMED' AND updated_at >= ?))";
+    final rows = await _db.query(
+      _visibleOperations,
+      where: 'ranch_id = ? AND $stateFilter AND kind IN (${_marks(kinds)})',
+      whereArgs: [
+        ranchId,
+        if (confirmedSince != null) formatInstant(confirmedSince),
+        ...kinds,
+      ],
+      orderBy: 'created_at, rowid',
+    );
+    return [for (final row in rows) QueuedOperation._fromRow(row)];
+  });
 
   /// Número de pendientes del rancho.
   Future<int> pendingCount(String ranchId) => _admit(

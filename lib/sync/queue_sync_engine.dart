@@ -86,6 +86,7 @@ class QueueSyncEngine extends ChangeNotifier {
     this._accessChanges,
     this._serverChecks,
     this._serverReachable,
+    this.externalDelivery = false,
     SyncAntecedents? antecedentsOf,
     this._renewAccess,
     DateTime Function()? now,
@@ -107,6 +108,9 @@ class QueueSyncEngine extends ChangeNotifier {
   final Listenable? _accessChanges;
   final Listenable? _serverChecks;
   final bool Function()? _serverReachable;
+
+  /// The authenticated host delivers operations and persists their receipts.
+  final bool externalDelivery;
   final SyncAntecedents _antecedentsOf;
   final Future<bool> Function()? _renewAccess;
   final DateTime Function() _now;
@@ -318,7 +322,12 @@ class QueueSyncEngine extends ChangeNotifier {
         return;
       }
       if (_transport == null) {
-        _publish(pass, SyncPhase.idle, pause: SyncPause.notConfigured);
+        final pause = !externalDelivery
+            ? SyncPause.notConfigured
+            : _reachable
+            ? SyncPause.none
+            : SyncPause.unavailable;
+        _publish(pass, SyncPhase.idle, pause: pause);
         return;
       }
       final held = _held;

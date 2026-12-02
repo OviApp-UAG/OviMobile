@@ -101,6 +101,66 @@ final class LocalStore {
   bool get isClosed => _closed;
   LocalStoreAccessContext? get accessContext => _accessContext;
 
+  Future<Map<String, Object?>?> readAnimalConsultation(
+    String ranchId,
+    String key,
+  ) => _admit(ranchId, OfflineCapability.consult, (allows) async {
+    if (!allows('inventory')) throw const LocalAccessDenied();
+    final access = _accessContext!;
+    final rows = await _db.query(
+      'animal_consultations',
+      columns: ['payload'],
+      where:
+          'ranch_id = ? AND device_id = ? AND grant_id = ? AND cache_key = ?',
+      whereArgs: [
+        ranchId,
+        access.identity.deviceId,
+        access.authorizationId,
+        key,
+      ],
+    );
+    return rows.isEmpty
+        ? null
+        : decodeJsonObject(rows.single['payload']! as String);
+  });
+
+  Future<void> saveAnimalConsultation(
+    String ranchId,
+    Map<String, Map<String, Object?>> entries,
+  ) => _admit(ranchId, OfflineCapability.consult, (allows) async {
+    if (!allows('inventory')) throw const LocalAccessDenied();
+    final access = _accessContext!;
+    await _db.transaction((txn) async {
+      final deviceId = access.identity.deviceId;
+      final grantId = access.authorizationId;
+      await txn.delete(
+        'animal_consultations',
+        where: 'ranch_id = ? AND device_id = ? AND grant_id <> ?',
+        whereArgs: [ranchId, deviceId, grantId],
+      );
+      for (final entry in entries.entries) {
+        await txn.insert('animal_consultations', {
+          'ranch_id': ranchId,
+          'device_id': deviceId,
+          'grant_id': grantId,
+          'cache_key': entry.key,
+          'payload': jsonEncode(entry.value),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      if (!allows('inventory')) throw const LocalAccessDenied();
+    });
+  });
+
+  Future<void> clearAnimalConsultations(String ranchId) =>
+      _admit(ranchId, OfflineCapability.consult, (allows) async {
+        if (!allows('inventory')) throw const LocalAccessDenied();
+        await _db.delete(
+          'animal_consultations',
+          where: 'ranch_id = ?',
+          whereArgs: [ranchId],
+        );
+      });
+
   /// The delivery opening has no UI or business-read permissions.
   Future<void> deliver(
     ApiClient api,

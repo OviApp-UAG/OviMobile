@@ -200,10 +200,15 @@ sealed class AnimalListResult {
 }
 
 final class AnimalListLoaded extends AnimalListResult {
-  const AnimalListLoaded({required this.animals, required this.pagination});
+  const AnimalListLoaded({
+    required this.animals,
+    required this.pagination,
+    this.fromDevice = false,
+  });
 
   final List<AnimalRecord> animals;
   final AnimalPagination pagination;
+  final bool fromDevice;
 }
 
 /// No se pudo obtener la página. Una consulta no cambia datos.
@@ -227,16 +232,22 @@ sealed class AnimalDetailResult {
 }
 
 final class AnimalDetailLoaded extends AnimalDetailResult {
-  const AnimalDetailLoaded(this.animal);
+  const AnimalDetailLoaded(this.animal, {this.fromDevice = false});
 
   final AnimalRecord animal;
+  final bool fromDevice;
 }
 
 final class AnimalDetailFailed extends AnimalDetailResult {
-  const AnimalDetailFailed({required this.message, this.supportReference});
+  const AnimalDetailFailed({
+    required this.message,
+    this.supportReference,
+    this.accessLost = false,
+  });
 
   final UserMessage message;
   final String? supportReference;
+  final bool accessLost;
 }
 
 /// Resultado de intentar registrar un animal.

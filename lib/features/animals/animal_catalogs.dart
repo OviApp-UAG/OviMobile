@@ -45,7 +45,7 @@ final class CatalogEntry {
 
   /// Inicio de vigencia tal como llegó (Fecha o Instante; el contrato no
   /// fija cuál).
-  final String validFrom;
+  final String? validFrom;
   final String? validUntil;
 
   /// Lee un elemento. Devuelve `null` si no cumple la forma del contrato.
@@ -53,6 +53,23 @@ final class CatalogEntry {
   static CatalogEntry? tryParse(Object? json, {CatalogKind? expectedKind}) {
     if (json is! Map<String, Object?>) {
       return null;
+    }
+    // This OviAPI endpoint returns only active catalogue values.
+    if (expectedKind != null &&
+        json['kind'] == expectedKind.code &&
+        !json.containsKey('codigo') &&
+        isCode(json['code']) &&
+        json['label'] is String &&
+        (json['label']! as String).trim().isNotEmpty &&
+        json['version'] is String &&
+        (json['version']! as String).isNotEmpty) {
+      return CatalogEntry(
+        code: json['code']! as String,
+        label: json['label']! as String,
+        version: json['version']! as String,
+        active: true,
+        validFrom: null,
+      );
     }
     final code = json['codigo'];
     final label = json['nombre'];
@@ -92,8 +109,10 @@ final class CatalogEntry {
   /// entrada fuera de vigencia sigue sirviendo para etiquetar fichas.
   bool isOfferableOn(CalendarDate today) {
     if (!active) return false;
-    final from = _dateOf(validFrom);
-    if (from == null || from.isAfter(today)) return false;
+    if (validFrom case final start?) {
+      final from = _dateOf(start);
+      if (from == null || from.isAfter(today)) return false;
+    }
     final until = validUntil;
     if (until == null) return true;
     final end = _dateOf(until);

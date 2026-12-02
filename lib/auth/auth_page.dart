@@ -13,9 +13,8 @@ class AuthPage extends StatefulWidget {
     this.onRecoverAccount,
   });
 
-  const AuthPage.signIn({super.key})
+  const AuthPage.signIn({super.key, this.access})
     : register = false,
-      access = null,
       verification = null,
       onRecoverAccount = null;
 
@@ -93,6 +92,11 @@ class _AuthPageState extends State<AuthPage> {
     setState(() {
       _loading = false;
       _message = switch (result) {
+        AccessResult.authenticated => null,
+        AccessResult.additionalAuthentication =>
+          'Tu cuenta requiere una verificación adicional para iniciar sesión.',
+        AccessResult.institutionalAccount =>
+          'Esta cuenta tiene acceso institucional. Usa el portal de OviApp.',
         AccessResult.invalidCredentials =>
           'Revisa los datos que ingresaste y vuelve a intentarlo.',
         AccessResult.unavailable =>
@@ -104,7 +108,8 @@ class _AuthPageState extends State<AuthPage> {
       };
     });
 
-    if (result == AccessResult.preview) {
+    if (result == AccessResult.preview ||
+        result == AccessResult.authenticated) {
       TextInput.finishAutofillContext(shouldSave: false);
       _password.clear();
     }

@@ -63,6 +63,10 @@ abstract interface class LocalUnlockProvider {
   Future<LocalUnlockResult> unlock();
 }
 
+/// Android can pause the Flutter activity while the system verifies credentials.
+abstract interface class SystemActivityUnlockProvider
+    implements LocalUnlockProvider {}
+
 /// The integration supplies an authorization already verified as coming
 /// from the server. The app may only use its original validity window.
 final class OfflineAuthorization {

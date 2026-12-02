@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../features/corrections/correction_entry.dart';
+
 import '../affiliations/affiliation_page.dart';
 import '../affiliations/affiliation_scope.dart';
 import '../affiliations/affiliation_texts.dart';
@@ -12,8 +14,12 @@ import '../ranches/ranch_service.dart';
 import '../ranches/ranch_service_scope.dart';
 import '../session/session_controller.dart';
 import '../session/session_models.dart';
+import '../session_exit/sign_out_page.dart';
 import '../ui/status_views.dart';
 import '../features/pending_reviews/pending_reviews_entry.dart';
+import '../features/indicators/indicators_page.dart';
+import '../features/exports/export_entry_button.dart';
+import '../features/commercial/commercial_page.dart';
 
 export '../ranches/ranch_change_notices.dart'
     show coincidenceMessage, coincidenceTitle;
@@ -357,6 +363,11 @@ class _SessionViewState extends State<_SessionView> {
           ),
           const SizedBox(height: 20),
         ],
+        const Align(
+          alignment: Alignment.centerLeft,
+          child: ExportEntryButton(),
+        ),
+        const SizedBox(height: 12),
         const SectionHeading('Tu cuenta', large: true),
         const SizedBox(height: 4),
         Text(session.account.name, style: theme.textTheme.bodyLarge),
@@ -409,6 +420,24 @@ class _SessionViewState extends State<_SessionView> {
           ),
           // Pendientes del rancho activo (MOB-018).
           const PendingReviewsEntry(),
+          const CorrectionEntry(),
+          if (activeRanch != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => Scaffold(
+                    appBar: AppBar(title: const Text('Indicadores')),
+                    body: const IndicatorsPage(),
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.insights_outlined),
+              label: const Text('Consultar indicadores'),
+            ),
+          ],
+          const SizedBox(height: 12),
+          const CommercialEntryButton(),
         ],
         if (canCreate) ...[
           const SizedBox(height: 16),
@@ -431,6 +460,7 @@ class _SessionViewState extends State<_SessionView> {
         ],
         const PeopleEntry(),
         const ConflictsEntry(),
+        const SignOutEntry(),
       ],
     );
   }

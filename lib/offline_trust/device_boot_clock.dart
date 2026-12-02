@@ -10,7 +10,9 @@ import 'dart:ffi';
 import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../api/operation_id.dart';
 import '../session/session_protection_ports.dart';
 import 'boot_context.dart';
 
@@ -58,6 +60,7 @@ final class DeviceBootClock implements MonotonicClock {
     required String deviceId,
     BootSnapshotReader? readSnapshot,
     ElapsedSinceBoot? elapsed,
+    Future<String> Function(String fingerprint)? resolveBootId,
   }) async {
     final read = readSnapshot ?? _platformSnapshot;
     final counter = elapsed ?? _bootTimeCounter();
@@ -76,10 +79,16 @@ final class DeviceBootClock implements MonotonicClock {
           before - snapshot.elapsed > sourceAgreement) {
         return DeviceBootClock.unavailable();
       }
-      return DeviceBootClock._(
-        bootContextId(deviceId: deviceId, bootCount: snapshot.bootCount),
-        counter,
+      final fingerprint = bootContextId(
+        deviceId: deviceId,
+        bootCount: snapshot.bootCount,
       );
+      final resolve = resolveBootId;
+      final identity = resolve == null
+          ? fingerprint
+          : await resolve(fingerprint);
+      if (!isCanonicalUuid(identity)) return DeviceBootClock.unavailable();
+      return DeviceBootClock._(identity, counter);
     } on Exception {
       return DeviceBootClock.unavailable();
     }
@@ -98,6 +107,28 @@ final class DeviceBootClock implements MonotonicClock {
     if (elapsed == null || elapsed.isNegative) return null;
     return MonotonicReading(elapsed, context);
   }
+}
+
+const _bootIdentityStorage = FlutterSecureStorage(
+  aOptions: AndroidOptions(
+    storageNamespace: 'ovimobile_boot_identity',
+    resetOnError: false,
+  ),
+);
+
+/// OviAPI requires UUID v4 for a boot context. Keep a random UUID for the
+/// current boot, keyed by the locally derived installation/boot fingerprint.
+Future<String> persistedBootIdentity(String fingerprint) async {
+  const key = 'current-boot';
+  final stored = await _bootIdentityStorage.read(key: key);
+  final parts = stored?.split(':');
+  if (parts != null && parts.length == 2 && parts.first == fingerprint) {
+    final existing = parts.last;
+    if (isCanonicalUuid(existing) && existing[14] == '4') return existing;
+  }
+  final identity = newOperationId();
+  await _bootIdentityStorage.write(key: key, value: '$fingerprint:$identity');
+  return identity;
 }
 
 Duration? _noReading() => null;

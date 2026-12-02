@@ -6,6 +6,7 @@ import '../../api/api_client.dart';
 import '../../api/api_result.dart';
 import '../../api/operation_receipts.dart';
 import '../../api/user_messages.dart';
+import '../../storage/local_store.dart';
 import 'animal_catalogs.dart';
 import 'animal_draft.dart';
 import 'animal_fields.dart';
@@ -35,11 +36,47 @@ const String officialOwnerField = 'official_owner_id';
 final class ApiAnimalService implements AnimalService {
   /// [receipts] consulta los acuses de ADR-005; por omisión, con el mismo
   /// cliente.
-  ApiAnimalService(this._client, {OperationReceiptLookup? receipts})
-    : _receipts = receipts ?? ApiOperationReceiptLookup(_client);
+  ApiAnimalService(
+    this._client, {
+    OperationReceiptLookup? receipts,
+    this.localStore,
+  }) : _receipts = receipts ?? ApiOperationReceiptLookup(_client);
 
   final ApiClient _client;
   final OperationReceiptLookup _receipts;
+  final LocalStore? Function()? localStore;
+
+  Future<Map<String, Object?>?> _cached(
+    LocalStore? store,
+    String ranchId,
+    String key,
+  ) async {
+    try {
+      return await store?.readAnimalConsultation(ranchId, key);
+    } on Exception {
+      return null;
+    }
+  }
+
+  Future<void> _remember(
+    LocalStore? store,
+    String ranchId,
+    Map<String, Map<String, Object?>> entries,
+  ) async {
+    try {
+      await store?.saveAnimalConsultation(ranchId, entries);
+    } on Exception {
+      // A failed local write does not change a successful online read.
+    }
+  }
+
+  Future<void> _forget(LocalStore? store, String ranchId) async {
+    try {
+      await store?.clearAnimalConsultations(ranchId);
+    } on Exception {
+      // The storage gate may already have closed for this ranch.
+    }
+  }
 
   @override
   Future<ReceiptLookupResult> lookupRegistration(String operationId) =>
@@ -135,7 +172,26 @@ final class ApiAnimalService implements AnimalService {
       'ordering=folio',
       if (filter != null) 'folio=${Uri.encodeQueryComponent(filter)}',
     ].join('&');
+    final store = localStore?.call();
+    final cacheKey = 'lista:$query';
     final result = await _client.get('${animalsPath(ranchId)}?$query');
+    if (result is ApiTransportError) {
+      final saved = await _cached(store, ranchId, cacheKey);
+      final pagination = AnimalPagination.tryParse(saved?['pagination']);
+      final animals = _readList(saved?['animals']);
+      if (pagination != null && animals != null) {
+        return AnimalListLoaded(
+          animals: animals,
+          pagination: pagination,
+          fromDevice: true,
+        );
+      }
+    } else if (result case ApiNormalizedError(:final statusCode)
+        when statusCode == 401 ||
+            statusCode == 403 ||
+            (statusCode == 404 && page == 1)) {
+      await _forget(store, ranchId);
+    }
     switch (result) {
       case ApiSuccess(statusCode: 200, :final data, :final meta):
         final pagination = AnimalPagination.tryParse(meta['pagination']);
@@ -156,6 +212,11 @@ final class ApiAnimalService implements AnimalService {
             supportReference: result.requestId,
           );
         }
+        await _remember(store, ranchId, {
+          cacheKey: {'animals': data, 'pagination': meta['pagination']},
+          for (final row in (data! as List).whereType<Map<String, Object?>>())
+            'ficha:${row['id']}': row,
+        });
         return AnimalListLoaded(animals: animals, pagination: pagination);
       case ApiSuccess():
         return AnimalListFailed(
@@ -181,9 +242,21 @@ final class ApiAnimalService implements AnimalService {
     required String ranchId,
     required String animalId,
   }) async {
+    final store = localStore?.call();
+    final cacheKey = 'ficha:$animalId';
     final result = await _client.get(
       '${animalsPath(ranchId)}${Uri.encodeComponent(animalId)}/',
     );
+    if (result is ApiTransportError) {
+      final saved = AnimalRecord.tryParse(
+        await _cached(store, ranchId, cacheKey),
+      );
+      if (saved?.id.toLowerCase() == animalId.toLowerCase()) {
+        return AnimalDetailLoaded(saved!, fromDevice: true);
+      }
+    } else if (result case ApiNormalizedError(statusCode: 401 || 403 || 404)) {
+      await _forget(store, ranchId);
+    }
     switch (result) {
       case ApiSuccess(statusCode: 200, :final data):
         final animal = AnimalRecord.tryParse(data);
@@ -194,6 +267,9 @@ final class ApiAnimalService implements AnimalService {
             supportReference: result.requestId,
           );
         }
+        await _remember(store, ranchId, {
+          cacheKey: data! as Map<String, Object?>,
+        });
         return AnimalDetailLoaded(animal);
       case ApiSuccess():
         return AnimalDetailFailed(
@@ -204,6 +280,9 @@ final class ApiAnimalService implements AnimalService {
         return AnimalDetailFailed(
           message: describeApiFailure(result),
           supportReference: result.requestId,
+          accessLost:
+              result is ApiNormalizedError &&
+              {401, 403, 404}.contains(result.statusCode),
         );
     }
   }

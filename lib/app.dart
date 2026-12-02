@@ -12,6 +12,7 @@ import 'api/api_client.dart';
 import 'api/connection_status.dart';
 import 'api/operation_receipts.dart';
 import 'auth/auth_page.dart';
+import 'auth/auth_services.dart';
 import 'config/api_config.dart';
 import 'conflicts/conflict_center.dart';
 import 'conflicts/conflict_current.dart';
@@ -20,14 +21,31 @@ import 'conflicts/conflict_scope.dart';
 import 'features/animals/animal_service.dart';
 import 'features/animals/api_animal_service.dart';
 import 'features/animals/pending_animal_registrations.dart';
+import 'features/diets/api_diet_service.dart';
+import 'features/diets/diet_service.dart';
+import 'features/diets/pending_diet_writes.dart';
+import 'features/commercial/api_commercial_service.dart';
+import 'features/commercial/commercial_scope.dart';
+import 'features/commercial/commercial_service.dart';
 import 'features/evidence/evidence_source.dart';
+import 'features/finances/api_finance_service.dart';
+import 'features/finances/finance_service.dart';
+import 'features/exports/export_scope.dart';
+import 'features/exports/export_service.dart';
+import 'features/exports/online_export_gateway.dart';
 import 'features/health/api_health_service.dart';
 import 'features/health/health_service.dart';
 import 'features/health/pending_health_captures.dart';
+import 'features/indicators/api_indicator_service.dart';
+import 'features/indicators/indicator_service.dart';
 import 'features/pending_reviews/api_pending_review_service.dart';
 import 'features/pending_reviews/pending_review_operations.dart';
 import 'features/pending_reviews/pending_review_scope.dart';
 import 'features/pending_reviews/pending_review_service.dart';
+import 'features/producer/producer_field_tools.dart';
+import 'features/transfers/api_transfer_service.dart';
+import 'features/transfers/pending_transfer_writes.dart';
+import 'features/transfers/transfer_service.dart';
 import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
@@ -48,6 +66,10 @@ import 'session/session_controller.dart';
 import 'session/session_navigation_coordinator.dart';
 import 'session/session_protection_gate.dart';
 import 'session/session_protection_ports.dart';
+import 'session_exit/api_session_revoker.dart';
+import 'session_exit/session_exit_controller.dart';
+import 'session_exit/session_exit_frame.dart';
+import 'session_exit/session_exit_ports.dart';
 import 'storage/device_storage.dart';
 import 'storage/local_store.dart';
 import 'storage/local_store_controller.dart';
@@ -79,6 +101,10 @@ class OviApp extends StatefulWidget {
     this.animalService,
     this.peopleService,
     this.healthService,
+    this.dietService,
+    this.indicatorService,
+    this.financeService,
+    this.commercialService,
     this.affiliationService,
     this.affiliationTermsVersion,
     this.pendingReviewService,
@@ -86,8 +112,11 @@ class OviApp extends StatefulWidget {
     this.pendingIntentStore,
     this.sessionNavigation,
     this.offlineTrust,
+    this.sessionExit,
     this.destinations,
     this.accessTokenProvider,
+    this.accessService,
+    this.transferService,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -117,6 +146,13 @@ class OviApp extends StatefulWidget {
   /// servicio y «Animales» lo explica.
   final AnimalService? animalService;
   final HealthService? healthService;
+
+  /// Servicio de perfiles y dietas (MOB-033). Si no se proporciona y la API
+  /// está configurada, se usa OviAPI.
+  final DietService? dietService;
+  final IndicatorService? indicatorService;
+  final FinanceService? financeService;
+  final CommercialService? commercialService;
   final PeopleService? peopleService;
   final AffiliationService? affiliationService;
   final String? affiliationTermsVersion;
@@ -145,9 +181,20 @@ class OviApp extends StatefulWidget {
   /// dependencias el módulo queda inerte.
   final OfflineTrustDependencies? offlineTrust;
 
+  /// Cierre y cambio de sesión (MOB-022): credenciales por retirar,
+  /// revocación en el servidor y módulos con pendientes propios. Sin ellas
+  /// el cierre es solo local y usa el almacén seguro del sistema.
+  final SessionExitDependencies? sessionExit;
+
   /// Destinos opcionales del área operativa para pruebas.
   final List<AppDestination>? destinations;
   final AccessTokenProvider? accessTokenProvider;
+  final AccessService? accessService;
+
+  /// Transferencias entre ranchos (MOB-037). Si no se proporciona y la API
+  /// está configurada, se usa OviAPI; sin API no hay servicio y la entrada
+  /// no aparece.
+  final TransferService? transferService;
 
   @override
   State<OviApp> createState() => _OviAppState();
@@ -157,6 +204,8 @@ class _OviAppState extends State<OviApp> {
   late final SessionController _session;
   late final ConnectionController _connection;
   late final LocalStoreController _localStore;
+  final ExportService _exportService = ExportService();
+  OnlineExportGateway? _onlineExportGateway;
 
   /// Altas de rancho sin resultado conocido, por cuenta. Viven fuera de
   /// cualquier formulario y se guardan en el teléfono: sobreviven al cierre
@@ -178,8 +227,16 @@ class _OviAppState extends State<OviApp> {
   final PendingAnimalRegistrations _pendingAnimalRegistrations =
       PendingAnimalRegistrations();
   AnimalService? _apiAnimalService;
+  CommercialService? _apiCommercialService;
   PeopleService? _apiPeopleService;
   HealthService? _apiHealthService;
+  DietService? _apiDietService;
+
+  /// Validaciones y asignaciones de nutrición sin resultado conocido, por
+  /// cuenta y rancho (MOB-033).
+  late final PendingDietWrites _pendingDietWrites;
+  IndicatorService? _apiIndicatorService;
+  FinanceService? _apiFinanceService;
   AffiliationService? _apiAffiliationService;
   late final PendingAffiliationWrites _pendingAffiliationWrites;
   final PendingHealthCaptures _pendingHealthCaptures = PendingHealthCaptures();
@@ -191,12 +248,15 @@ class _OviAppState extends State<OviApp> {
   PendingReviewService? _apiPendingReviewService;
   late final SessionNavigationCoordinator _navigation;
   late final OfflineTrustController _offlineTrust;
+  late final SessionExitController _sessionExit;
   http.Client? _ownedHttpClient;
   int? _navigatorGeneration;
   late ProtectedBackGuard _backGuard;
   ApiClient? _deliveryApi;
+  ApiClient? _fieldToolsApi;
   int _deliveryGeneration = 0;
   int? _scheduledDelivery;
+  int? _authorizationRefreshGeneration;
   Future<void> _delivery = Future.value();
 
   LocalStoreOpenFn get _openStore =>
@@ -210,6 +270,10 @@ class _OviAppState extends State<OviApp> {
   late final ConflictCenter _conflicts;
   ConflictCurrentReader? _conflictCurrentReader;
 
+  /// Transferencias sin resultado conocido, por cuenta y rancho (MOB-037).
+  late final PendingTransferWrites _pendingTransferWrites;
+  TransferService? _apiTransferService;
+
   @override
   void initState() {
     super.initState();
@@ -220,6 +284,8 @@ class _OviAppState extends State<OviApp> {
     _pendingPeopleOperations = PendingPeopleOperations(store: intentStore);
     _pendingReviewOperations = PendingReviewOperations(store: intentStore);
     _pendingAffiliationWrites = PendingAffiliationWrites(store: intentStore);
+    _pendingDietWrites = PendingDietWrites(store: intentStore);
+    _pendingTransferWrites = PendingTransferWrites(store: intentStore);
     _ranchChangeNotices = RanchChangeNotices(_session);
     _offlineTrust = OfflineTrustController(
       session: _session,
@@ -253,19 +319,36 @@ class _OviAppState extends State<OviApp> {
       onCaptured: _networkChanged,
     );
 
+    RemoteSessionRevoker? sessionRevoker;
     final config = widget.apiConfig ?? ApiConfig.fromEnvironment();
     if (config is ApiConfigured) {
       final client = widget.httpClient ?? (_ownedHttpClient = http.Client());
+      // Sin token: la renovación que se revoca viaja sola (MOB-022).
+      sessionRevoker = ApiSessionRevoker(
+        ApiClient(config: config, httpClient: client),
+      );
       final businessApi = ApiClient(
         config: config,
         httpClient: client,
         accessTokenProvider: _serviceAccessToken,
       );
+      _fieldToolsApi = businessApi;
+      _onlineExportGateway = ApiOnlineExportGateway(businessApi);
       final receipts = ApiOperationReceiptLookup(businessApi);
       _apiRanchService = ApiRanchService(businessApi, receipts: receipts);
       _apiPeopleService = ApiPeopleService(businessApi, receipts: receipts);
-      _apiAnimalService = ApiAnimalService(businessApi, receipts: receipts);
+      _apiAnimalService = ApiAnimalService(
+        businessApi,
+        receipts: receipts,
+        localStore: widget.accessTokenProvider == null
+            ? null
+            : () => _localStore.store,
+      );
+      _apiCommercialService = ApiCommercialService(businessApi);
       _apiHealthService = ApiHealthService(businessApi, receipts: receipts);
+      _apiDietService = ApiDietService(businessApi, receipts: receipts);
+      _apiIndicatorService = ApiIndicatorService(businessApi);
+      _apiFinanceService = ApiFinanceService(businessApi, receipts: receipts);
       _apiAffiliationService = ApiAffiliationService(
         businessApi,
         receipts: receipts,
@@ -276,6 +359,7 @@ class _OviAppState extends State<OviApp> {
         receipts: receipts,
       );
       _conflictCurrentReader = ApiConflictCurrentReader(businessApi);
+      _apiTransferService = ApiTransferService(businessApi, receipts: receipts);
       if (widget.accessTokenProvider != null) {
         _deliveryApi = ApiClient(
           config: config,
@@ -290,13 +374,7 @@ class _OviAppState extends State<OviApp> {
             () {
               final state = _session.state;
               if (state is! ActiveSession) return [];
-              final selected = state.activeRanch;
-              return selected == null
-                  ? state.memberships
-                        .where((link) => link.isActive)
-                        .map((link) => link.ranch.id)
-                        .toList()
-                  : [selected.id];
+              return state.memberships.map((link) => link.ranch.id).toList();
             },
             (id) => mounted && id == _navigation.identity,
           );
@@ -312,14 +390,26 @@ class _OviAppState extends State<OviApp> {
     } else {
       _connection = ConnectionController.notConfigured(config);
     }
+    _sessionExit = SessionExitController(
+      session: _session,
+      navigation: _navigation,
+      localStore: _localStore,
+      connection: _connection,
+      defaultRevoker: sessionRevoker,
+      dependencies: widget.sessionExit,
+    );
     // MOB-020. Lee la cola del almacenamiento que ya abre `_localStore`, con
     // sus mismas reglas de cuenta, rancho y bloqueo, y anota sus envíos en
     // el almacén de intenciones, en una entrada propia por cuenta.
     _queueSync = QueueSyncEngine(
-      queue: LocalStoreSyncQueue(() => _localStore.store),
+      queue: LocalStoreSyncQueue(
+        () => _localStore.store,
+        confirmedSince: _deliveryApi == null ? null : DateTime.now(),
+      ),
       // La entrega autenticada con identidad de cuenta/dispositivo pertenece
       // a LocalStore.deliver. Un segundo transporte duplicaría los envíos.
       transport: null,
+      externalDelivery: _deliveryApi != null,
       attempts: intentStore,
       accessChanges: _localStore,
       serverChecks: _connection,
@@ -396,8 +486,31 @@ class _OviAppState extends State<OviApp> {
 
   Future<void> _reconnect() async {
     await _connection.check();
-    if (mounted && _connection.status is ConnectionAvailable) {
+  }
+
+  Future<void> _ensureAuthorization(OfflineIdentity identity) async {
+    final generation = _deliveryGeneration;
+    final permission = _navigation.shellPermission;
+    if (_authorizationRefreshGeneration == generation ||
+        _navigation.isAccountOnly ||
+        (permission != null &&
+            _navigation.policy
+                    .evaluate(
+                      metadata: _navigation.metadata,
+                      identity: identity,
+                      permission: permission,
+                    )
+                    .status ==
+                OfflineAccessStatus.valid)) {
+      return;
+    }
+    _authorizationRefreshGeneration = generation;
+    try {
       await _navigation.refreshAuthorization();
+    } finally {
+      if (_authorizationRefreshGeneration == generation) {
+        _authorizationRefreshGeneration = null;
+      }
     }
   }
 
@@ -409,6 +522,7 @@ class _OviAppState extends State<OviApp> {
         _connection.status is! ConnectionAvailable) {
       return;
     }
+    unawaited(_ensureAuthorization(identity));
     final generation = _deliveryGeneration;
     if (_scheduledDelivery == generation) return;
     _scheduledDelivery = generation;
@@ -429,6 +543,7 @@ class _OviAppState extends State<OviApp> {
             });
           } finally {
             await handle.close();
+            if (current()) await _queueSync.refresh();
           }
         })
         .onError((Object error, StackTrace stack) {
@@ -451,6 +566,7 @@ class _OviAppState extends State<OviApp> {
     _connection.removeListener(_networkChanged);
     // Antes que la sesión: deja de escucharla y cierra la base abierta.
     _session.removeListener(_restorePendingRanchCreation);
+    _sessionExit.dispose();
     _queueSync.dispose();
     _conflicts.dispose();
     _localStore.dispose();
@@ -459,7 +575,9 @@ class _OviAppState extends State<OviApp> {
     _pendingReviewOperations.dispose();
     _pendingPeopleOperations.dispose();
     _pendingHealthCaptures.dispose();
+    _pendingDietWrites.dispose();
     _pendingAffiliationWrites.dispose();
+    _pendingTransferWrites.dispose();
     _offlineTrust.dispose();
     _ranchChangeNotices.dispose();
     _navigation.dispose();
@@ -474,13 +592,32 @@ class _OviAppState extends State<OviApp> {
   Widget _framed(Widget navigator) =>
       OfflineTrustFrame(controller: _offlineTrust, child: navigator);
 
+  /// Avisos del cierre de sesión y salida desde pantallas sin acceso
+  /// (MOB-022).
+  Widget _exitFramed(Widget content) => SessionExitFrame(
+    controller: _sessionExit,
+    navigation: _navigation,
+    child: content,
+  );
+
   @override
   Widget build(BuildContext context) {
     Widget app = _buildApp(context);
+    app = ProducerFieldToolsScope(api: _fieldToolsApi, child: app);
     app = PendingReviewScope(
       service: widget.pendingReviewService ?? _apiPendingReviewService,
       operations: _pendingReviewOperations,
       evidenceSource: widget.evidenceSource,
+      child: app,
+    );
+    app = PendingDietWritesScope(writes: _pendingDietWrites, child: app);
+    app = DietServiceScope(
+      service: widget.dietService ?? _apiDietService,
+      child: app,
+    );
+    app = TransferScope(
+      service: widget.transferService ?? _apiTransferService,
+      writes: _pendingTransferWrites,
       child: app,
     );
     app = PendingHealthCapturesScope(
@@ -491,12 +628,24 @@ class _OviAppState extends State<OviApp> {
       service: widget.healthService ?? _apiHealthService,
       child: app,
     );
+    app = IndicatorServiceScope(
+      service: widget.indicatorService ?? _apiIndicatorService,
+      child: app,
+    );
+    app = FinanceServiceScope(
+      service: widget.financeService ?? _apiFinanceService,
+      child: app,
+    );
     app = PendingAnimalRegistrationsScope(
       registrations: _pendingAnimalRegistrations,
       child: app,
     );
     app = AnimalServiceScope(
       service: widget.animalService ?? _apiAnimalService,
+      child: app,
+    );
+    app = CommercialServiceScope(
+      service: widget.commercialService ?? _apiCommercialService,
       child: app,
     );
     app = PendingPeopleOperationsScope(
@@ -513,6 +662,11 @@ class _OviAppState extends State<OviApp> {
       termsVersion:
           normalizeTermsVersion(widget.affiliationTermsVersion) ??
           affiliationTermsVersionFromEnvironment(),
+      child: app,
+    );
+    app = ExportServiceScope(
+      service: _exportService,
+      onlineGateway: _onlineExportGateway,
       child: app,
     );
     app = RanchChangeNoticesScope(notices: _ranchChangeNotices, child: app);
@@ -556,18 +710,19 @@ class _OviAppState extends State<OviApp> {
                 theme: buildOviTheme(),
                 builder: (context, navigator) {
                   if (!_navigation.hasSession || _navigation.isAccountOnly) {
-                    return _framed(navigator!);
+                    return _exitFramed(_framed(navigator!));
                   }
                   final identity = _navigation.identity;
                   final permission = _navigation.shellPermission;
                   if (identity == null || permission == null) {
-                    return _UnverifiableAccess(
+                    final blocked = _UnverifiableAccess(
                       onReconnect: identity != null && _deliveryApi != null
                           ? _reconnect
                           : null,
                     );
+                    return _exitFramed(blocked);
                   }
-                  return SessionProtectionGate(
+                  final gate = SessionProtectionGate(
                     controller: _navigation.protection,
                     backGuard: _backGuard,
                     policy: _navigation.policy,
@@ -580,9 +735,10 @@ class _OviAppState extends State<OviApp> {
                       child: _framed(navigator!),
                     ),
                   );
+                  return _exitFramed(gate);
                 },
                 home: widget.requireSignIn && !_navigation.hasSession
-                    ? const AuthPage.signIn()
+                    ? AuthPage.signIn(access: widget.accessService)
                     : _navigation.isAccountOnly
                     ? const AccountOnlyShell()
                     : AppShell(destinations: widget.destinations),
@@ -591,7 +747,10 @@ class _OviAppState extends State<OviApp> {
           ),
         ),
       ),
-    ).withQueueSync(_queueSync);
+    ).withQueueSync(
+      _queueSync,
+      reconnect: _deliveryApi == null ? null : _reconnect,
+    );
   }
 }
 

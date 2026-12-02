@@ -2,10 +2,20 @@
 
 Aplicación móvil de OviApp para productores, trabajadores y veterinarios autorizados. Base generada con **Flutter 3.50.0 y Dart 3.14.0**, con proyectos nativos de Android e iOS.
 
+## Candidato de integración para Android
+
+Con OviAPI `testing` ejecutándose localmente, usa su puerto en la dirección del emulador. Configura primero un PIN, patrón o contraseña en Android. Inicia sesión con una cuenta habilitada para trabajar como productor en OviApp.
+
+```sh
+flutter run --debug --dart-define=OVIAPI_BASE_URL=http://10.0.2.2:8000
+```
+
+Consulta Animales con conexión para descargar las fichas que usarás en campo. Con un permiso local vigente, puedes volver a abrir esas fichas y guardar pesos sin señal. Al recuperar la conexión, abre **Sincronización** para enviar los pendientes y consultar los acuses. Android usa almacenamiento cifrado por cuenta y el bloqueo del dispositivo. Las secciones de alcance MOB más abajo documentan el estado de las integraciones originales.
+
 ## Qué incluye
 
 - Inicio de sesión y registro con el logo de OviApp, validación de campos y control para mostrar u ocultar la contraseña.
-- Navegación del área operativa con tres secciones: **Inicio**, **Animales** y **Cuenta y rancho**. Se muestra cuando hay una sesión activa con al menos un vínculo y la puerta de protección de sesión la admite. Los destinos se declaran en una lista (`lib/navigation/destinations.dart`).
+- Navegación del área operativa con cuatro secciones: **Inicio**, **Animales**, **Cuenta y rancho** y **Sincronización**. Se muestra cuando hay una sesión activa con al menos un vínculo y la puerta de protección de sesión la admite. Los destinos se declaran en una lista (`lib/navigation/destinations.dart`).
 - Área de cuenta en línea para una sesión sin vínculos (`lib/navigation/account_only_shell.dart`): una cuenta nueva llega a «Cuenta y rancho» y puede crear su primer rancho (RF-02). No tiene «Inicio» ni otros destinos y no abre datos de ningún rancho (ver «Ranchos»).
 - Barra de contexto visible en todas las secciones del área operativa, con el rancho activo y la cuenta. Si no hay rancho activo muestra «Sin rancho activo». Los nombres largos se recortan a dos líneas y el lector de pantalla recibe el texto completo.
 - Contexto de cuenta y rancho (`SessionController`): solo se puede activar un rancho de los vínculos activos de la cuenta y los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho no se arrastran los anteriores (reglas de negocio 2.1 y ADR-004).
@@ -15,8 +25,8 @@ Aplicación móvil de OviApp para productores, trabajadores y veterinarios autor
 - Interfaz fija en español de México (`es-MX`), incluidas las etiquetas propias de Material que leen los lectores de pantalla.
 - Tema Material 3 con el verde de marca `0xFF395C4B`, botones de al menos 48 px lógicos y avisos con texto e icono, no solo color.
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
-- Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»). Es la base técnica: todavía ninguna pantalla guarda ni muestra esos datos.
-- Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites: OviAPI todavía no expone esa ruta.
+- Almacenamiento local cifrado, una base por cuenta, con cola de capturas, acuses, borradores y copias de consulta separados por rancho (ver «Almacenamiento local»).
+- Alta de ranchos independientes (RF-02): formulario «Crear rancho» con los datos mínimos del contrato, sin pedir afiliación, y conexión con `POST /api/v1/ranches/`. El rancho creado se agrega a la sesión como rancho activo, con perfil de dueño y sin heredar permisos del rancho anterior. Ver «Ranchos» para sus límites.
 - Consulta y alta de animales comprados, donados o por regularización (RF-05, RF-15; MOB-010): inventario en línea del rancho activo, búsqueda por folio exacto, ficha con folio, identidad de campo, edad con su precisión y calidad del registro, y alta con faltantes declarados para quien tenga la concesión `animals.create`, sea dueño o trabajador. Ver «Animales (MOB-010)»: no hay integración probada con OviAPI.
 - Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usan el alta de ranchos y el alta de animales antes de reenviar un alta en duda.
 
@@ -114,14 +124,14 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 
 ### Límites de esta entrega
 
-- **No está integrada con un servidor.** OviAPI aún no implementa `ranches/` (API-011) ni el inicio de sesión real (API-006); el registro y la verificación de contactos (API-005) están en revisión y la app tampoco los usa todavía (MOB-004). `ApiRanchService` y la consulta de acuses se probaron contra el contrato con respuestas simuladas, no contra OviAPI. Como la aplicación arranca en la pantalla de acceso y el inicio de sesión todavía no está integrado, hoy ninguna persona llega a tener sesión en la aplicación instalada: «Crear rancho» lo recorren las pruebas de widgets, que establecen la sesión después de montar la aplicación en su pantalla de acceso. El cliente HTTP va sin token por la misma razón; contra un servidor real, la consulta del acuse respondería 401 y el alta se conservaría.
+- El candidato inicia sesión con OviAPI y carga los vínculos desde `auth/me/`. El registro de cuentas y la verificación de contactos siguen pendientes en la app.
 - **Huecos del contrato** (`CONTRATOS_API.md`) que impiden completar la integración y que no se resolvieron inventando campos:
   - No define cómo viaja la advertencia de coincidencia en la respuesta de `POST ranches/`. `ApiRanchService` siempre entrega «sin coincidencia»; el aviso solo se comprueba en las pruebas de widgets.
   - `POST ranches/` devuelve el rancho, pero no el vínculo ni las concesiones de quien lo creó. La app agrega el vínculo como dueño con permisos vacíos hasta que exista una consulta que los entregue.
   - El catálogo de países no existe; por eso solo se ofrece México u otro código escrito a mano.
 - **No implementado en esta entrega** (el contrato sí lo permite):
   - Cargar el vínculo propio con cada rancho. `GET R/members/` permite a cada persona leer su propio vínculo «por `me`» (`CONTRATOS_API.md`, tabla de miembros), pero la app no lo usa; además, el contrato no detalla la forma exacta de ese filtro. Por eso todavía no se carga «mis ranchos con mi perfil en cada uno» desde el servidor.
-  - Reintentos automáticos con espera. ADR-005 pide procesar los pendientes al recuperar la conexión, con esperas de 5, 15 y 60 segundos y luego cada 5 minutos, y respetar `Retry-After`. Aquí solo hay una consulta automática del acuse al volver con un alta en duda guardada; el reenvío, y cualquier consulta posterior, ocurren cuando la persona toca «Reintentar el envío». La aplicación no detecta que la conexión regresó, no programa esperas y no lee `Retry-After`. Un `401` conserva el alta, pero la renovación única de acceso de ADR-004 depende del inicio de sesión real, que no existe.
+  - Reintentos automáticos con espera. ADR-005 pide procesar los pendientes al recuperar la conexión, con esperas de 5, 15 y 60 segundos y luego cada 5 minutos, y respetar `Retry-After`. Aquí solo hay una consulta automática del acuse al volver con un alta en duda guardada; el reenvío, y cualquier consulta posterior, ocurren cuando la persona toca «Reintentar el envío». La aplicación no detecta que la conexión regresó, no programa esperas y no lee `Retry-After`. Un `401` conserva el alta pendiente.
 - **Un alta en duda sin acuse cuyo reenvío recibe siempre 403 o 404 se queda en duda.** Si la consulta del acuse responde 404 y el reenvío de la misma operación recibe de forma permanente un 403 o un 404 (por ejemplo, porque la cuenta ya no puede crear ranchos), el alta se conserva en duda y la persona no puede capturar otra en esa cuenta: el contrato advierte que un 404 del acuse no prueba que el primer envío no siga en curso, y retirarla permitiría un segundo rancho. Cada reintento vuelve a consultar el acuse, así que si el primer envío llegó, se aplica. El contrato no define cuándo puede darse por perdido un envío sin acuse; hasta que lo haga, no se inventa un plazo.
 - **Un acuse `UNDER_REVIEW` deja el alta conservada.** El contrato no define una revisión para `POST ranches/`; si el servidor la respondiera, la aplicación no reenvía y espera a que una consulta posterior traiga el resultado.
 - **El rancho que se aplica desde un acuse lleva los datos del contenido congelado.** El acuse solo trae el identificador y la versión del recurso, no el Rancho; el nombre que se muestra es el que se envió. La advertencia de coincidencia tampoco viaja en el acuse.
@@ -133,7 +143,7 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 - **El área de cuenta no se oculta en la lista de aplicaciones recientes.** Queda fuera de la puerta de MOB-006, que es la que tapa el contenido en segundo plano. Solo muestra el nombre de la cuenta y, con el formulario abierto, los datos del rancho que esa misma cuenta está capturando.
 - **El almacén seguro de intenciones no se ha ejercitado en un teléfono.** `SecurePendingIntentStore` usa el mismo complemento y las mismas opciones que el almacén de claves de MOB-002, en otro espacio de nombres. Las pruebas de host usan un doble en memoria y modelan el reinicio del proceso creando otra instancia sobre el mismo almacén; no hay todavía una prueba de integración en dispositivo ni un ensayo que mate el proceso real con un alta en vuelo. Igual que con las claves de las bases, no está verificado que la entrada sobreviva al reinicio del teléfono.
 - **El alta pendiente se queda en el teléfono donde se envió.** Si la persona cambia de teléfono o desinstala la aplicación con un alta en duda, esa intención se pierde (la aplicación no hace copias de seguridad); debe revisar su lista de ranchos antes de capturar de nuevo.
-- **Un rancho recién creado no tiene autorización offline.** El vínculo se agrega como dueño con permisos vacíos y la autorización offline solo la entregará API-028 (`POST sync/authorization/` con el rancho nuevo), que no existe. Mientras tanto, con la puerta de MOB-006, crear un rancho deja la aplicación en «Acceso offline no disponible»: el rancho queda en la sesión y activo y esa pantalla muestra la confirmación del alta, pero no hay contenido ni forma de volver a «Cuenta y rancho» hasta que exista la autorización. Las pruebas que recorren el flujo completo usan una dependencia de prueba que simula al servidor autorizando al dueño (`ownerAuthorizedSessionNavigation`, en `test/support/ranch_fakes.dart`), y una prueba aparte comprueba el caso sin autorización.
+- **Permisos del rancho recién creado.** La aplicación agrega el vínculo con permisos vacíos hasta cargar la sesión emitida por OviAPI. La puerta muestra la confirmación del alta y mantiene protegidas las pantallas del rancho hasta que se verifiquen sus permisos y su autorización offline.
 - **Con vínculos y sin protección de sesión no hay contenido.** `lib/main.dart` no pasa dependencias de protección de sesión (`sessionNavigation` es `null` hasta que existan API-028 y los adaptadores nativos de reloj y desbloqueo), así que la puerta de MOB-006 bloquea toda sesión que tenga algún vínculo. Una cuenta sin vínculos sí llega a «Crear rancho»; después de crear su primer rancho queda, como cualquier otra, en «Acceso offline no disponible» hasta que exista esa autorización. Una cuenta que ya tiene vínculos y no tiene autorización offline tampoco llega a «Crear rancho» para dar de alta otro; si esa cuenta tiene un alta en duda guardada en el teléfono, la intención se conserva, pero su acuse no se consulta ni se puede retomar hasta que la cuenta vuelva a tener acceso.
 - `ApiRanchService.listRanches` lee `GET ranches/` con la paginación de ADR-003, pero ninguna pantalla lo usa todavía.
 - No se guardan borradores del formulario antes de enviarlo: solo el contenido de un alta ya enviada y sin resultado conocido.
@@ -205,9 +215,9 @@ Un acuse que no cumple el contrato o que es de otra operación no se aplica: cue
 
 ### Límites de esta entrega
 
-- **No está integrada con un servidor.** `ApiAnimalService` se probó contra el contrato con respuestas simuladas, no contra OviAPI (API-015 y API-016): no hay integración probada, y una interfaz con datos simulados no sustituye la integración aceptada. Como la aplicación arranca en la pantalla de acceso y el inicio de sesión todavía no está integrado, hoy «Animales» no es alcanzable en la aplicación: solo lo recorren las pruebas de widgets. Además, en producción la puerta de protección de sesión de MOB-006 bloquea toda sesión mientras no existan API-028 y los adaptadores nativos (ver «Ranchos»).
-- **Alta solo en línea.** El alta sin conexión por la cola local (`ANIMAL_CREATE` en `sync/operations/`, reglas 4.1) no se implementa: la lista de tipos de la cola es de otro módulo y nada envía la cola todavía (MOB-020).
-- **Consulta solo en línea.** No se lee la copia offline descargada (MOB-019).
+- La app autentica las consultas de animales con los permisos de la cuenta y el rancho activos.
+- **Alta solo en línea.** El alta sin conexión por la cola local (`ANIMAL_CREATE`) queda pendiente.
+- **Consulta en el dispositivo.** Se guardan las páginas y fichas abiertas con conexión. La copia se puede leer con la misma cuenta, rancho, dispositivo y concesión vigente.
 - **Fotografía.** La app aún no puede subir archivos (faltan API-020 y el envío de MOB-014), así que el alta se envía sin `evidence_ids` y la calidad final la calcula el servidor. La fotografía se adjuntará a la misma ficha cuando la aplicación pueda enviar fotos; esta versión no lo hace ni lo promete como función disponible. No se simula la selección de una foto.
 - **Propietario: el alta de un trabajador sigue bloqueada por una decisión pendiente con API-016.** `propietario_id` es obligatorio y debe ser un dueño o custodio válido del rancho, pero DOC-002 no dice cómo lo conoce una cuenta que no es dueña: `GET R/members/` solo lo lista el dueño («cada persona solo su vínculo por `me`») y el tipo Rancho de 1.6.2 enumera «identidad, nombre, localización permitida, zona y afiliación visible», sin el dueño. Lo que sí hace esta entrega:
   - El alta se ofrece por la concesión `animals.create`, sin exigir perfil de dueño.
@@ -243,7 +253,7 @@ Límites principales (todos en [docs/MOB-018.md](docs/MOB-018.md)):
 - **No hay selector de cámara ni de galería** (MOB-014 no trae un adaptador de plataforma): en la aplicación instalada adjuntar todavía no se ofrece; las pruebas inyectan un origen de prueba. Esto reemplaza, para las fichas ya registradas, lo que «Animales (MOB-010)» dice sobre la fotografía: la carga existe, el selector no.
 - **La fotografía del parto de una cría ya registrada no se puede adjuntar desde su ficha:** la app no conoce el parto de una ficha (`GET R/births/` no existe en OviAPI). Con API-020 como está hoy, eso abarca a todas las fichas de «Fotografía pendiente»: la fotografía de la ficha se guarda, pero no las completa; la pantalla lo avisa antes de enviar y lo confirma al releer la ficha.
 - **Las fotografías de los dos envíos de un posible duplicado no se pueden ver**, solo cuántas son.
-- **Sin integración probada:** las rutas de duplicados (API-027) y de archivos (API-020) están en ramas de OviAPI sin integrar, y la consulta de acuses (API-028) no existe en `testing`. Una interfaz con datos simulados no sustituye la integración aceptada.
+- **Validación pendiente en el servidor.** Falta recorrer desde la app el flujo completo de duplicados, adjuntos y acuses de MOB-018.
 
 ## Almacenamiento local
 
@@ -325,7 +335,7 @@ MOB-020 agrega el envío de la cola de capturas (RF-14, reglas 4.4 y ADR-005). E
 - **Reintentos** a los 5, 15 y 60 segundos y después cada 5 minutos con variación. Un `Retry-After` mayor en un 429 o un 503 se respeta sin recortarlo, también si la app se desbloquea antes. Un acceso vencido, una denegación, una validación, un conflicto o un rechazo no se reintentan solos.
 - **Solo en primer plano.** Trabaja con la app abierta, desbloqueada y con rancho activo; lo pendiente de otra cuenta, de otro rancho o de una sección sin permiso no se muestra ni se envía.
 
-Hoy la pantalla lee la cola, pero **no se entrega ninguna captura**: el almacenamiento que abre la app todavía no permite guardar acuses (el motor lo detecta y no envía), OviAPI no tiene las rutas de `sync/operations/`, no hay sesión real y ningún módulo de captura encola. Las pruebas usan la cola real en SQLite y un servidor simulado (`flutter test test/sync`).
+La app Android permite encolar pesos desde la ficha de animal. «Sincronizar ahora» comprueba la conexión, entrega capturas con la sesión y el dispositivo autorizados y refresca sus acuses. Las pruebas del motor independiente también se pueden ejecutar con `flutter test test/sync`.
 
 ## Preparar el equipo
 

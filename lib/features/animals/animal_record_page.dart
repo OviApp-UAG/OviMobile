@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../ui/status_views.dart';
+import '../../weights/weight_entry.dart';
+import '../producer/producer_field_tools.dart';
 import 'animal_catalogs.dart';
 import 'animal_display.dart';
 import 'animal_fields.dart';
@@ -22,6 +24,7 @@ class AnimalRecordPage extends StatefulWidget {
     required this.ranchId,
     required this.animalId,
     this.initial,
+    this.initialFromDevice = false,
     this.breeds,
     this.colors,
     this.today,
@@ -31,6 +34,7 @@ class AnimalRecordPage extends StatefulWidget {
   final String ranchId;
   final String animalId;
   final AnimalRecord? initial;
+  final bool initialFromDevice;
   final AnimalCatalog? breeds;
   final AnimalCatalog? colors;
 
@@ -45,6 +49,7 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
   AnimalRecord? _animal;
   AnimalDetailFailed? _failure;
   bool _loading = false;
+  late bool _fromDevice = widget.initialFromDevice;
   AnimalCatalog? _breeds;
   AnimalCatalog? _colors;
 
@@ -71,10 +76,15 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
     setState(() {
       _loading = false;
       switch (result) {
-        case AnimalDetailLoaded(:final animal):
+        case AnimalDetailLoaded(:final animal, :final fromDevice):
           _animal = animal;
+          _fromDevice = fromDevice;
         case final AnimalDetailFailed failure:
           _failure = failure;
+          if (failure.accessLost) {
+            _animal = null;
+            _fromDevice = false;
+          }
       }
     });
   }
@@ -118,6 +128,12 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
               const LoadingView(label: 'Consultando la ficha…'),
               const SizedBox(height: 16),
             ],
+            if (_fromDevice)
+              const StatusPanel(
+                kind: StatusKind.info,
+                title: 'Copia en este teléfono',
+                message: 'Se muestran los últimos datos consultados.',
+              ),
             if (_failure case final failure?) ...[
               StatusPanel(
                 kind: StatusKind.error,
@@ -164,6 +180,8 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
       ),
       const SizedBox(height: 8),
       RecordQualityLabel(code: animal.qualityCode),
+      WeightEntry(animal: animal),
+      ProducerAnimalTools(animal: animal),
       const SizedBox(height: 16),
       if (animal.evidencePending) ...[
         const StatusPanel(
@@ -189,7 +207,8 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
       line('Sexo: ${animal.sex.label}'),
       line('Raza: ${describeCatalogCode(_breeds, animal.breedCode)}'),
       line('Color: ${describeCatalogCode(_colors, animal.colorCode)}'),
-      line('Ingreso: ${formatCalendarDate(animal.entryDate)}'),
+      if (animal.entryDate case final entryDate?)
+        line('Ingreso: ${formatCalendarDate(entryDate)}'),
       const SizedBox(height: 16),
       const SectionHeading('Edad'),
       const SizedBox(height: 8),
@@ -211,7 +230,7 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
       if (animal.sex != AnimalSex.male)
         line(
           'Gestación: '
-          '${describeStatusCode(animal.condition?.label, animal.conditionCode)}',
+          '${animal.conditionCode == 'NOT_AVAILABLE' ? 'No disponible' : describeStatusCode(animal.condition?.label, animal.conditionCode)}',
         ),
       if (animal.evidenceIds.isEmpty) line('Fotografías: ninguna registrada.'),
       const SizedBox(height: 16),

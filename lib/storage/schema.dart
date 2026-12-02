@@ -11,7 +11,18 @@ const List<Migration> schemaMigrations = [
   Migration(1, _createV1),
   Migration(2, _createCaptureIntents),
   Migration(3, _createDeliveryTables),
+  Migration(4, _createAnimalConsultations),
 ];
+
+Future<void> _createAnimalConsultations(Transaction txn) => txn.execute('''
+CREATE TABLE animal_consultations (
+  ranch_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  grant_id TEXT NOT NULL,
+  cache_key TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (ranch_id, device_id, grant_id, cache_key)
+)''');
 
 /// Versión de esquema que conoce esta compilación.
 int get currentSchemaVersion => schemaMigrations.length;

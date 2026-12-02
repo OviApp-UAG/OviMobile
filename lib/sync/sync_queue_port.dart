@@ -68,16 +68,17 @@ bool syncQueueMaintenance(
 /// Cola del almacenamiento que entrega [_store] (por ejemplo,
 /// `LocalStoreController.store`).
 final class LocalStoreSyncQueue implements SyncQueuePort {
-  const LocalStoreSyncQueue(this._store);
+  const LocalStoreSyncQueue(this._store, {this.confirmedSince});
 
   final LocalStore? Function() _store;
+  final DateTime? confirmedSince;
 
   @override
   SyncQueueAccess? current() {
     final store = _store();
     final context = store?.accessContext;
     if (store == null || store.isClosed || context == null) return null;
-    return _LocalStoreAccess(store, context);
+    return _LocalStoreAccess(store, context, confirmedSince);
   }
 }
 
@@ -86,13 +87,17 @@ final class LocalStoreSyncQueue implements SyncQueuePort {
 const String _probeOperationId = 'ovimobile-sondeo-de-acuses';
 
 final class _LocalStoreAccess implements SyncQueueAccess {
-  _LocalStoreAccess(this._store, LocalStoreAccessContext context)
-    : scope = (
+  _LocalStoreAccess(
+    this._store,
+    LocalStoreAccessContext context,
+    this.confirmedSince,
+  ) : scope = (
         accountId: context.identity.accountId,
         ranchId: context.permission.ranchId,
       );
 
   final LocalStore _store;
+  final DateTime? confirmedSince;
 
   @override
   final SyncScope scope;
@@ -102,7 +107,7 @@ final class _LocalStoreAccess implements SyncQueueAccess {
 
   @override
   Future<List<QueuedOperation>> pending() =>
-      _store.queue.pending(scope.ranchId);
+      _store.queue.pending(scope.ranchId, confirmedSince: confirmedSince);
 
   @override
   Future<QueuedOperation?> find(String operationId) =>

@@ -57,14 +57,14 @@ void main() {
   setUp(() async => phone = await FakePhone.create());
   tearDown(() => phone.dispose());
 
-  test('una base nueva llega a v3 con todas las tablas y su cuenta', () async {
+  test('una base nueva llega a v4 con todas las tablas y su cuenta', () async {
     final store = await phone.factory().open(accountA);
     await store.close();
 
     final db = await phone.rawOpen(phone.pathOf(accountA));
     addTearDown(db.close);
-    expect(await readSchemaVersion(db), 3);
-    expect(currentSchemaVersion, 3);
+    expect(await readSchemaVersion(db), 4);
+    expect(currentSchemaVersion, 4);
     expect(await tableNames(db), {
       'meta',
       'operations',
@@ -79,6 +79,7 @@ void main() {
       'download_grants',
       'delivery_photos',
       'delivery_metadata',
+      'animal_consultations',
     });
     final meta = await dump(db, 'meta');
     expect(meta.firstWhere((r) => r['key'] == 'account_id')['value'], accountA);
@@ -86,7 +87,7 @@ void main() {
   });
 
   test(
-    'reabrir o reaplicar las migraciones de v2 no duplica estructuras',
+    'reabrir o reaplicar las migraciones vigentes no duplica estructuras',
     () async {
       final first = await phone.factory().open(accountA);
       bindDraftAccess(first, ranch);
@@ -105,8 +106,8 @@ void main() {
 
       final after = await phone.rawOpen(phone.pathOf(accountA));
       addTearDown(after.close);
-      expect(await runMigrations(after, schemaMigrations), 3);
-      expect(await readSchemaVersion(after), 3);
+      expect(await runMigrations(after, schemaMigrations), 4);
+      expect(await readSchemaVersion(after), 4);
       expect(await dump(after, 'operations'), before);
       expect(
         await after.rawQuery('SELECT sql FROM sqlite_master ORDER BY name'),
@@ -180,7 +181,7 @@ void main() {
       throwsA(
         isA<SchemaNewerThanApp>()
             .having((f) => f.found, 'found', 7)
-            .having((f) => f.supported, 'supported', 3),
+            .having((f) => f.supported, 'supported', 4),
       ),
     );
 
@@ -190,7 +191,7 @@ void main() {
     expect(await dump(after, 'operations'), before);
   });
 
-  test('v1 a v2 conserva borradores, UUID, relaciones y acuses', () async {
+  test('v1 a v4 conserva borradores, UUID, relaciones y acuses', () async {
     final v1 = await phone
         .factory(migrations: [schemaMigrations.first])
         .open(accountA);
@@ -247,7 +248,7 @@ void main() {
 
     final db = await phone.rawOpen(phone.pathOf(accountA));
     addTearDown(db.close);
-    expect(await readSchemaVersion(db), 3);
+    expect(await readSchemaVersion(db), 4);
     expect(await dump(db, 'capture_intents'), isEmpty);
     for (final table in tables) {
       expect(await dump(db, table), snapshot[table]);
