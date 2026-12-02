@@ -41,10 +41,19 @@ sealed class ReceiptLookupResult {
 /// Consultar fue exitoso aunque la operación no se haya aplicado: el estado
 /// puede ser conflicto o rechazo.
 final class ReceiptFound extends ReceiptLookupResult {
-  const ReceiptFound({required this.receipt, this.error});
+  const ReceiptFound({
+    required this.receipt,
+    this.error,
+    this.hasExplicitResourceFields = false,
+    this.requiresReview = false,
+    this.hasReviewFlag = false,
+  });
 
   /// Base común del acuse. Su `operationId` es el consultado.
   final ApiReceipt receipt;
+  final bool hasExplicitResourceFields;
+  final bool requiresReview;
+  final bool hasReviewFlag;
 
   /// Error de ADR-002 que el acuse conserva en un rechazo o conflicto, o
   /// `null` si no lo trae.
@@ -110,9 +119,10 @@ final class ReceiptLookupFailed extends ReceiptLookupResult {
 
 /// Consulta acuses en OviAPI con [ApiClient].
 final class ApiOperationReceiptLookup implements OperationReceiptLookup {
-  const ApiOperationReceiptLookup(this._client);
+  const ApiOperationReceiptLookup(this._client, {this.canSend});
 
   final ApiClient _client;
+  final bool Function()? canSend;
 
   @override
   Future<ReceiptLookupResult> lookup(String operationId) async {
@@ -124,7 +134,10 @@ final class ApiOperationReceiptLookup implements OperationReceiptLookup {
         'Debe ser un UUID versión 4.',
       );
     }
-    final result = await _client.get('$operationReceiptsPath$operationId/');
+    final result = await _client.get(
+      '$operationReceiptsPath$operationId/',
+      canSend: canSend,
+    );
     return switch (result) {
       ApiSuccess(statusCode: 200, :final data) => _readFound(
         data,
@@ -181,7 +194,8 @@ final class ApiOperationReceiptLookup implements OperationReceiptLookup {
       return _outOfContract(requestId);
     }
     ReceiptError? error;
-    final rawError = (data! as Map<String, Object?>)['error'];
+    final payload = data! as Map<String, Object?>;
+    final rawError = payload['error'];
     if (rawError != null) {
       final parsed = readErrorObject(rawError);
       if (parsed == null) {
@@ -193,7 +207,15 @@ final class ApiOperationReceiptLookup implements OperationReceiptLookup {
         details: parsed.details,
       );
     }
-    return ReceiptFound(receipt: receipt, error: error);
+    return ReceiptFound(
+      receipt: receipt,
+      error: error,
+      hasExplicitResourceFields:
+          payload.containsKey('resource_id') &&
+          payload.containsKey('resource_version'),
+      requiresReview: payload['requires_review'] == true,
+      hasReviewFlag: payload['requires_review'] is bool,
+    );
   }
 
   static ReceiptLookupFailed _outOfContract(String? requestId) =>
