@@ -259,6 +259,9 @@ void main() {
     final second = service.sendCalls.last;
     expect(service.sendCalls, hasLength(2));
     expect(second.operationId, isNot(first.operationId));
+    // La nueva operación se enlaza a la que terminó en conflicto (ADR-005).
+    expect(first.supersedes, isNull);
+    expect(second.supersedes, first.operationId);
     final acceptance = second.write as TransferAcceptance;
     expect(acceptance.folios.map((f) => f.folio), ['D-001', 'D-003']);
     expect(acceptance.deliveryDate.toWire(), '2026-11-20');
@@ -293,7 +296,7 @@ void main() {
     expect(service.sendCalls, isEmpty);
   });
 
-  testWidgets('una propuesta vencida o sin dueño confirmador no se acepta', (
+  testWidgets('sin dueño confirmador no se acepta ni se rechaza', (
     tester,
   ) async {
     final session = transferSession(
@@ -449,5 +452,162 @@ void main() {
     expect(service.order, ['lookup']);
     expect(service.sendCalls, isEmpty);
     expect(find.text('El servidor registró la operación.'), findsOneWidget);
+  });
+
+  testWidgets('sin los avisos de la propuesta no se ofrece confirmar', (
+    tester,
+  ) async {
+    final session = transferSession(
+      memberships: [
+        _origin(profile: 'OWNER', permissions: ownerTransferPermissions),
+      ],
+      active: originRanchId,
+    );
+    addTearDown(session.dispose);
+    final service = FakeTransferService();
+    final record = transferRecord(alerts: null);
+    service.lists[(originRanchId, TransferDirection.outgoing)] = [record];
+    service.details[(originRanchId, transferIdOne)] = record;
+    await pumpTransferApp(
+      tester,
+      session: session,
+      service: service,
+      animals: _originAnimals(),
+    );
+    await openTransfers(tester);
+    await _openDetail(tester, '2 animales · Borrador');
+    final confirm = find.widgetWithText(FilledButton, 'Revisar y confirmar');
+    await tester.scrollUntilVisible(confirm, 200, scrollable: pageScrollable());
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    await tapVisible(
+      tester,
+      find.text('No se pudieron leer los avisos sanitarios de la propuesta.'),
+    );
+  });
+
+  testWidgets('al revisar el borrador se relee cada animal: uno que dejó de '
+      'estar activo no se incluye y se congela la versión vigente', (
+    tester,
+  ) async {
+    final session = transferSession(
+      memberships: [_origin(), _destination()],
+      active: originRanchId,
+    );
+    addTearDown(session.dispose);
+    final service = FakeTransferService();
+    final animals = _originAnimals();
+    await pumpTransferApp(
+      tester,
+      session: session,
+      service: service,
+      animals: animals,
+    );
+    await openTransfers(tester);
+    await tapVisible(tester, find.text('Preparar transferencia'));
+    await tapVisible(tester, find.text('Folio OV-001'));
+    await tapVisible(tester, find.text('Folio OV-002'));
+    await tapVisible(tester, find.text('Rancho Destino Ficticio'));
+    await enterVisible(tester, 'Fecha de entrega propuesta', '2026-12-05');
+    await enterVisible(tester, 'Motivo', transferReason);
+
+    // Entre la lista y la revisión, OV-001 murió y OV-002 cambió.
+    animals.animals[originRanchId] = [
+      transferAnimal(animalIdOne, 'OV-001', version: 5, inventory: 'DEAD'),
+      transferAnimal(animalIdTwo, 'OV-002', version: 9),
+    ];
+    await tapVisible(tester, find.text('Revisar el borrador'));
+    expect(find.textContaining('OV-001 ya no se puede incluir'), findsWidgets);
+    expect(find.text('Revisa el borrador'), findsNothing);
+
+    await tapVisible(tester, find.text('Folio OV-001'));
+    await tapVisible(tester, find.text('Revisar el borrador'));
+    await tapVisible(tester, find.text('Crear el borrador'));
+    final draft = service.sendCalls.single.write as TransferDraft;
+    expect(draft.animalIds, [animalIdTwo]);
+    expect(draft.versions.single.version, 9);
+  });
+
+  testWidgets('un 400 al aceptar marca el campo y conserva lo escrito', (
+    tester,
+  ) async {
+    final session = transferSession(
+      memberships: [_destination()],
+      active: destinationRanchId,
+    );
+    addTearDown(session.dispose);
+    final service = FakeTransferService()
+      ..sendResults.add(
+        const TransferWriteRejected(
+          message: UserMessage(
+            title: 'El servidor no aceptó los datos.',
+            action: 'Revisa lo marcado.',
+          ),
+          details: [
+            (field: 'fecha_entrega', message: 'Cruza un evento posterior.'),
+          ],
+        ),
+      );
+    final record = transferRecord(status: TransferStatus.pendingAcceptance);
+    service.lists[(destinationRanchId, TransferDirection.incoming)] = [record];
+    service.details[(destinationRanchId, transferIdOne)] = record;
+    await pumpTransferApp(tester, session: session, service: service);
+    await openTransfers(tester);
+    await _openDetail(tester, '2 animales · Pendiente de aceptación');
+    await tapVisible(tester, find.text('Revisar y aceptar'));
+    await enterVisible(tester, 'Animal 1 de 2', 'D-001');
+    await enterVisible(tester, 'Animal 2 de 2', 'D-002');
+    await tapVisible(tester, find.text('Usar la fecha propuesta'));
+    await tapVisible(tester, find.text('Revisar y aceptar el lote'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Aceptar'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Cruza un evento posterior.'), findsWidgets);
+    await tapVisible(tester, find.text('D-001'));
+    final first = service.sendCalls.single;
+    await tapVisible(tester, find.text('Revisar y aceptar el lote'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Aceptar'));
+    await tester.pumpAndSettle();
+    expect(service.sendCalls, hasLength(2));
+    expect(service.sendCalls.last.supersedes, first.operationId);
+  });
+
+  testWidgets('tras reiniciar, una operación sin resultado conserva el acceso '
+      'aunque ya no haya concesión de movimientos', (tester) async {
+    final store = MemoryPendingIntentStore();
+    final lost = FakeTransferService()..loseNextResponse = true;
+    final earlier = PendingTransferWrites(store: store);
+    await earlier.restore(transferAccount.id, destinationRanchId);
+    await earlier.start(
+      lost,
+      accountId: transferAccount.id,
+      ranchId: destinationRanchId,
+      write: TransferRejection(
+        id: transferIdOne,
+        baseVersion: 2,
+        reason: 'No tenemos corral disponible',
+      ),
+    );
+    earlier.dispose();
+
+    final session = transferSession(
+      memberships: [
+        _destination(permissions: {'animals.view'}),
+      ],
+      active: destinationRanchId,
+    );
+    addTearDown(session.dispose);
+    await pumpTransferApp(
+      tester,
+      session: session,
+      service: FakeTransferService(),
+      store: store,
+    );
+    await openTransfers(tester);
+    expect(
+      find.text(
+        'El rechazo de la transferencia no tiene resultado confirmado.',
+      ),
+      findsOneWidget,
+    );
   });
 }

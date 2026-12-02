@@ -219,6 +219,22 @@ void main() {
     );
   });
 
+  test('enlaza la operación anterior solo cuando se indica', () async {
+    final s = _service((_) => _ok(_movement(status: 'ACCEPTED')));
+    await s.service.send(_destination, _acceptance(), operationId: _op);
+    const previous = '00000000-0000-4000-8000-000000000071';
+    await s.service.send(
+      _destination,
+      _acceptance(),
+      operationId: _op,
+      supersedesOperationId: previous,
+    );
+    final first = jsonDecode(s.requests[0].body) as Map<String, Object?>;
+    final second = jsonDecode(s.requests[1].body) as Map<String, Object?>;
+    expect(first.containsKey('supersedes_operation_id'), isFalse);
+    expect(second['supersedes_operation_id'], previous);
+  });
+
   test('aceptación registrada: lee la transferencia devuelta', () async {
     final s = _service((_) => _ok(_movement(status: 'ACCEPTED')));
     final result = await s.service.send(

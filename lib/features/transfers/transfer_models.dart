@@ -102,7 +102,10 @@ final class TransferFolio {
     if (json is! Map<String, Object?>) return null;
     final id = json['animal_id'];
     final folio = json['folio'];
-    if (!isTransferUuid(id) || folio is! String || !isValidFolio(folio)) {
+    // Lo que devuelve el servidor puede ser un folio histórico con otro
+    // formato: se exige texto, no el formato de captura (ese se valida al
+    // escribir, con [destinationFolioProblems]).
+    if (!isTransferUuid(id) || folio is! String || folio.trim().isEmpty) {
       return null;
     }
     return TransferFolio(animalId: id! as String, folio: folio);
@@ -227,6 +230,11 @@ final class TransferRecord {
 
   /// Folio de origen por animal, solo si el servidor lo comparte.
   final Map<String, String> animalLabels;
+
+  /// Se conocen los avisos y se pueden reconocer: el detalle los trae y
+  /// esta versión los lee. Sin eso no se ofrece confirmar ni aceptar
+  /// («[] solo si no hay alertas requeridas», 1.6.2.E).
+  bool get alertsKnown => alerts != null && !alertsUnreadable;
 
   /// El rancho [ranchId] es el origen.
   bool isOrigin(String ranchId) => originRanchId == ranchId;

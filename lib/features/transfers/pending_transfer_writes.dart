@@ -41,7 +41,13 @@ final class PendingTransferWrite {
     required this.write,
     required this.firstSentAt,
     this.inDoubt = false,
+    this.supersedes,
   });
+
+  /// Operación anterior, terminada en conflicto o rechazo, que esta corrige
+  /// (`supersedes_operation_id`, ADR-005). Forma parte del contenido
+  /// congelado.
+  final String? supersedes;
 
   /// Identificador de la intención. Todo reintento lo conserva.
   final String operationId;
@@ -62,6 +68,7 @@ final class PendingTransferWrite {
           write: write,
           firstSentAt: firstSentAt,
           inDoubt: true,
+          supersedes: supersedes,
         );
 }
 
@@ -93,7 +100,16 @@ class PendingTransferWrites extends ChangeNotifier {
   final Map<_Scope, Future<TransferWriteResult>> _inFlight = {};
   final Map<_Scope, TransferRestoreState> _restored = {};
   final Map<_Scope, Future<void>> _restoring = {};
+
+  /// Última operación de cada ámbito que terminó sin aplicarse (conflicto
+  /// o rechazo), para enlazarla desde la que la corrige. Solo en memoria.
+  final Map<_Scope, String> _unapplied = {};
   bool _disposed = false;
+
+  /// Operación de [accountId] en [ranchId] que terminó en conflicto o
+  /// rechazo y todavía no se ha corregido, o `null`.
+  String? unappliedFor(String accountId, String ranchId) =>
+      _unapplied[(accountId, ranchId)];
 
   /// Escritura sin resultado de [accountId] en [ranchId], o `null`.
   PendingTransferWrite? pendingFor(String accountId, String ranchId) =>
@@ -159,6 +175,7 @@ class PendingTransferWrites extends ChangeNotifier {
     required String accountId,
     required String ranchId,
     required TransferWrite write,
+    String? supersedes,
   }) {
     final scope = (accountId, ranchId);
     if (!canStart(accountId, ranchId)) {
@@ -170,6 +187,7 @@ class PendingTransferWrites extends ChangeNotifier {
       operationId: newOperationId(),
       write: write,
       firstSentAt: _now(),
+      supersedes: supersedes,
     );
     _pending[scope] = pending;
     return _start(scope, pending, () async {
@@ -252,6 +270,7 @@ class PendingTransferWrites extends ChangeNotifier {
       scope.$2,
       pending.write,
       operationId: pending.operationId,
+      supersedesOperationId: pending.supersedes,
     ),
     effect: null,
   );
@@ -375,6 +394,15 @@ class PendingTransferWrites extends ChangeNotifier {
     switch (effect) {
       case _Effect.settle:
         _pending.remove(scope);
+        if (step.result is TransferWriteConflict ||
+            step.result is TransferWriteRejected ||
+            (step.result is TransferWriteFailed &&
+                (step.result as TransferWriteFailed).kind ==
+                    TransferFailureKind.knownRejection)) {
+          _unapplied[scope] = current.operationId;
+        } else if (step.result is TransferWriteDone) {
+          _unapplied.remove(scope);
+        }
       case _Effect.keepInDoubt:
         _pending[scope] = current._markedInDoubt();
       case _Effect.keep:
@@ -453,6 +481,7 @@ class PendingTransferWrites extends ChangeNotifier {
           'first_sent_at': pending.firstSentAt.toUtc().toIso8601String(),
           'in_doubt': inDoubt,
           'write': pending.write.toStorage(),
+          'supersedes': ?pending.supersedes,
         }),
       );
       return true;
@@ -478,6 +507,11 @@ class PendingTransferWrites extends ChangeNotifier {
     final firstSentAt = json['first_sent_at'];
     final inDoubt = json['in_doubt'];
     final write = TransferWrite.fromStorage(json['write']);
+    final supersedes = json['supersedes'];
+    if (supersedes != null &&
+        (supersedes is! String || !isOperationId(supersedes))) {
+      return null;
+    }
     final sentAt = firstSentAt is String
         ? DateTime.tryParse(firstSentAt)
         : null;
@@ -493,6 +527,7 @@ class PendingTransferWrites extends ChangeNotifier {
       write: write,
       firstSentAt: sentAt,
       inDoubt: inDoubt,
+      supersedes: supersedes as String?,
     );
   }
 

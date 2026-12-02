@@ -247,11 +247,11 @@ Límites principales (todos en [docs/MOB-018.md](docs/MOB-018.md)):
 
 ## Transferencias entre ranchos (MOB-037)
 
-«Animales» → **«Transferencias entre ranchos»** (`lib/features/transfers/`). Parte móvil de RF-05, RF-17 y RF-20 para las transferencias (reglas 7.4; escenarios A-27 y A-28). El detalle —rutas, tabla de resultados, dependencias y dudas— está en [docs/MOB-037.md](docs/MOB-037.md).
+«Animales» → **«Transferencias entre ranchos»** (`lib/features/transfers/`). Parte móvil de RF-05, RF-17 y RF-20 para las transferencias (reglas 7.4; escenario A-27; A-28 depende de API-048). El detalle —rutas, tabla de resultados, dependencias y dudas— está en [docs/MOB-037.md](docs/MOB-037.md).
 
 - **Quién hace qué:** con `movements.prepare` (trabajador o dueño) se prepara un borrador desde el rancho activo; un dueño con `movements.confirm` lo confirma o lo cancela en el origen, y un dueño con esa concesión en el destino acepta el lote completo o lo rechaza. Todo en línea.
 - **Nada viene marcado:** animales, destino, fecha, folios y avisos se eligen o escriben uno por uno. La lista se congela al revisar y cada confirmación o aceptación pide un resumen antes de enviarse.
-- **Nada cambia de rancho hasta la aceptación:** una propuesta pendiente no saca animales del inventario ni hace dueño a nadie. Un folio ocupado en el destino (409) se marca en su campo y cambiarlo es una operación nueva.
+- **Nada cambia de rancho hasta la aceptación:** una propuesta pendiente no saca animales del inventario ni hace dueño a nadie. Un folio ocupado en el destino (409) se marca en su campo y cambiarlo es una operación nueva, enlazada a la anterior con `supersedes_operation_id`.
 - **Cada parte ve solo lo suyo:** del otro rancho solo se muestra el nombre si la cuenta también está vinculada a él. Se muestran los avisos sanitarios y los límites del historial que viaja con el animal; la app no maneja precios ni cobros.
 - **ADR-005:** cada operación se guarda en el teléfono antes de enviarse (`PendingIntentStore`, entrada propia por cuenta y rancho). Una en duda solo se retoma consultando su acuse; solo con 404 se reenvía la misma, y si la consulta falla se conserva.
 - **No cambia el esquema de SQLite** (sigue en la versión 3) y las pantallas se abren dentro de la puerta de protección de sesión.

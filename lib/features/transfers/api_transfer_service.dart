@@ -1,7 +1,7 @@
 /// Implementación de [TransferService] contra OviAPI (DOC-002 1.6.9,
 /// ADR-001, ADR-002, ADR-003 y ADR-005).
 ///
-/// OviAPI todavía no publica estas rutas (API-046/API-047); esta clase
+/// OviAPI todavía no publica estas rutas (API-047); esta clase
 /// sigue el contrato tal como está escrito.
 library;
 
@@ -135,6 +135,7 @@ final class ApiTransferService implements TransferService {
     String ranchId,
     TransferWrite write, {
     required String operationId,
+    String? supersedesOperationId,
   }) async {
     final path = _writePath(ranchId, write);
     if (path == null) {
@@ -145,7 +146,10 @@ final class ApiTransferService implements TransferService {
     }
     final result = await _client.post(
       path,
-      body: write.toJson(operationId: operationId),
+      body: {
+        ...write.toJson(operationId: operationId),
+        'supersedes_operation_id': ?supersedesOperationId,
+      },
     );
     return switch (result) {
       ApiSuccess(:final statusCode)

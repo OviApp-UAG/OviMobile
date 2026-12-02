@@ -123,7 +123,7 @@ class ConfirmTransferPage extends StatelessWidget {
         animals == null ||
         !record.isOrigin(decision.membership.ranch.id) ||
         record.status != TransferStatus.draft ||
-        record.alertsUnreadable) {
+        !record.alertsKnown) {
       return _unavailable(title);
     }
     return Scaffold(
@@ -382,7 +382,7 @@ class AcceptTransferPage extends StatelessWidget {
     if (decision == null ||
         !record.isDestination(decision.membership.ranch.id) ||
         record.status != TransferStatus.pendingAcceptance ||
-        record.alertsUnreadable ||
+        !record.alertsKnown ||
         record.proposedVersions == null) {
       return _unavailable(title);
     }
@@ -439,6 +439,10 @@ class _AcceptBodyState extends State<_AcceptBody> {
   String? _alertsError;
   bool _sending = false;
   ({StatusKind kind, String title, String message, String? reference})? _notice;
+
+  /// Aceptación de esta pantalla que terminó en conflicto o rechazo; la
+  /// siguiente la corrige y la enlaza (`supersedes_operation_id`).
+  String? _supersedes;
 
   String get _ranchId => widget.membership.ranch.id;
   List<TransferAlert> get _alerts => widget.record.alerts ?? const [];
@@ -532,28 +536,58 @@ class _AcceptBodyState extends State<_AcceptBody> {
         acknowledged: _alerts,
         versions: record.proposedVersions!,
       ),
+      supersedes: _supersedes,
     );
     if (!mounted) return;
     final kept = widget.writes.pendingFor(account, _ranchId) != null;
-    if (result
+    if (!kept) {
+      switch (result) {
+        // El folio ocupado se resuelve aquí, antes de aceptar: cambiarlo es
+        // una operación nueva (DOC-002 1.6.14.D), enlazada a esta.
         case TransferWriteConflict(
           kind: TransferConflictKind.folio,
           :final folioAnimalIndexes,
-        )
-        when !kept) {
-      // El folio ocupado se resuelve aquí, antes de aceptar: cambiarlo es
-      // una operación nueva (DOC-002 1.6.14.D).
-      setState(() {
-        _sending = false;
-        _notice = transferResultNotice(result);
-        _folioErrors = {
-          for (final index in folioAnimalIndexes)
-            if (index >= 0 && index < record.animalIds.length)
-              record.animalIds[index]:
-                  'Este folio ya está ocupado en tu rancho.',
-        };
-      });
-      return;
+        ):
+          setState(() {
+            _sending = false;
+            _notice = transferResultNotice(result);
+            _supersedes = widget.writes.unappliedFor(account, _ranchId);
+            _folioErrors = {
+              for (final index in folioAnimalIndexes)
+                if (index >= 0 && index < record.animalIds.length)
+                  record.animalIds[index]:
+                      'Este folio ya está ocupado en tu rancho.',
+            };
+          });
+          return;
+        // Datos no admitidos (ADR-002): se marcan los campos conocidos y la
+        // persona corrige sin perder lo escrito.
+        case TransferWriteRejected(:final details):
+          final folioErrors = <String, String>{};
+          String? dateError;
+          for (final detail in details) {
+            final field = detail.field ?? '';
+            final match = RegExp(r'^folios_destino\[(\d+)\]').firstMatch(field);
+            final index = match == null ? null : int.parse(match.group(1)!);
+            if (index != null &&
+                index >= 0 &&
+                index < record.animalIds.length) {
+              folioErrors[record.animalIds[index]] = detail.message;
+            } else if (field == 'fecha_entrega') {
+              dateError = detail.message;
+            }
+          }
+          setState(() {
+            _sending = false;
+            _notice = transferResultNotice(result);
+            _supersedes = widget.writes.unappliedFor(account, _ranchId);
+            _folioErrors = folioErrors;
+            _dateError = dateError;
+          });
+          return;
+        default:
+          break;
+      }
     }
     Navigator.of(context).pop(result);
   }

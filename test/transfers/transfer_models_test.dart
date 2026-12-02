@@ -61,7 +61,7 @@ void main() {
     });
 
     test('rechaza animales repetidos, identificadores sin forma y folios '
-        'inválidos', () {
+        'vacíos', () {
       expect(
         TransferRecord.tryParse(
           _movement(
@@ -81,7 +81,7 @@ void main() {
           _movement(
             extra: {
               'folios_destino': [
-                {'animal_id': _a, 'folio': 'CON ESPACIO'},
+                {'animal_id': _a, 'folio': '  '},
               ],
             },
           ),

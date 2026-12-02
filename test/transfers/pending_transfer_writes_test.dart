@@ -285,6 +285,57 @@ void main() {
     },
   );
 
+  test('la corrección de un conflicto se enlaza y el enlace viaja en el '
+      'reintento y tras un cierre', () async {
+    final store = MemoryPendingIntentStore();
+    final service = FakeTransferService()
+      ..sendResults.add(
+        const TransferWriteConflict(
+          kind: TransferConflictKind.folio,
+          message: UserMessage(title: 't', action: 'a'),
+          durable: true,
+        ),
+      );
+    final writes = PendingTransferWrites(store: store);
+    await writes.restore(_account, destinationRanchId);
+    await writes.start(
+      service,
+      accountId: _account,
+      ranchId: destinationRanchId,
+      write: _accept(),
+    );
+    final failed = service.sendCalls.single.operationId;
+    expect(writes.unappliedFor(_account, destinationRanchId), failed);
+    expect(writes.unappliedFor('otra-cuenta', destinationRanchId), isNull);
+
+    service.loseNextResponse = true;
+    await writes.start(
+      service,
+      accountId: _account,
+      ranchId: destinationRanchId,
+      write: _accept(),
+      supersedes: failed,
+    );
+    expect(service.sendCalls.last.supersedes, failed);
+    writes.dispose();
+
+    final again = PendingTransferWrites(store: store);
+    addTearDown(again.dispose);
+    await again.restore(_account, destinationRanchId);
+    expect(again.pendingFor(_account, destinationRanchId)!.supersedes, failed);
+    service.lookupResults.add(const ReceiptAbsent());
+    await again.retry(
+      service,
+      accountId: _account,
+      ranchId: destinationRanchId,
+    );
+    expect(service.sendCalls.last.supersedes, failed);
+    expect(
+      service.sendCalls.last.operationId,
+      service.sendCalls[1].operationId,
+    );
+  });
+
   test(
     'tras un cierre se recupera en duda y solo con su cuenta y rancho',
     () async {

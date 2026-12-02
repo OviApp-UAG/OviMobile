@@ -303,7 +303,7 @@ class _DetailBodyState extends State<_DetailBody> {
     if (owner && origin && status == TransferStatus.draft) {
       actions.add(
         FilledButton.icon(
-          onPressed: !canStart || _acting || record.alertsUnreadable
+          onPressed: !canStart || _acting || !record.alertsKnown
               ? null
               : () => unawaited(
                   _openDecision(ConfirmTransferPage(record: record)),
@@ -333,7 +333,7 @@ class _DetailBodyState extends State<_DetailBody> {
           onPressed:
               !canStart ||
                   _acting ||
-                  record.alertsUnreadable ||
+                  !record.alertsKnown ||
                   record.proposedVersions == null
               ? null
               : () => unawaited(
@@ -403,10 +403,10 @@ class _DetailBodyState extends State<_DetailBody> {
           }(),
         ),
       const SizedBox(height: 8),
-      if (record.alertsUnreadable)
+      if (!record.alertsKnown)
         const StatusPanel(
           kind: StatusKind.warning,
-          title: 'Hay avisos que esta versión no puede leer.',
+          title: 'No se pudieron leer los avisos sanitarios de la propuesta.',
           message:
               'No se puede confirmar ni aceptar sin reconocerlos. Puede que '
               'la aplicación necesite actualizarse.',
@@ -446,10 +446,10 @@ class _DetailBodyState extends State<_DetailBody> {
         if (record.proposedVersions == null)
           const StatusPanel(
             kind: StatusKind.warning,
-            title: 'La propuesta no trae las versiones de los animales.',
+            title: 'No se puede aceptar: faltan datos de la propuesta.',
             message:
-                'Sin ellas no se puede aceptar. Intenta más tarde o avisa a '
-                'soporte.',
+                'Intenta más tarde. Si continúa, avisa a soporte: puede que '
+                'la aplicación necesite actualizarse.',
           ),
         const Text(wholeLotText),
         const SizedBox(height: 16),

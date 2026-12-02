@@ -114,6 +114,10 @@ class _PrepareBodyState extends State<_PrepareBody> {
   TransferDraft? _frozen;
   List<AnimalRecord> _frozenAnimals = const [];
   bool _sending = false;
+  bool _checking = false;
+
+  /// Operación de esta pantalla que terminó en conflicto o rechazo.
+  String? _supersedes;
   ({StatusKind kind, String title, String message, String? reference})? _notice;
 
   String get _ranchId => widget.membership.ranch.id;
@@ -179,7 +183,35 @@ class _PrepareBodyState extends State<_PrepareBody> {
     });
   }
 
-  void _review() {
+  /// Vuelve a leer cada animal elegido para congelar su estado y versión
+  /// vigentes (ADR-005: «consulta la versión vigente, revisa y confirma una
+  /// operación nueva con versión actual»). Devuelve el problema, o `null`.
+  Future<String?> _refreshSelected() async {
+    final fresh = <AnimalRecord>[];
+    for (final chosen in List.of(_selected)) {
+      final result = await widget.animals.fetchAnimal(
+        ranchId: _ranchId,
+        animalId: chosen.id,
+      );
+      if (result is! AnimalDetailLoaded || result.animal.id != chosen.id) {
+        return 'No se pudo consultar el estado actual de los animales '
+            'elegidos. Intenta de nuevo.';
+      }
+      if (!_selectable(result.animal)) {
+        return 'El animal con folio ${result.animal.folio} ya no se puede '
+            'incluir: '
+            '${InventoryState.fromCode(result.animal.inventoryCode)?.label ?? 'estado no reconocido'}.';
+      }
+      fresh.add(result.animal);
+    }
+    _selected
+      ..clear()
+      ..addAll(fresh);
+    return null;
+  }
+
+  Future<void> _review() async {
+    if (_checking) return;
     final date = CalendarDate.tryParse(_date.text.trim());
     setState(() {
       _animalsError = _selected.isEmpty
@@ -192,10 +224,20 @@ class _PrepareBodyState extends State<_PrepareBody> {
           ? 'Escribe una fecha existente con el formato AAAA-MM-DD.'
           : null;
       _reasonError = transferReasonProblem(_reason.text);
-      if (_animalsError == null &&
-          _destinationError == null &&
-          _dateError == null &&
-          _reasonError == null) {
+    });
+    if (_animalsError != null ||
+        _destinationError != null ||
+        _dateError != null ||
+        _reasonError != null) {
+      return;
+    }
+    setState(() => _checking = true);
+    final problem = await _refreshSelected();
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      _animalsError = problem;
+      if (problem == null) {
         _frozenAnimals = List.unmodifiable(_selected);
         _frozen = TransferDraft(
           destinationRanchId: _destinationId!,
@@ -228,6 +270,7 @@ class _PrepareBodyState extends State<_PrepareBody> {
       accountId: account,
       ranchId: _ranchId,
       write: draft,
+      supersedes: _supersedes,
     );
     if (!mounted) return;
     final kept = widget.writes.pendingFor(account, _ranchId) != null;
@@ -238,6 +281,8 @@ class _PrepareBodyState extends State<_PrepareBody> {
     setState(() {
       _sending = false;
       _notice = transferResultNotice(result);
+      // El siguiente envío desde esta pantalla corrige este y lo enlaza.
+      _supersedes = widget.writes.unappliedFor(account, _ranchId);
     });
   }
 
@@ -373,8 +418,10 @@ class _PrepareBodyState extends State<_PrepareBody> {
           const SizedBox(height: 16),
         ],
         FilledButton(
-          onPressed: _review,
-          child: const Text('Revisar el borrador'),
+          onPressed: _checking ? null : () => unawaited(_review()),
+          child: Text(
+            _checking ? 'Consultando los animales…' : 'Revisar el borrador',
+          ),
         ),
       ],
     );

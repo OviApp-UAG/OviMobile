@@ -33,8 +33,27 @@ String transferRanchName(ActiveSession session, String ranchId) {
 /// Acceso «Transferencias entre ranchos». Solo se dibuja con una concesión
 /// de movimientos en el rancho activo o con una escritura sin resultado de
 /// la cuenta en ese rancho.
-class TransfersEntryButton extends StatelessWidget {
+class TransfersEntryButton extends StatefulWidget {
   const TransfersEntryButton({super.key});
+
+  @override
+  State<TransfersEntryButton> createState() => _TransfersEntryButtonState();
+}
+
+class _TransfersEntryButtonState extends State<TransfersEntryButton> {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Lee lo guardado para que una operación sin resultado de un proceso
+    // anterior siga teniendo acceso aunque la cuenta ya no tenga la
+    // concesión.
+    final session = SessionScope.of(context).state;
+    final scope = TransferScope.maybeOf(context);
+    final ranch = session is ActiveSession ? session.activeMembership : null;
+    if (session is ActiveSession && scope != null && ranch != null) {
+      unawaited(scope.writes.restore(session.account.id, ranch.ranch.id));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -164,17 +183,23 @@ class _TransfersBodyState extends State<_TransfersBody> {
     if (mounted) setState(() {});
   }
 
+  /// Cambia con cada recarga: una respuesta de una carga anterior se
+  /// descarta en lugar de mezclarse con la lista nueva.
+  int _generation = 0;
+
   void _reload() {
     if (!canConsultTransfers(widget.membership) || widget.service == null) {
       return;
     }
+    _generation++;
     for (final direction in TransferDirection.values) {
       final list = _lists[direction]!;
       list
         ..items.clear()
         ..page = 0
         ..hasNext = false
-        ..failure = null;
+        ..failure = null
+        ..loading = false;
       unawaited(_loadMore(direction));
     }
   }
@@ -183,13 +208,14 @@ class _TransfersBodyState extends State<_TransfersBody> {
     final service = widget.service;
     final list = _lists[direction]!;
     if (service == null || list.loading) return;
+    final generation = _generation;
     setState(() => list.loading = true);
     final result = await service.listTransfers(
       ranchId: _ranchId,
       direction: direction,
       page: list.page + 1,
     );
-    if (!mounted) return;
+    if (!mounted || generation != _generation) return;
     setState(() {
       list.loading = false;
       switch (result) {
@@ -206,7 +232,11 @@ class _TransfersBodyState extends State<_TransfersBody> {
 
   Future<void> _retryPending() async {
     final service = widget.service;
-    if (service == null) return;
+    if (service == null ||
+        widget.writes.pendingFor(_accountId, _ranchId) == null ||
+        widget.writes.inFlightFor(_accountId, _ranchId) != null) {
+      return;
+    }
     final result = await widget.writes.retry(
       service,
       accountId: _accountId,

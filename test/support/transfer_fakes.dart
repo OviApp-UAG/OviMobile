@@ -134,7 +134,12 @@ const TransferAlert withdrawalAlert = TransferAlert(
   animalId: animalIdOne,
 );
 
-typedef SendCall = ({String ranchId, TransferWrite write, String operationId});
+typedef SendCall = ({
+  String ranchId,
+  TransferWrite write,
+  String operationId,
+  String? supersedes,
+});
 
 /// Servicio de transferencias simulado, con registro idempotente por
 /// `operation_id` (ADR-005).
@@ -188,8 +193,14 @@ class FakeTransferService implements TransferService {
     String ranchId,
     TransferWrite write, {
     required String operationId,
+    String? supersedesOperationId,
   }) {
-    sendCalls.add((ranchId: ranchId, write: write, operationId: operationId));
+    sendCalls.add((
+      ranchId: ranchId,
+      write: write,
+      operationId: operationId,
+      supersedes: supersedesOperationId,
+    ));
     order.add('send');
     final waiting = pendingSend;
     if (waiting != null) {

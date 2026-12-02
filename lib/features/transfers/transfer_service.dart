@@ -1,8 +1,8 @@
 /// Consulta y escrituras de transferencias entre ranchos (MOB-037,
 /// DOC-002 1.6.9).
 ///
-/// Las rutas existen en el contrato, pero no en OviAPI todavía (API-046 y
-/// API-047 no están en `testing`). Las pruebas usan un doble; la
+/// Las rutas existen en el contrato, pero no en OviAPI todavía (API-047 y
+/// la preparación de borradores no están en ninguna rama). Las pruebas usan un doble; la
 /// implementación contra el servidor es `ApiTransferService`.
 library;
 
@@ -36,11 +36,14 @@ abstract interface class TransferService {
     required String transferId,
   });
 
-  /// Envía [write] una sola vez con [operationId].
+  /// Envía [write] una sola vez con [operationId]. [supersedesOperationId]
+  /// enlaza la operación que terminó en conflicto o rechazo y que esta
+  /// corrige (ADR-005, «Cola local»; `supersedes_operation_id?`, 1.6.2.B).
   Future<TransferWriteResult> send(
     String ranchId,
     TransferWrite write, {
     required String operationId,
+    String? supersedesOperationId,
   });
 
   /// Acuse de [operationId] (`GET sync/operations/{id}/`, ADR-005).
