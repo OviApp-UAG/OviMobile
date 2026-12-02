@@ -32,6 +32,19 @@ Consulta Animales con conexión para descargar las fichas que usarás en campo. 
 
 Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
 
+## Cerrar sesión y cambiar de cuenta (MOB-022)
+
+Parte de dispositivo de RF-01, RF-14 y RNF-02 (reglas de negocio 2.5, 4.2 y 4.3, ADR-004). Código en `lib/session_exit/`; detalle, límites y pendientes en [`docs/MOB-022.md`](docs/MOB-022.md).
+
+- En «Cuenta y rancho» está «Cerrar sesión o cambiar de cuenta». Antes de cerrar se indica cuántos pendientes hay (capturas sin enviar, capturas con acuse que siguen abiertas y borradores) y se advierte que, sin respaldo, desinstalar OviApp, borrar sus datos o perder el teléfono destruye lo no enviado, y que reinstalar no renueva los 7 días sin conexión. Tener pendientes no impide cerrar.
+- **Cerrar sesión no borra nada**: la cola, los acuses, los borradores y la clave quedan cifrados y ligados a su cuenta. Otra cuenta que entre en el mismo teléfono no los ve ni los envía, y la cuenta original los recupera intactos al volver. Retirar una copia de consulta ya sincronizada es otra acción y nunca incluye pendientes.
+- El cierre local ocurre siempre, también sin red. Las credenciales ordinarias se retiran del cliente y la sesión se revoca con `POST auth/logout/`; si no se puede confirmar, se avisa y se completa al reconectar con una renovación retenida en un espacio propio del almacén seguro, que solo sirve para revocar.
+- Después de cerrar, la pantalla de acceso muestra el resultado y, mientras una cuenta haya dejado trabajo sin enviar, la advertencia de no desinstalar. Nunca nombra a la cuenta ni al rancho ni da conteos.
+- Con la autorización offline vencida o no verificable, o bloqueada sin desbloqueo disponible, la pantalla de bloqueo ofrece cerrar sesión para poder cambiar de cuenta (A-22).
+- Al cambiar de cuenta se sueltan de memoria el conteo revisado, las imágenes decodificadas y el portapapeles, y cada módulo registrado deja de trabajar por la cuenta anterior.
+
+Límites: el conteo solo alcanza al rancho activo y a las secciones que el acceso deja consultar; hoy el almacenamiento no deja retirar copias de consulta (falta el verificador de ADR-007); y sin inicio de sesión integrado no hay credenciales que retirar, así que la revocación en el servidor solo se recorre en pruebas.
+
 ## Qué sigue sin implementarse
 
 - Integración de inicio de sesión, renovación y cierre de sesión con OviAPI. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`).
