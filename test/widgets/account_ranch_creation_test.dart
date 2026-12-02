@@ -73,6 +73,20 @@ Future<void> startCreationAndLeave(WidgetTester tester) async {
   await tester.tap(find.text('Salir'));
   await tester.pumpAndSettle();
   expect(find.byType(CreateRanchPage), findsNothing);
+  await scrollAccountToTop(tester);
+}
+
+/// «Cuenta y rancho» conserva el desplazamiento hasta «Crear rancho», que
+/// con las secciones integradas en testing ya no cabe sin desplazarse; el
+/// aviso del inicio queda arriba, fuera de la vista. Arrastra la lista hasta
+/// el inicio, como haría la persona al volver.
+Future<void> scrollAccountToTop(WidgetTester tester) async {
+  final list = find.byType(Scrollable).first;
+  final position = tester.state<ScrollableState>(list).position;
+  for (var i = 0; i < 5 && position.pixels > position.minScrollExtent; i++) {
+    await tester.drag(list, const Offset(0, 300));
+    await tester.pumpAndSettle();
+  }
 }
 
 const String _sharedUpp = 'UPP-FICTICIA-0001';
@@ -589,6 +603,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Salir'));
     await tester.pumpAndSettle();
+    await scrollAccountToTop(tester);
 
     expect(find.text(pendingNotProcessedTitle), findsOneWidget);
     expect(find.text(pendingCreationTitle), findsNothing);
