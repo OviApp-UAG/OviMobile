@@ -6,6 +6,7 @@ import '../../session/session_controller.dart';
 import '../../session/session_models.dart';
 import '../../ui/status_views.dart';
 import '../health/health_page.dart';
+import '../transfers/transfers_page.dart';
 import 'animal_catalogs.dart';
 import 'animal_display.dart';
 import 'animal_fields.dart';
@@ -480,6 +481,9 @@ class _AnimalsViewState extends State<_AnimalsView> {
         // Acceso a la captura de sanidad (MOB-025); solo se dibuja con la
         // concesión de captura sanitaria.
         padded(const HealthEntryButton()),
+        // Transferencias entre ranchos (MOB-037); solo con una concesión de
+        // movimientos o una operación de transferencia sin resultado.
+        padded(const TransfersEntryButton()),
         if (_canRegister)
           padded(
             FilledButton.icon(

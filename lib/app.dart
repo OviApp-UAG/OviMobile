@@ -28,6 +28,9 @@ import 'features/pending_reviews/api_pending_review_service.dart';
 import 'features/pending_reviews/pending_review_operations.dart';
 import 'features/pending_reviews/pending_review_scope.dart';
 import 'features/pending_reviews/pending_review_service.dart';
+import 'features/transfers/api_transfer_service.dart';
+import 'features/transfers/pending_transfer_writes.dart';
+import 'features/transfers/transfer_service.dart';
 import 'navigation/account_only_shell.dart';
 import 'navigation/app_shell.dart';
 import 'navigation/destinations.dart';
@@ -88,6 +91,7 @@ class OviApp extends StatefulWidget {
     this.offlineTrust,
     this.destinations,
     this.accessTokenProvider,
+    this.transferService,
   });
 
   /// Configuración de la API; por defecto [ApiConfig.fromEnvironment].
@@ -148,6 +152,11 @@ class OviApp extends StatefulWidget {
   /// Destinos opcionales del área operativa para pruebas.
   final List<AppDestination>? destinations;
   final AccessTokenProvider? accessTokenProvider;
+
+  /// Transferencias entre ranchos (MOB-037). Si no se proporciona y la API
+  /// está configurada, se usa OviAPI; sin API no hay servicio y la entrada
+  /// no aparece.
+  final TransferService? transferService;
 
   @override
   State<OviApp> createState() => _OviAppState();
@@ -210,6 +219,10 @@ class _OviAppState extends State<OviApp> {
   late final ConflictCenter _conflicts;
   ConflictCurrentReader? _conflictCurrentReader;
 
+  /// Transferencias sin resultado conocido, por cuenta y rancho (MOB-037).
+  late final PendingTransferWrites _pendingTransferWrites;
+  TransferService? _apiTransferService;
+
   @override
   void initState() {
     super.initState();
@@ -220,6 +233,7 @@ class _OviAppState extends State<OviApp> {
     _pendingPeopleOperations = PendingPeopleOperations(store: intentStore);
     _pendingReviewOperations = PendingReviewOperations(store: intentStore);
     _pendingAffiliationWrites = PendingAffiliationWrites(store: intentStore);
+    _pendingTransferWrites = PendingTransferWrites(store: intentStore);
     _ranchChangeNotices = RanchChangeNotices(_session);
     _offlineTrust = OfflineTrustController(
       session: _session,
@@ -276,6 +290,7 @@ class _OviAppState extends State<OviApp> {
         receipts: receipts,
       );
       _conflictCurrentReader = ApiConflictCurrentReader(businessApi);
+      _apiTransferService = ApiTransferService(businessApi, receipts: receipts);
       if (widget.accessTokenProvider != null) {
         _deliveryApi = ApiClient(
           config: config,
@@ -460,6 +475,7 @@ class _OviAppState extends State<OviApp> {
     _pendingPeopleOperations.dispose();
     _pendingHealthCaptures.dispose();
     _pendingAffiliationWrites.dispose();
+    _pendingTransferWrites.dispose();
     _offlineTrust.dispose();
     _ranchChangeNotices.dispose();
     _navigation.dispose();
@@ -481,6 +497,11 @@ class _OviAppState extends State<OviApp> {
       service: widget.pendingReviewService ?? _apiPendingReviewService,
       operations: _pendingReviewOperations,
       evidenceSource: widget.evidenceSource,
+      child: app,
+    );
+    app = TransferScope(
+      service: widget.transferService ?? _apiTransferService,
+      writes: _pendingTransferWrites,
       child: app,
     );
     app = PendingHealthCapturesScope(
