@@ -356,10 +356,7 @@ class _PendingReviewsPageState extends State<PendingReviewsPage> {
           controller: _scroll,
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
           children: [
-            Text(
-              widget.membership.ranch.name,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            SectionHeading(widget.membership.ranch.name, large: true),
             const SizedBox(height: 12),
             if (restore == PendingReviewRestoreState.failed) ...[
               StatusPanel(
@@ -722,8 +719,10 @@ class _RecordTile extends StatelessWidget {
       for (final item in record.pendingMissing)
         if (item.field != 'evidence_ids') missingFieldLabel(item.field),
     };
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: theme.colorScheme.outlineVariant)),
+      ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
         child: Column(
@@ -795,10 +794,12 @@ class _DuplicateTile extends StatelessWidget {
     final capture = review.capture;
     final date = capture.effectiveDate;
     final count = capture.offspring.length;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: theme.colorScheme.outlineVariant)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(vertical: 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

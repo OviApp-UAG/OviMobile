@@ -190,7 +190,6 @@ class _ConflictDetailPageState extends State<ConflictDetailPage> {
     final theme = Theme.of(context);
     final operation = record.operation;
     final receipt = record.receipt;
-    final serverMessage = receipt?.errorMessage?.trim();
     final current = _current;
     final options = center.optionsFor(record, current);
 
@@ -227,15 +226,6 @@ class _ConflictDetailPageState extends State<ConflictDetailPage> {
         title: conflictCauseTitle(record.cause),
         message: conflictCauseExplanation(record.cause),
       ),
-      if (serverMessage != null && serverMessage.isNotEmpty) ...[
-        const SizedBox(height: 16),
-        _Value(label: 'Motivo que dio el servidor', value: serverMessage),
-      ],
-      if (dates.isNotEmpty) ...[
-        const SizedBox(height: 24),
-        const SectionHeading('Fechas'),
-        for (final (label, value) in dates) _Value(label: label, value: value),
-      ],
       const SizedBox(height: 24),
       const SectionHeading('Lo que capturaste'),
       if (kind == null)
@@ -253,6 +243,16 @@ class _ConflictDetailPageState extends State<ConflictDetailPage> {
       const SectionHeading('Qué puedes hacer'),
       const SizedBox(height: 12),
       ..._actions(center, record, current, options),
+      if (dates.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('Fechas del registro'),
+          children: [
+            for (final (label, value) in dates) _Value(label: label, value: value),
+          ],
+        ),
+      ],
     ];
   }
 
@@ -297,12 +297,8 @@ class _ConflictDetailPageState extends State<ConflictDetailPage> {
                     if (conflictCurrentValueLabel(entry.key, raw)
                         case final text when text.isNotEmpty)
                       _Value(label: label, value: text),
-            _Value(
-              label: 'Versión vigente del registro',
-              value: base == null
-                  ? '${current.version}'
-                  : '${current.version} (tu captura se hizo sobre la $base)',
-            ),
+            if (base != null && base != current.version)
+              const _Note('La ficha cambió después de guardar esta captura.'),
             if (current.updatedAt case final updated?)
               _Value(
                 label: 'Última modificación',

@@ -19,6 +19,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_controller.dart';
 import '../../session/session_models.dart';
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import '../animals/animal_fields.dart' show pastDateProblem, CalendarDate;
 import '../animals/animal_models.dart';
@@ -280,11 +281,15 @@ class _ConfirmBodyState extends State<_ConfirmBody> {
   @override
   Widget build(BuildContext context) {
     final record = widget.record;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+    return _DecisionForm(
+      action: FilledButton(
+        onPressed: _ready && !_sending ? () => unawaited(_confirm()) : null,
+        child: Text(_sending ? 'Enviando…' : 'Confirmar transferencia'),
+      ),
       children: [
-        Text(
+        SectionHeading(
           'Hacia ${transferRanchName(widget.session, record.destinationRanchId)}',
+          large: true,
         ),
         if (record.deliveryDate != null)
           Text(
@@ -328,11 +333,6 @@ class _ConfirmBodyState extends State<_ConfirmBody> {
           kind: StatusKind.info,
           title: 'La transferencia no es un trámite oficial',
           message: sanitaryNoticeText,
-        ),
-        const SizedBox(height: 24),
-        FilledButton(
-          onPressed: _ready && !_sending ? () => unawaited(_confirm()) : null,
-          child: Text(_sending ? 'Enviando…' : 'Confirmar transferencia'),
         ),
       ],
     );
@@ -597,8 +597,22 @@ class _AcceptBodyState extends State<_AcceptBody> {
     final record = widget.record;
     final notice = _notice;
     final error = Theme.of(context).colorScheme.error;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+    final hasErrors =
+        _folioErrors.isNotEmpty || _dateError != null || _alertsError != null;
+    return _DecisionForm(
+      action: FilledButton(
+        onPressed: _sending ||
+                !widget.writes.canStart(widget.session.account.id, _ranchId)
+            ? null
+            : () => unawaited(_accept()),
+        child: Text(_sending ? 'Enviando…' : 'Revisar y aceptar el lote'),
+      ),
+      supporting: hasErrors
+          ? const Semantics(
+              liveRegion: true,
+              child: Text('Revisa los datos marcados.'),
+            )
+          : null,
       children: [
         if (notice != null) ...[
           StatusPanel(
@@ -610,9 +624,13 @@ class _AcceptBodyState extends State<_AcceptBody> {
           ),
           const SizedBox(height: 16),
         ],
+        SectionHeading(
+          'Recibe ${widget.membership.ranch.name}',
+          large: true,
+        ),
+        const SizedBox(height: 4),
         Text(
-          'Desde ${transferRanchName(widget.session, record.originRanchId)} '
-          'hacia ${widget.membership.ranch.name}.',
+          'Desde ${transferRanchName(widget.session, record.originRanchId)}',
         ),
         const SizedBox(height: 8),
         const Text(wholeLotText),
@@ -697,11 +715,7 @@ class _AcceptBodyState extends State<_AcceptBody> {
           message: sanitaryNoticeText,
         ),
         const SizedBox(height: 24),
-        // Los errores de arriba pueden quedar fuera de la vista al pulsar:
-        // se resumen junto al botón.
-        if (_folioErrors.isNotEmpty ||
-            _dateError != null ||
-            _alertsError != null) ...[
+        if (hasErrors) ...[
           StatusPanel(
             kind: StatusKind.error,
             title: 'Revisa lo marcado antes de aceptar.',
@@ -717,15 +731,33 @@ class _AcceptBodyState extends State<_AcceptBody> {
           ),
           const SizedBox(height: 16),
         ],
-        FilledButton(
-          onPressed:
-              _sending ||
-                  !widget.writes.canStart(widget.session.account.id, _ranchId)
-              ? null
-              : () => unawaited(_accept()),
-          child: Text(_sending ? 'Enviando…' : 'Revisar y aceptar el lote'),
-        ),
       ],
     );
   }
+}
+
+class _DecisionForm extends StatelessWidget {
+  const _DecisionForm({
+    required this.action,
+    required this.children,
+    this.supporting,
+  });
+
+  final Widget action;
+  final List<Widget> children;
+  final Widget? supporting;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Expanded(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+          children: children,
+        ),
+      ),
+      FieldActionBar(child: action, supporting: supporting),
+    ],
+  );
 }

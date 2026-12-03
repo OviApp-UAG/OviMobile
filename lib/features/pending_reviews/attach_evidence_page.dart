@@ -245,17 +245,12 @@ class _AttachEvidencePageState extends State<AttachEvidencePage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
         children: [
-          Text(
-            'La fotografía se adjunta a $label.',
-            style: theme.textTheme.titleMedium,
-          ),
+          SectionHeading(label, large: true),
           const SizedBox(height: 4),
           Text(
             widget.target.purpose == EvidencePurpose.birth
-                ? 'Es el mismo parto que ya está guardado: no se crea otro. '
-                      'Una fotografía del parto sirve para todas sus crías.'
-                : 'Es la misma ficha que ya está guardada: no se crea otro '
-                      'animal y los demás datos no cambian.',
+                ? 'La foto se agrega al parto guardado y a sus crías.'
+                : 'La foto se agrega a la ficha guardada.',
           ),
           if (widget.target.caveat case final caveat? when !_stored) ...[
             const SizedBox(height: 8),
@@ -343,11 +338,7 @@ class _AttachEvidencePageState extends State<AttachEvidencePage> {
               ),
               const SizedBox(height: 8),
               if (image != null)
-                Text(
-                  '${image.format.label} · '
-                  '${(image.bytes.lengthInBytes / 1000).ceil()} kB. Revisa '
-                  'que se distinga bien; si no, elige otra.',
-                ),
+                const Text('Verifica que se distinga bien antes de enviarla.'),
               const SizedBox(height: 12),
             ],
             OutlinedButton.icon(

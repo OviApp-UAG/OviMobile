@@ -51,26 +51,28 @@ class ProducerFieldToolsScope extends InheritedWidget {
 }
 
 class ProducerRanchTools extends StatelessWidget {
-  const ProducerRanchTools({super.key});
+  const ProducerRanchTools({super.key, this.showReferenceTools = true});
+
+  final bool showReferenceTools;
 
   @override
   Widget build(BuildContext context) {
     final ranch = ProducerFieldToolsScope._current(context);
     if (ranch == null) return const SizedBox.shrink();
     final destinations = <Widget>[
-      if (ranch.has('animal.read'))
+      if (showReferenceTools && ranch.has('animal.read'))
         _ToolButton(
           label: 'Inventario por corte',
           icon: Icons.list_alt,
           open: () => _showInventory(context, ranch),
         ),
-      if (ranch.has('nutrition.read'))
+      if (showReferenceTools && ranch.has('nutrition.read'))
         _ToolButton(
           label: 'Ingredientes',
           icon: Icons.grass,
           open: () => _open(context, _IngredientsPage(ranch: ranch)),
         ),
-      if (ranch.has('ranch.read'))
+      if (showReferenceTools && ranch.has('ranch.read'))
         _ToolButton(
           label: 'Referencia de destete',
           icon: Icons.event,
@@ -130,7 +132,18 @@ class _Tools extends StatelessWidget {
   @override
   Widget build(BuildContext context) => children.isEmpty
       ? const SizedBox.shrink()
-      : Wrap(spacing: 8, runSpacing: 8, children: children);
+      : Material(
+          color: Theme.of(context).colorScheme.surface,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (index, child) in children.indexed) ...[
+                if (index > 0) const Divider(),
+                child,
+              ],
+            ],
+          ),
+        );
 }
 
 class _ToolButton extends StatefulWidget {
@@ -166,10 +179,13 @@ class _ToolButtonState extends State<_ToolButton> {
   }
 
   @override
-  Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: _opening ? null : _activate,
-    icon: Icon(widget.icon),
-    label: Text(widget.label),
+  Widget build(BuildContext context) => ListTile(
+    minTileHeight: 56,
+    onTap: _opening ? null : _activate,
+    leading: ExcludeSemantics(child: Icon(widget.icon)),
+    title: Text(widget.label),
+    subtitle: _opening ? const Text('Abriendo…') : null,
+    trailing: const ExcludeSemantics(child: Icon(Icons.chevron_right)),
   );
 }
 

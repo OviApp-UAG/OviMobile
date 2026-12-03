@@ -22,7 +22,7 @@ class LoadingView extends StatelessWidget {
         child: Row(
           children: [
             const SizedBox.square(
-              dimension: 24,
+              dimension: 20,
               child: CircularProgressIndicator(strokeWidth: 3),
             ),
             const SizedBox(width: 16),
@@ -88,10 +88,11 @@ class StatusPanel extends StatelessWidget {
 
     final reference = supportReference;
     final label = actionLabel;
-    final accent = switch (kind) {
+    final background = switch (kind) {
       StatusKind.warning => colors.tertiaryContainer,
       StatusKind.error => colors.errorContainer,
-      _ => colors.primaryContainer,
+      StatusKind.success => colors.primaryContainer,
+      _ => colors.surface,
     };
 
     return Semantics(
@@ -99,33 +100,23 @@ class StatusPanel extends StatelessWidget {
       explicitChildNodes: true,
       liveRegion: liveRegion,
       child: Material(
-        color: colors.surface,
-        shape: RoundedRectangleBorder(
-          side: BorderSide(color: colors.outlineVariant),
-          borderRadius: BorderRadius.circular(12),
+        color: background,
+        shape: Border(
+          left: BorderSide(color: iconColor, width: 3),
         ),
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: accent,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(5),
-                      child: Icon(
-                        icon,
-                        size: 20,
-                        color: iconColor,
-                        semanticLabel: kindLabel,
-                      ),
-                    ),
+                  Icon(
+                    icon,
+                    size: 20,
+                    color: iconColor,
+                    semanticLabel: kindLabel,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -136,11 +127,10 @@ class StatusPanel extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Semantics(
-                container: true,
-                child: Text(message, style: theme.textTheme.bodyMedium),
-              ),
+              if (message.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(message, style: theme.textTheme.bodyMedium),
+              ],
               if (label != null) ...[
                 const SizedBox(height: 16),
                 OutlinedButton.icon(
@@ -174,6 +164,39 @@ class StatusPanel extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Acción de lista con toda la fila como objetivo táctil.
+class FieldActionTile extends StatelessWidget {
+  const FieldActionTile({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.detail,
+  });
+
+  final IconData icon;
+  final String label;
+  final String? detail;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surface,
+      child: ListTile(
+        minTileHeight: 56,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        leading: ExcludeSemantics(child: Icon(icon)),
+        title: Text(label, style: theme.textTheme.titleMedium),
+        subtitle: detail == null ? null : Text(detail!),
+        trailing: const ExcludeSemantics(child: Icon(Icons.chevron_right)),
+        onTap: onTap,
       ),
     );
   }

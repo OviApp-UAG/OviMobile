@@ -117,6 +117,7 @@ class _ProfileReviewPageState extends State<ProfileReviewPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final profile = _profile;
     final resourceId = profile.versionResourceId;
     final pending = widget.writes.forTarget(
@@ -143,33 +144,64 @@ class _ProfileReviewPageState extends State<ProfileReviewPage> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
           children: [
+            SectionHeading(profile.name, large: true),
+            const SizedBox(height: 4),
             Text(
-              profileTitle(profile),
-              style: Theme.of(context).textTheme.titleLarge,
+              'Versión ${profile.version}',
+              style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: 12),
-            DietFact('Estado', profile.status.label),
-            DietFact(
-              'Fuente',
-              profile.source ?? 'No entregada por el servidor',
-            ),
-            DietFact(
-              'Vigencia',
-              validityLabel(profile.validFrom, profile.validUntil),
-            ),
-            DietFact('Especie', profile.species ?? 'No indicada'),
+            if (_validated && _notice != null)
+              _notice!.panel()
+            else
+              StatusPanel(
+                kind: switch (profile.status) {
+                  NutritionStatus.draft => StatusKind.warning,
+                  NutritionStatus.validated => StatusKind.success,
+                  NutritionStatus.inactive => StatusKind.info,
+                },
+                title: profile.status.label,
+                message: switch (profile.status) {
+                  NutritionStatus.draft => 'Requiere revisión profesional.',
+                  NutritionStatus.validated =>
+                    validityLabel(profile.validFrom, profile.validUntil),
+                  NutritionStatus.inactive => 'El perfil ya no está activo.',
+                },
+              ),
+            const DietSectionTitle('A qué animales aplica'),
             DietFact('Condición', profile.conditionLabel),
-            if (profile.validatedAt != null)
-              DietFact('Validada el', profile.validatedAt!),
+            DietFact('Especie', profile.species ?? 'No indicada'),
+            ExpansionTile(
+              title: const Text('Fuente y fechas'),
+              tilePadding: EdgeInsets.zero,
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              initiallyExpanded: widget.grants.canValidate,
+              children: [
+                DietFact('Fuente', profile.source ?? 'Sin dato'),
+                DietFact(
+                  'Vigencia',
+                  validityLabel(profile.validFrom, profile.validUntil),
+                ),
+                if (DateTime.tryParse(profile.validatedAt ?? '') case final date?)
+                  DietFact(
+                    'Validación registrada el',
+                    MaterialLocalizations.of(context).formatMediumDate(
+                      date.toLocal(),
+                    ),
+                  ),
+              ],
+            ),
             const DietSectionTitle('Límites por nutriente'),
             if (profile.limits.isEmpty) const Text('Sin límites.'),
-            for (final limit in profile.limits)
+            for (final limit in profile.limits) ...[
+              const Divider(height: 1),
               DietFact(
                 '${limit.code} (${dietBaseLabel(limit.base)})',
                 limitRangeLabel(limit.min, limit.max, limit.unit),
               ),
+            ],
             ...restrictionFacts(profile, widget.ingredientNames),
-            if (_notice != null) ...[
+            if (!_validated && _notice != null) ...[
               const SizedBox(height: 12),
               _notice!.panel(),
             ],
@@ -203,17 +235,7 @@ class _ProfileReviewPageState extends State<ProfileReviewPage> {
                     : null,
                 onValidate: _validate,
               ),
-            ] else if (profile.status == NutritionStatus.draft)
-              const Padding(
-                padding: EdgeInsets.only(top: 12),
-                child: StatusPanel(
-                  kind: StatusKind.info,
-                  title: 'Borrador sin validación profesional.',
-                  message:
-                      'Solo un profesional con la concesión de validación '
-                      'nutricional puede validarlo.',
-                ),
-              ),
+            ],
           ],
         ),
       ),

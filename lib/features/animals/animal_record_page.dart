@@ -114,18 +114,7 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
   Widget build(BuildContext context) {
     final animal = _animal;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          animal == null ? 'Ficha del animal' : 'Folio ${animal.folio}',
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Actualizar la ficha',
-            onPressed: _loading ? null : _load,
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('Ficha del ovino')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
@@ -134,12 +123,14 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
               const LoadingView(label: 'Consultando la ficha…'),
               const SizedBox(height: 16),
             ],
-            if (_fromDevice)
+            if (_fromDevice) ...[
               const StatusPanel(
                 kind: StatusKind.info,
                 title: 'Copia en este teléfono',
                 message: 'Se muestran los últimos datos consultados.',
               ),
+              const SizedBox(height: 12),
+            ],
             if (_failure case final failure?) ...[
               StatusPanel(
                 kind: StatusKind.error,
@@ -164,6 +155,7 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
 
   List<Widget> _content(BuildContext context, AnimalRecord animal) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final today = CalendarDate.fromDateTime((widget.today ?? DateTime.now)());
     final pending = animal.pendingMissing;
     final quality = animal.quality;
@@ -172,44 +164,50 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
     final estimatedStage = animal.includesBirthDate && animal.birthDate == null;
 
     Widget line(String text) => Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Text(text, style: theme.textTheme.bodyLarge),
     );
 
+    Widget details(String title, List<Widget> children) => ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+      childrenPadding: const EdgeInsets.only(bottom: 12),
+      title: Text(title, style: theme.textTheme.titleMedium),
+      children: children,
+    );
+
     return [
-      const SectionHeading('Identidad'),
-      const SizedBox(height: 8),
-      line('Sexo: ${animal.sex.label}'),
-      line('Raza: ${describeCatalogCode(_breeds, animal.breedCode)}'),
-      line('Color: ${describeCatalogCode(_colors, animal.colorCode)}'),
-      if (animal.entryDate case final entryDate?)
-        line('Ingreso: ${formatCalendarDate(entryDate)}'),
-      const SizedBox(height: 16),
-      const SectionHeading('Estado'),
-      const SizedBox(height: 8),
-      RecordQualityLabel(code: animal.qualityCode),
-      line(
-        'Inventario: '
-        '${describeStatusCode(animal.inventory?.label, animal.inventoryCode)}',
-      ),
-      line(switch (animal.stageCode) {
-        null when !animal.includesStage => stageWithheldText,
-        null => 'Etapa: sin calcular.',
-        final code =>
-          'Etapa${estimatedStage ? ' (estimada)' : ''}: '
-              '${describeStatusCode(animal.stage?.label, code)}',
-      }),
-      if (animal.sex != AnimalSex.male)
-        line(
-          'Gestación: '
-          '${animal.conditionCode == 'NOT_AVAILABLE' ? 'No disponible' : describeStatusCode(animal.condition?.label, animal.conditionCode)}',
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.surface,
+          border: Border(left: BorderSide(color: colors.primary, width: 4)),
         ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SectionHeading('Folio ${animal.folio}', large: true),
+              const SizedBox(height: 4),
+              line([
+                animal.sex.label,
+                if (_breeds?.labelFor(animal.breedCode) case final breed?) breed,
+              ].join(' · ')),
+              if (animal.inventory case final inventory?) line(inventory.label),
+              if (quality != null &&
+                  (quality == RecordQuality.provisional ||
+                      quality == RecordQuality.annulled))
+                Text(quality.label, style: theme.textTheme.titleSmall),
+            ],
+          ),
+        ),
+      ),
       const SizedBox(height: 16),
+      const SectionHeading('Trabajo de campo'),
+      const SizedBox(height: 8),
       HealthEntryButton(animal: animal),
       WeightEntry(animal: animal),
       ProtectedBirthEntry.forAnimal(animal: animal),
-      _birthHistoryEntry(context, animal),
-      ProducerAnimalTools(animal: animal),
       const SizedBox(height: 16),
       if (animal.evidencePending) ...[
         const StatusPanel(
@@ -229,17 +227,37 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
         ),
         const SizedBox(height: 16),
       ],
-      const SectionHeading('Edad'),
-      const SizedBox(height: 8),
-      for (final text in describeAge(animal, today)) line(text),
-      const SizedBox(height: 16),
-      if (animal.evidenceIds.isEmpty) line('Fotografías: ninguna registrada.'),
-      const SizedBox(height: 16),
-      const SectionHeading('Datos pendientes'),
-      const SizedBox(height: 8),
-      if (pending.isEmpty)
-        line('No hay datos declarados como faltantes.')
-      else
+      const Divider(height: 1),
+      details('Ficha productiva', [
+        line('Color: ${_colors?.labelFor(animal.colorCode) ?? 'No disponible'}'),
+        if (animal.entryDate case final entryDate?)
+          line('Ingreso: ${formatCalendarDate(entryDate)}'),
+        for (final text in describeAge(animal, today)) line(text),
+        line(switch (animal.stageCode) {
+          null when !animal.includesStage => stageWithheldText,
+          null => 'Etapa: sin calcular.',
+          _ =>
+            'Etapa${estimatedStage ? ' (estimada)' : ''}: '
+                '${animal.stage?.label ?? 'No disponible'}',
+        }),
+        if (animal.sex != AnimalSex.male)
+          line('Gestación: ${animal.condition?.label ?? 'No disponible'}'),
+        if (quality == RecordQuality.complete) line('Ficha completa'),
+      ]),
+      const Divider(height: 1),
+      details('Historial y familia', [
+        _birthHistoryEntry(context, animal),
+        if (animal.includesMother)
+          line('Madre: ${animal.mother == null ? 'sin capturar.' : describeParent(animal.mother!, female: true)}'),
+        if (animal.includesFather)
+          line('Padre: ${animal.father == null ? 'sin capturar.' : describeParent(animal.father!, female: false)}'),
+        _genealogyEntry(context, animal),
+      ]),
+      const Divider(height: 1),
+      details('Datos pendientes', [
+        if (animal.includesEvidence && animal.evidenceIds.isEmpty)
+          line('Fotografías: ninguna registrada.'),
+        if (pending.isEmpty) line('Sin datos faltantes declarados.'),
         for (final item in pending)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -258,20 +276,15 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
               ),
             ),
           ),
-      if (animal.includesMother || animal.includesFather) ...[
-        const SizedBox(height: 16),
-        const SectionHeading('Padres'),
-        const SizedBox(height: 8),
-        if (animal.includesMother)
-          line(
-            'Madre: ${animal.mother == null ? 'sin capturar.' : describeParent(animal.mother!, female: true)}',
-          ),
-        if (animal.includesFather)
-          line(
-            'Padre: ${animal.father == null ? 'sin capturar.' : describeParent(animal.father!, female: false)}',
-          ),
-      ],
-      _genealogyEntry(context, animal),
+      ]),
+      const Divider(height: 1),
+      details('Más acciones', [ProducerAnimalTools(animal: animal)]),
+      const SizedBox(height: 12),
+      OutlinedButton.icon(
+        onPressed: _loading ? null : _load,
+        icon: const Icon(Icons.refresh),
+        label: const Text('Actualizar la ficha'),
+      ),
     ];
   }
 

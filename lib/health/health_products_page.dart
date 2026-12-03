@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/field_action_bar.dart';
 import '../ui/status_views.dart';
 import 'health_product.dart';
 
@@ -58,9 +59,7 @@ class _HealthProductsPageState extends State<HealthProductsPage> {
     );
     if (saved != null) {
       _snack(
-        current == null
-            ? 'Producto agregado.'
-            : 'Guardado como versión ${saved.version}.',
+        current == null ? 'Producto agregado.' : 'Cambios guardados.',
       );
       await _load();
     }
@@ -108,11 +107,13 @@ class _HealthProductsPageState extends State<HealthProductsPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Productos sanitarios')),
-      floatingActionButton: widget.canManage
-          ? FloatingActionButton.extended(
-              onPressed: () => _openForm(),
-              icon: const Icon(Icons.add),
-              label: const Text('Agregar producto'),
+      bottomNavigationBar: widget.canManage
+          ? FieldActionBar(
+              child: FilledButton.icon(
+                onPressed: () => _openForm(),
+                icon: const Icon(Icons.add),
+                label: const Text('Agregar producto'),
+              ),
             )
           : null,
       body: switch (_result) {
@@ -141,12 +142,9 @@ class _HealthProductsPageState extends State<HealthProductsPage> {
         if (p.active || _showInactive) p,
     ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
       children: [
-        const Text(
-          'Los productos se usan en los ranchos que atiendes. Los '
-          'tratamientos de cada rancho no se comparten entre ellos.',
-        ),
+        const SectionHeading('Catálogo de productos', large: true),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Mostrar inactivos'),
@@ -159,39 +157,43 @@ class _HealthProductsPageState extends State<HealthProductsPage> {
             title: 'No hay productos.',
             message: 'Cuando el veterinario agregue uno, aparecerá aquí.',
           ),
-        for (final p in visible)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text('${p.name} · v${p.version}'),
-            subtitle: Text(
-              [
-                p.type.label,
-                'Unidad: ${p.unit}',
-                if (p.concentration != null)
-                  'Concentración: ${p.concentration}',
-                if (p.route != null) 'Vía: ${p.route}',
-                if (!p.active) 'Inactivo',
-              ].join(' · '),
-            ),
-            trailing: widget.canManage
-                ? PopupMenuButton<String>(
-                    tooltip: 'Opciones de ${p.name}',
-                    onSelected: (value) =>
-                        value == 'editar' ? _openForm(p) : _toggle(p),
-                    itemBuilder: (_) => [
-                      if (p.active)
-                        const PopupMenuItem(
-                          value: 'editar',
-                          child: Text('Editar'),
+        for (final p in visible) ...[
+          const Divider(height: 1),
+          Material(
+            color: Theme.of(context).colorScheme.surface,
+            child: ListTile(
+              title: Text(p.name, style: Theme.of(context).textTheme.titleMedium),
+              subtitle: Text(
+                [
+                  p.type.label,
+                  'Unidad: ${p.unit}',
+                  if (p.concentration != null)
+                    'Concentración: ${p.concentration}',
+                  if (p.route != null) 'Vía: ${p.route}',
+                  if (!p.active) 'Inactivo',
+                ].join(' · '),
+              ),
+              trailing: widget.canManage
+                  ? PopupMenuButton<String>(
+                      tooltip: 'Opciones de ${p.name}',
+                      onSelected: (value) =>
+                          value == 'editar' ? _openForm(p) : _toggle(p),
+                      itemBuilder: (_) => [
+                        if (p.active)
+                          const PopupMenuItem(
+                            value: 'editar',
+                            child: Text('Editar'),
+                          ),
+                        PopupMenuItem(
+                          value: 'activo',
+                          child: Text(p.active ? 'Desactivar' : 'Activar'),
                         ),
-                      PopupMenuItem(
-                        value: 'activo',
-                        child: Text(p.active ? 'Desactivar' : 'Activar'),
-                      ),
-                    ],
-                  )
-                : null,
+                      ],
+                    )
+                  : null,
+            ),
           ),
+        ],
       ],
     );
   }
@@ -311,16 +313,23 @@ class _ProductFormPageState extends State<ProductFormPage> {
       appBar: AppBar(
         title: Text(current == null ? 'Agregar producto' : 'Editar producto'),
       ),
+      bottomNavigationBar: FieldActionBar(
+        child: FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? 'Guardando…' : 'Guardar producto'),
+        ),
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          const SectionHeading('Datos del producto', large: true),
+          const SizedBox(height: 12),
           if (current != null) ...[
-            StatusPanel(
+            const StatusPanel(
               kind: StatusKind.info,
-              title: 'Se guardará como versión ${current.version + 1}.',
+              title: 'Cambios para futuras aplicaciones',
               message:
-                  'Las aplicaciones anteriores conservan la versión '
-                  '${current.version}.',
+                  'Las aplicaciones anteriores conservan los datos que tenían.',
             ),
             const SizedBox(height: 16),
           ],
@@ -358,7 +367,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
             ),
           ),
           const SizedBox(height: 8),
-          const SectionHeading('Si los conoces'),
+          const SectionHeading('Datos opcionales'),
           const SizedBox(height: 8),
           _field(_ingredient, 'Principio activo'),
           _field(
@@ -369,11 +378,6 @@ class _ProductFormPageState extends State<ProductFormPage> {
           _field(_route, 'Vía'),
           _field(_manufacturer, 'Fabricante'),
           _field(_source, 'Referencia o fuente'),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: _saving ? null : _save,
-            child: Text(_saving ? 'Guardando…' : 'Guardar'),
-          ),
         ],
       ),
     );

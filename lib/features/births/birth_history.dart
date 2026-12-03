@@ -132,12 +132,17 @@ class _BirthHistoryPageState extends State<BirthHistoryPage> {
   Widget build(BuildContext context) {
     final paging = _pagination;
     return Scaffold(
-      appBar: AppBar(title: Text('Partos · ${widget.motherFolio}')),
+      appBar: AppBar(title: const Text('Historial de partos')),
       body: _loading
-          ? const LoadingView(label: 'Consultando los partos…')
+          ? const Padding(
+              padding: EdgeInsets.all(16),
+              child: LoadingView(label: 'Consultando los partos…'),
+            )
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                SectionHeading('Madre · Folio ${widget.motherFolio}', large: true),
+                const SizedBox(height: 16),
                 if (_failed)
                   StatusPanel(
                     kind: StatusKind.info,
@@ -147,17 +152,28 @@ class _BirthHistoryPageState extends State<BirthHistoryPage> {
                     onAction: () => _load(_page),
                   )
                 else if (_rows?.isEmpty == true)
-                  const Text('Esta madre aún no tiene partos registrados.')
+                  const StatusPanel(
+                    kind: StatusKind.empty,
+                    title: 'Sin partos registrados',
+                    message: 'Aquí aparecerán los partos de este ovino.',
+                  )
                 else if (widget.isCurrent()) ...[
                   for (final row in _rows ?? const <BirthHistoryRecord>[]) ...[
-                    SectionHeading('Parto del ${formatCalendarDate(row.date)}'),
+                    const Divider(height: 16),
+                    SectionHeading(formatCalendarDate(row.date)),
+                    const SizedBox(height: 4),
+                    Text(row.state),
                     Text(
-                      '${row.state} · ${row.live} nacidas vivas · ${row.stillborn} sin vida',
+                      '${row.live} nacidas vivas · ${row.stillborn} sin vida',
                     ),
                     for (final child in row.offspring)
                       ListTile(
                         title: Text('Folio ${child.folio}'),
-                        subtitle: const Text('Consultar ficha de la cría'),
+                        contentPadding: EdgeInsets.zero,
+                        minTileHeight: 56,
+                        leading: const ExcludeSemantics(
+                          child: Icon(Icons.description_outlined),
+                        ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () {
                           if (widget.isCurrent()) {
@@ -165,7 +181,7 @@ class _BirthHistoryPageState extends State<BirthHistoryPage> {
                           }
                         },
                       ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
                   ],
                   if (paging != null && (paging.hasPrevious || paging.hasNext))
                     Wrap(

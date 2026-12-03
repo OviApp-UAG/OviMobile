@@ -4,6 +4,7 @@ import 'package:flutter/services.dart' show KeyDownEvent;
 import 'package:material_ui/material_ui.dart';
 
 import '../pages/session_locked_page.dart';
+import '../ui/status_views.dart';
 import 'offline_access_policy.dart';
 import 'session_protection_controller.dart';
 import 'session_protection_ports.dart';
@@ -384,27 +385,38 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
             ),
           if (lacksProof)
             Scaffold(
-              appBar: AppBar(title: const Text('Acceso en línea')),
-              body: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      _checkingOnline ? 'Verificando los permisos del rancho…' : 'Conéctate para verificar los permisos de tu cuenta y continuar.',
+              appBar: AppBar(
+                title: const Text('OviApp'),
+                automaticallyImplyLeading: false,
+              ),
+              body: SafeArea(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+                      children: [
+                        const SectionHeading('Conéctate para continuar', large: true),
+                        const SizedBox(height: 16),
+                        if (_checkingOnline)
+                          const LoadingView(label: 'Comprobando tu acceso al rancho…')
+                        else ...[
+                          const Text('Este perfil necesita conexión para abrir el rancho.'),
+                          const SizedBox(height: 16),
+                          FilledButton.icon(
+                            onPressed: () {
+                              widget.onReconnect?.call();
+                              unawaited(_verifyOnline());
+                              setState(() {});
+                            },
+                            icon: const Icon(Icons.wifi),
+                            label: const Text('Reconectar'),
+                          ),
+                        ],
+                      ],
                     ),
-                    if (_checkingOnline)
-                      const LinearProgressIndicator()
-                    else
-                      TextButton(
-                        onPressed: () {
-                          widget.onReconnect?.call();
-                          unawaited(_verifyOnline());
-                          setState(() {});
-                        },
-                        child: const Text('Reconectar'),
-                      ),
-                  ],
+                  ),
                 ),
               ),
             )

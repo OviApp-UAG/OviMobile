@@ -340,7 +340,7 @@ class _MemberPageState extends State<MemberPage> {
     final canEdit = edit == MemberAction.allowed && _limits != null;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Persona del rancho')),
+      appBar: AppBar(title: const Text('Equipo')),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
@@ -350,15 +350,14 @@ class _MemberPageState extends State<MemberPage> {
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
               children: [
                 SectionHeading(
-                  own
-                      ? '${profileLabel(member.profile)} (tú)'
-                      : profileLabel(member.profile),
+                  '${member.displayName ?? profileLabel(member.profile)}${own ? ' (tú)' : ''}',
                   large: true,
                 ),
                 const SizedBox(height: 4),
                 Text(
                   [
                     'Rancho: ${widget.ranch.name}',
+                    if (member.displayName != null) profileLabel(member.profile),
                     if (official) 'Dueño oficial del rancho',
                     member.isActive
                         ? 'Con acceso desde ${formatInstant(context, member.validFrom)}'
@@ -369,9 +368,11 @@ class _MemberPageState extends State<MemberPage> {
                   ].join('\n'),
                   style: theme.textTheme.bodyLarge,
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
+                const Divider(height: 1),
+                const SizedBox(height: 16),
                 if (notice != null) ...[notice, const SizedBox(height: 20)],
-                const SectionHeading('Permisos'),
+                const SectionHeading('Qué puede hacer'),
                 const SizedBox(height: 8),
                 if (!canEdit) ...[
                   PermissionSummary(permissions: member.permissions),
@@ -447,7 +448,9 @@ class _MemberPageState extends State<MemberPage> {
                       label: const Text(reviewPermissionsLabel),
                     ),
                 ],
-                const SizedBox(height: 28),
+                const SizedBox(height: 18),
+                const Divider(height: 1),
+                const SizedBox(height: 16),
                 const SectionHeading('Acceso al rancho'),
                 const SizedBox(height: 8),
                 if (revoke == MemberAction.allowed) ...[
@@ -458,6 +461,10 @@ class _MemberPageState extends State<MemberPage> {
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: theme.colorScheme.error,
+                      side: BorderSide(color: theme.colorScheme.error),
+                    ),
                     onPressed: _sending ? null : _revoke,
                     icon: const Icon(Icons.person_remove_outlined),
                     label: const Text(revokeAccessLabel),

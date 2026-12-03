@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import 'ingredients.dart';
 
@@ -36,13 +37,7 @@ class IngredientVersionsPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          for (final v in versions.reversed)
-            _VersionCard(
-              version: v,
-              current: identical(v, current),
-              canValidate: canValidate,
-              onValidate: onValidate,
-            ),
+          const SectionHeading('Precios y análisis', large: true),
           const SizedBox(height: 8),
           if (canManage)
             Align(
@@ -67,6 +62,16 @@ class IngredientVersionsPage extends StatelessWidget {
               message:
                   'Los precios y análisis los registra el dueño o encargado.',
             ),
+          const SizedBox(height: 12),
+          for (final v in versions.reversed) ...[
+            _VersionSection(
+              version: v,
+              current: identical(v, current),
+              canValidate: canValidate,
+              onValidate: onValidate,
+            ),
+            const Divider(height: 1),
+          ],
           const SizedBox(height: 8),
           Text(
             'Un precio nuevo no cambia los costos ya calculados: cada cálculo '
@@ -79,8 +84,8 @@ class IngredientVersionsPage extends StatelessWidget {
   }
 }
 
-class _VersionCard extends StatelessWidget {
-  const _VersionCard({
+class _VersionSection extends StatelessWidget {
+  const _VersionSection({
     required this.version,
     required this.current,
     required this.canValidate,
@@ -96,53 +101,50 @@ class _VersionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final v = version;
     final analysis = v.analysis;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Versión ${v.version} · ${v.status.label}'
-              '${current ? ' · vigente' : ''}',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Compra: ${v.purchaseUnit} = '
-              '${v.kgPerUnit.toStringAsFixed(2)} kg',
-            ),
-            Text(
-              'Precio fresco: '
-              '${unknownOr(v.priceMxnKg, (p) => '\$${p.toStringAsFixed(2)} MXN/kg')}',
-            ),
-            Text(
-              'Materia seca: '
-              '${unknownOr(v.dryMatter, (d) => '${(d * 100).toStringAsFixed(1)} %')}',
-            ),
-            if (analysis == null)
-              const Text('Análisis: Desconocido')
-            else if (analysis.isEmpty)
-              const Text('Análisis: sin nutrientes registrados')
-            else
-              for (final n in analysis)
-                Text(
-                  '${n.code}: ${n.value} ${n.unit} '
-                  '(${n.base == 'DM' ? 'materia seca' : 'tal como se ofrece'})',
-                ),
-            Text('Fuente: ${v.source}, ${shortDay(v.sourceDate)}'),
-            if (v.status == IngredientStatus.validated)
-              const Text('Validado por profesional. No se edita.'),
-            if (canValidate && v.canBeValidated) ...[
-              const SizedBox(height: 8),
-              OutlinedButton(
-                onPressed: () => onValidate!(v),
-                child: const Text('Validar análisis'),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Versión ${v.version} · ${v.status.label}'
+              '${current ? ' · más reciente' : ''}',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Compra: ${v.purchaseUnit} = '
+            '${v.kgPerUnit.toStringAsFixed(2)} kg',
+          ),
+          Text(
+            'Precio fresco: '
+            '${unknownOr(v.priceMxnKg, (p) => '\$${p.toStringAsFixed(2)} MXN/kg')}',
+          ),
+          Text(
+            'Materia seca: '
+            '${unknownOr(v.dryMatter, (d) => '${(d * 100).toStringAsFixed(1)} %')}',
+          ),
+          if (analysis == null)
+            const Text('Análisis: Desconocido')
+          else if (analysis.isEmpty)
+            const Text('Análisis: sin nutrientes registrados')
+          else
+            for (final n in analysis)
+              Text(
+                '${n.code}: ${n.value} ${n.unit} '
+                '(${n.base == 'DM' ? 'materia seca' : 'tal como se ofrece'})',
               ),
-            ],
+          Text('Fuente: ${v.source}, ${shortDay(v.sourceDate)}'),
+          if (v.status == IngredientStatus.validated)
+            const Text('Validado por profesional. No se edita.'),
+          if (canValidate && v.canBeValidated) ...[
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () => onValidate!(v),
+              child: const Text('Validar análisis'),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -321,22 +323,24 @@ class _IngredientFormPageState extends State<IngredientFormPage> {
       appBar: AppBar(
         title: Text(_isNewVersion ? 'Nueva versión' : 'Nuevo ingrediente'),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: _saved
-            ? [
-                const StatusPanel(
-                  kind: StatusKind.success,
-                  title: 'Guardado como borrador.',
-                  message: 'Un profesional puede validar el análisis.',
+      body: Column(
+        children: [
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              children: _saved
+                  ? [
+                      const StatusPanel(
+                        kind: StatusKind.success,
+                        title: 'Guardado como borrador.',
+                        message: 'Un profesional puede validar el análisis.',
                 ),
               ]
             : [
                 _field(_name, 'Nombre'),
-                const SectionHeading('Compra'),
+                const SectionHeading('Presentación y precio'),
                 _field(_unit, 'Unidad de compra (por ejemplo, costal)'),
                 _field(_kg, 'Kg por unidad', number: true),
-                const SectionHeading('Precio fresco'),
                 _field(_price, 'MXN por kg tal como se ofrece', number: true),
                 const SectionHeading('Materia seca'),
                 _field(_dryMatter, 'Fracción de 0 a 1', number: true),
@@ -366,12 +370,17 @@ class _IngredientFormPageState extends State<IngredientFormPage> {
                       color: Theme.of(context).colorScheme.error,
                     ),
                   ),
-                const SizedBox(height: 8),
-                FilledButton(
-                  onPressed: error == null && !_saving ? _submit : null,
-                  child: const Text('Guardar borrador'),
-                ),
               ],
+            ),
+          ),
+          if (!_saved)
+            FieldActionBar(
+              child: FilledButton(
+                onPressed: error == null && !_saving ? _submit : null,
+                child: Text(_saving ? 'Guardando…' : 'Guardar borrador'),
+              ),
+            ),
+        ],
       ),
     );
   }

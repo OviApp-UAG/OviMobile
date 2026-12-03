@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/field_action_bar.dart';
 import '../ui/status_views.dart';
 import 'session_exit_controller.dart';
 import 'session_exit_frame.dart';
@@ -19,17 +20,11 @@ class SignOutEntry extends StatelessWidget {
     if (SessionExitScope.maybeOf(context) == null) {
       return const SizedBox.shrink();
     }
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: OutlinedButton.icon(
-          onPressed: () => Navigator.of(context).push<void>(
-            MaterialPageRoute<void>(builder: (_) => const SignOutPage()),
-          ),
-          icon: const Icon(Icons.logout),
-          label: const Text(signOutEntryLabel),
-        ),
+    return FieldActionTile(
+      icon: Icons.logout,
+      label: signOutEntryLabel,
+      onTap: () => Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(builder: (_) => const SignOutPage()),
       ),
     );
   }
@@ -119,36 +114,17 @@ class _SignOutPageState extends State<SignOutPage> {
           ),
           // Los botones quedan fijos: se puede confirmar o cancelar sin
           // desplazar todo el texto, también con letra grande.
-          bottomNavigationBar: Material(
-            elevation: 3,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (closing) ...[
-                      const LoadingView(label: signOutProgressLabel),
-                      const SizedBox(height: 8),
-                    ],
-                    FilledButton.icon(
-                      // Reglas 2.5: primero se indica cuántos hay. Contar
-                      // tiene límite de tiempo, así que no impide cerrar.
-                      onPressed:
-                          closing || _counting || _copyStep == _CopyStep.working
-                          ? null
-                          : controller.signOut,
-                      icon: const Icon(Icons.logout),
-                      label: const Text(signOutConfirmLabel),
-                    ),
-                    TextButton(
-                      onPressed: closing ? null : _cancel,
-                      child: const Text(signOutCancelLabel),
-                    ),
-                  ],
-                ),
-              ),
+          bottomNavigationBar: FieldActionBar(
+            child: FilledButton(
+              onPressed: closing ? null : _cancel,
+              child: const Text(signOutCancelLabel),
+            ),
+            supporting: OutlinedButton.icon(
+              onPressed: closing || _counting || _copyStep == _CopyStep.working
+                  ? null
+                  : controller.signOut,
+              icon: const Icon(Icons.logout),
+              label: const Text(signOutConfirmLabel),
             ),
           ),
           body: SafeArea(
@@ -160,6 +136,10 @@ class _SignOutPageState extends State<SignOutPage> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
                   children: [
+                    if (closing) ...[
+                      const LoadingView(label: signOutProgressLabel),
+                      const SizedBox(height: 12),
+                    ],
                     const SectionHeading(signOutPendingHeading),
                     const SizedBox(height: 8),
                     if (_counting)

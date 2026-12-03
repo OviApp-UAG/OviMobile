@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/field_action_bar.dart';
 import '../ui/status_views.dart';
 import 'weight_capture.dart';
 import 'weight_rules.dart';
@@ -188,24 +189,27 @@ class _WeightPageState extends State<WeightPage> {
   Widget build(BuildContext context) {
     final sorted = [..._records]..sort((a, b) => b.date.compareTo(a.date));
     return Scaffold(
-      appBar: AppBar(title: Text('Pesos · ${widget.folio}')),
+      appBar: AppBar(title: const Text('Pesos')),
+      bottomNavigationBar: widget.canCapture
+          ? FieldActionBar(
+              child: FilledButton(
+                onPressed: _saving || _responsible == null ? null : _save,
+                child: Text(_saving ? 'Guardando…' : 'Guardar peso'),
+              ),
+            )
+          : null,
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          SectionHeading('Folio ${widget.folio}', large: true),
+          const SizedBox(height: 16),
           if (widget.canCapture) ...[
             const SectionHeading('Registrar peso'),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             _buildForm(),
             const SizedBox(height: 24),
           ],
-          const SectionHeading('Hitos'),
-          const SizedBox(height: 8),
-          for (final m in WeightMilestone.values)
-            _MilestoneLine(
-              selectMilestone(_records, m, birthDate: widget.birthDate),
-            ),
-          const SizedBox(height: 24),
-          const SectionHeading('Historial'),
+          const SectionHeading('Pesos anteriores'),
           const SizedBox(height: 8),
           if (sorted.isEmpty)
             const StatusPanel(
@@ -214,13 +218,26 @@ class _WeightPageState extends State<WeightPage> {
               message: 'Cuando registres un peso aparecerá aquí con su fecha.',
             )
           else
-            for (final r in sorted)
+            for (final r in sorted) ...[
               _RecordTile(
                 record: r,
                 onCorrect: widget.canCorrect && !r.pendingOnDevice
                     ? () => _correct(r)
                     : null,
               ),
+              const Divider(height: 1),
+            ],
+          const SizedBox(height: 12),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Pesos por edad'),
+            children: [
+              for (final m in WeightMilestone.values)
+                _MilestoneLine(
+                  selectMilestone(_records, m, birthDate: widget.birthDate),
+                ),
+            ],
+          ),
         ],
       ),
     );
@@ -230,55 +247,58 @@ class _WeightPageState extends State<WeightPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        OutlinedButton.icon(
-          onPressed: _pickDate,
-          icon: const Icon(Icons.event),
-          label: Text('Fecha: ${formatDate(_date)}'),
-        ),
-        const SizedBox(height: 12),
         TextField(
           controller: _kg,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          textInputAction: TextInputAction.done,
+          style: Theme.of(context).textTheme.headlineSmall,
           decoration: InputDecoration(
             labelText: 'Peso',
             suffixText: 'kg',
             errorText: _kgError,
-            border: const OutlineInputBorder(),
           ),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: _pickDate,
+          icon: const Icon(Icons.event),
+          label: Text('Pesado el ${formatDate(_date)}'),
         ),
         const SizedBox(height: 12),
         DropdownButtonFormField<WeightMilestone?>(
           key: ValueKey('hito-${_records.length}'),
           initialValue: _milestone,
+          isExpanded: true,
+          itemHeight: null,
           decoration: const InputDecoration(
-            labelText: 'Hito (opcional)',
-            border: OutlineInputBorder(),
+            labelText: 'Peso de referencia (opcional)',
           ),
           items: [
-            const DropdownMenuItem(value: null, child: Text('Sin hito')),
+            const DropdownMenuItem(value: null, child: Text('Sin referencia')),
             for (final m in WeightMilestone.values)
               DropdownMenuItem(value: m, child: Text(m.label)),
           ],
           onChanged: (value) => setState(() => _milestone = value),
         ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<WeightResponsible>(
-          initialValue: _responsible,
-          decoration: const InputDecoration(
-            labelText: 'Responsable',
-            border: OutlineInputBorder(),
+        if (widget.responsibles.length == 1)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text('Responsable: ${_responsible?.name ?? ''}'),
+          )
+        else ...[
+          const SizedBox(height: 12),
+          DropdownButtonFormField<WeightResponsible>(
+            initialValue: _responsible,
+            isExpanded: true,
+            itemHeight: null,
+            decoration: const InputDecoration(labelText: 'Responsable'),
+            items: [
+              for (final p in widget.responsibles)
+                DropdownMenuItem(value: p, child: Text(p.name)),
+            ],
+            onChanged: (value) => setState(() => _responsible = value),
           ),
-          items: [
-            for (final p in widget.responsibles)
-              DropdownMenuItem(value: p, child: Text(p.name)),
-          ],
-          onChanged: (value) => setState(() => _responsible = value),
-        ),
-        const SizedBox(height: 12),
-        FilledButton(
-          onPressed: _saving || _responsible == null ? null : _save,
-          child: Text(_saving ? 'Guardando…' : 'Guardar peso'),
-        ),
+        ],
       ],
     );
   }
@@ -305,15 +325,10 @@ class _MilestoneLine extends StatelessWidget {
       MilestoneNeedsBirthDate() =>
         'No se calcula: falta la fecha de nacimiento exacta',
     };
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 110, child: Text(label)),
-          Expanded(child: Text(text)),
-        ],
-      ),
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(label),
+      subtitle: Text(text),
     );
   }
 }
@@ -332,7 +347,7 @@ class _RecordTile extends StatelessWidget {
       'Responsable: ${record.responsibleName}',
       if (record.pendingOnDevice) 'En el teléfono, sin enviar',
       if (record.previous.isNotEmpty)
-        'Corregido (versión ${record.version}). Antes: '
+        'Corregido. Antes: '
             '${record.previous.map((p) => formatKg(p.kg)).join(', ')}',
     ];
     return ListTile(

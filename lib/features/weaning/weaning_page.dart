@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import 'weaning.dart';
 
@@ -132,7 +133,7 @@ class _WeaningPageState extends State<WeaningPage> {
         SnackBar(
           content: Text(
             widget.online
-                ? 'OviAPI no confirmó el destete. Puedes reintentar.'
+                ? 'El destete sigue sin confirmar. Puedes reintentar.'
                 : 'No se pudo guardar en el teléfono. Tus datos siguen aquí.',
           ),
         ),
@@ -173,6 +174,10 @@ class _WeaningPageState extends State<WeaningPage> {
   Widget build(BuildContext context) {
     final canCapture = widget.permissions.contains(weaningCapturePermission);
     final calves = _after ?? widget.calves;
+    final capturing = canCapture && _after == null && _forms.isNotEmpty;
+    final selected = _forms.values.where((form) => form.selected).length;
+    final colors = Theme.of(context).colorScheme;
+    final alerts = _alerts();
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -181,36 +186,65 @@ class _WeaningPageState extends State<WeaningPage> {
               : 'Destete · ${widget.motherFolio}',
         ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+      body: Column(
         children: [
-          ..._alerts(),
-          if (!widget.online) ...[
-            _Row('Madre', motherCycle(calves).label),
-            const Text(
-              'La madre termina el ciclo solo cuando se desteten todas sus crías '
-              'activas, no por un aviso.',
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              children: [
+                if (!widget.online) ...[
+                  SectionHeading('Madre · ${widget.motherFolio}', large: true),
+                  _Row('Lactancia', motherCycle(calves).label),
+                  const Text(
+                    'La lactancia termina al destetar a todas las crías activas.',
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                if (!canCapture)
+                  const StatusPanel(
+                    kind: StatusKind.info,
+                    title: 'Solo consulta',
+                    message: 'Pide permiso al responsable del rancho para capturar.',
+                  )
+                else if (_after != null)
+                  StatusPanel(
+                    kind: widget.online ? StatusKind.success : StatusKind.info,
+                    title: widget.online
+                        ? 'Destete confirmado'
+                        : 'Destete guardado en el teléfono',
+                    message: widget.online
+                        ? 'Quedó registrado el destete de las crías elegidas.'
+                        : 'Se enviará cuando haya conexión.',
+                    liveRegion: true,
+                  )
+                else
+                  ..._form(),
+                if (alerts.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  const Divider(height: 1),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('Avisos de destete'),
+                    children: alerts,
+                  ),
+                ],
+              ],
             ),
-          ],
-          const SizedBox(height: 16),
-          if (!canCapture)
-            const StatusPanel(
-              kind: StatusKind.info,
-              title: 'Solo consulta.',
-              message: 'Necesitas el permiso de captura de destete.',
-            )
-          else if (_after != null)
-            StatusPanel(
-              kind: StatusKind.success,
-              title: widget.online
-                  ? 'Destete confirmado.'
-                  : 'Destete guardado en el teléfono.',
-              message: widget.online
-                  ? 'OviAPI registró las crías elegidas.'
-                  : 'Se enviará cuando haya conexión.',
-            )
-          else
-            ..._form(),
+          ),
+          if (capturing)
+            FieldActionBar(
+              child: FilledButton(
+                onPressed: _choices() != null && _responsible != null && !_saving
+                    ? _save
+                    : null,
+                child: Text(_saving ? 'Guardando…' : 'Guardar destete'),
+              ),
+              supporting: Text(
+                selected == 1 ? '1 cría elegida' : '$selected crías elegidas',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: colors.onSurfaceVariant),
+              ),
+            ),
         ],
       ),
     );
@@ -220,7 +254,6 @@ class _WeaningPageState extends State<WeaningPage> {
     final visible = widget.alerts.where((a) => !_silenced.contains(a.id));
     if (visible.isEmpty) return const [];
     return [
-      const SectionHeading('Avisos'),
       for (final alert in visible)
         ListTile(
           contentPadding: EdgeInsets.zero,
@@ -253,11 +286,12 @@ class _WeaningPageState extends State<WeaningPage> {
         ),
       ];
     }
-    final ready = _choices() != null && _responsible != null && !_saving;
     return [
-      const SectionHeading('Elige las crías que se destetan'),
+      const SectionHeading('Crías que se destetan'),
       for (final calf in nursing) ..._calf(calf),
-      const SizedBox(height: 12),
+      const SizedBox(height: 20),
+      const SectionHeading('Datos del destete'),
+      const SizedBox(height: 8),
       DropdownButtonFormField<String?>(
         initialValue: _corral,
         isExpanded: true,
@@ -288,11 +322,6 @@ class _WeaningPageState extends State<WeaningPage> {
         onPressed: _pickDate,
         icon: const Icon(Icons.event),
         label: Text('Fecha real: ${shortDay(_date)}'),
-      ),
-      const SizedBox(height: 12),
-      FilledButton(
-        onPressed: ready ? _save : null,
-        child: const Text('Guardar destete'),
       ),
     ];
   }
@@ -341,6 +370,7 @@ class _WeaningPageState extends State<WeaningPage> {
             ],
           ),
         ),
+      const Divider(height: 1),
     ];
   }
 }

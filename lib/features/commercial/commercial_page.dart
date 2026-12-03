@@ -319,7 +319,7 @@ class _CommercialPageState extends State<CommercialPage> {
   Future<void> _createDraft() async {
     if (!_online) {
       setState(
-        () => _notice = 'Conéctate a OviAPI para crear o publicar una oferta.',
+        () => _notice = 'Conéctate para crear o publicar una oferta.',
       );
       return;
     }
@@ -569,17 +569,13 @@ class _CommercialPageState extends State<CommercialPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         children: [
-          const StatusPanel(
-            kind: StatusKind.info,
-            title: 'Publicación y disponibilidad',
-            message: 'La publicación y los cambios requieren conexión. El servidor cierra la disponibilidad al registrar venta, muerte, sacrificio, salida o retiro del permiso.',
-          ),
+          SectionHeading(session.activeMembership!.ranch.name, large: true),
           if (!_online) ...[
             const SizedBox(height: 12),
             const StatusPanel(
               kind: StatusKind.warning,
-              title: 'Sin conexión activa.',
-              message: 'No puedes publicar, reservar ni cambiar ofertas sin respuesta vigente de OviAPI.',
+              title: 'Sin conexión',
+              message: 'Conéctate para publicar, reservar o cambiar una oferta.',
             ),
           ],
           if (_notice != null) ...[
@@ -593,151 +589,166 @@ class _CommercialPageState extends State<CommercialPage> {
           ],
           if (_canPrepare && _pendingDraft == null) ...[
             const SizedBox(height: 16),
-            const SectionHeading('Preparar oferta', large: true),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('offer-folio'),
-              controller: _folio,
-              enabled: !_busy,
-              onChanged: (_) => setState(() {
-                _animal = null;
-                _photos.clear();
-                _pendingPhoto = null;
-                _photoAttempted = false;
-              }),
-              decoration: const InputDecoration(
-                labelText: 'Folio del ovino',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            OutlinedButton.icon(
-              onPressed: _busy || !_online ? null : _findAnimal,
-              icon: const Icon(Icons.search),
-              label: const Text('Buscar ovino'),
-            ),
-            if (_animal case final selected?)
-              Text('Ovino seleccionado: ${selected.folio}'),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('description'),
-              controller: _description,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Descripción visible',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            if (_canUploadPhotos &&
-                PendingReviewScope.maybeOf(context)?.evidenceSource != null)
-              OutlinedButton.icon(
-                onPressed:
-                    _busy || !_online || _animal == null || _photos.length >= 10
-                    ? null
-                    : _uploadPhoto,
-                icon: const Icon(Icons.add_a_photo_outlined),
-                label: Text(
-                  _pendingPhoto == null
-                      ? 'Adjuntar foto'
-                      : _photoAttempted
-                      ? 'Reintentar foto'
-                      : 'Enviar foto',
-                ),
-              )
-            else
-              const Text(
-                'Para publicar, adjunta una foto desde una cuenta y un dispositivo autorizados.',
-              ),
-            if (_photos.isNotEmpty) Text('${_photos.length} fotos confirmadas'),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('municipality'),
-              controller: _municipality,
-              decoration: const InputDecoration(
-                labelText: 'Municipio aproximado',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            const Text('Campos públicos que confirmas'),
-            for (final field in PublicOfferField.values.where(
-              (field) => field != PublicOfferField.description,
-            ))
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _fields.contains(field),
-                title: Text(field.label),
-                onChanged: (value) => setState(
-                  () => value == true
-                      ? _fields.add(field)
-                      : _fields.remove(field),
-                ),
-              ),
-            const Divider(),
-            const Text('Visible para la asociación'),
-            const Divider(),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Precio a consultar'),
-              value: _askingPrice,
-              onChanged: (value) => setState(() => _askingPrice = value),
-            ),
-            if (!_askingPrice)
-              TextField(
-                controller: _price,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Precio en MXN',
-                  prefixText: r'$ ',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('contact-value'),
-              controller: _contact,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                labelText: 'Contacto propio autorizado',
-                helperText:
-                    'No publiques teléfonos de trabajadores u otras personas.',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            if (_contact.text.trim().isNotEmpty) ...[
-              DropdownButtonFormField<String>(
-                initialValue: _contactChannel,
-                decoration: const InputDecoration(
-                  labelText: 'Canal de contacto',
-                ),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'PHONE',
-                    child: Text('Teléfono propio'),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 16),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              leading: const Icon(Icons.add_circle_outline),
+              title: const Text('Preparar una oferta'),
+              subtitle: const Text('Selecciona el ovino y guarda un borrador'),
+              children: [
+                TextField(
+                  key: const ValueKey('offer-folio'),
+                  controller: _folio,
+                  enabled: !_busy,
+                  textCapitalization: TextCapitalization.characters,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) {
+                    if (!_busy && _online) _findAnimal();
+                  },
+                  onChanged: (_) => setState(() {
+                    _animal = null;
+                    _photos.clear();
+                    _pendingPhoto = null;
+                    _photoAttempted = false;
+                  }),
+                  decoration: const InputDecoration(
+                    labelText: 'Folio del ovino',
+                    border: OutlineInputBorder(),
                   ),
-                  DropdownMenuItem(
-                    value: 'EMAIL',
-                    child: Text('Correo propio'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _busy || !_online ? null : _findAnimal,
+                  icon: const Icon(Icons.search),
+                  label: const Text('Buscar ovino'),
+                ),
+                if (_animal case final selected?)
+                  Text('Ovino seleccionado: ${selected.folio}'),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('description'),
+                  controller: _description,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Descripción visible',
+                    border: OutlineInputBorder(),
                   ),
-                ],
-                onChanged: (value) =>
-                    setState(() => _contactChannel = value ?? 'PHONE'),
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _contactConsent,
-                title: const Text('Autorizo publicar este contacto propio.'),
-                onChanged: (value) =>
-                    setState(() => _contactConsent = value ?? false),
-              ),
-            ],
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: _busy || !_online ? null : _createDraft,
-              icon: const Icon(Icons.publish),
-              label: const Text('Guardar borrador'),
+                ),
+                const SizedBox(height: 12),
+                if (_canUploadPhotos &&
+                    PendingReviewScope.maybeOf(context)?.evidenceSource != null)
+                  OutlinedButton.icon(
+                    onPressed:
+                        _busy || !_online || _animal == null || _photos.length >= 10
+                        ? null
+                        : _uploadPhoto,
+                    icon: const Icon(Icons.add_a_photo_outlined),
+                    label: Text(
+                      _pendingPhoto == null
+                          ? 'Adjuntar foto'
+                          : _photoAttempted
+                          ? 'Reintentar foto'
+                          : 'Enviar foto',
+                    ),
+                  )
+                else
+                  const Text(
+                    'Para publicar, adjunta una foto desde una cuenta y un dispositivo autorizados.',
+                  ),
+                if (_photos.isNotEmpty) Text('${_photos.length} fotos confirmadas'),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('municipality'),
+                  controller: _municipality,
+                  decoration: const InputDecoration(
+                    labelText: 'Municipio aproximado',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const SectionHeading('Información visible en la asociación'),
+                for (final field in PublicOfferField.values.where(
+                  (field) => field != PublicOfferField.description,
+                ))
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _fields.contains(field),
+                    title: Text(field.label),
+                    onChanged: (value) => setState(
+                      () => value == true
+                          ? _fields.add(field)
+                          : _fields.remove(field),
+                    ),
+                  ),
+                const Divider(),
+                const SectionHeading('Contacto y precio'),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Precio a consultar'),
+                  value: _askingPrice,
+                  onChanged: (value) => setState(() => _askingPrice = value),
+                ),
+                if (!_askingPrice)
+                  TextField(
+                    controller: _price,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Precio en MXN',
+                      prefixText: r'$ ',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: _contactChannel,
+                  decoration: const InputDecoration(
+                    labelText: 'Canal de contacto',
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'PHONE',
+                      child: Text('Teléfono propio'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'EMAIL',
+                      child: Text('Correo propio'),
+                    ),
+                  ],
+                  onChanged: (value) =>
+                      setState(() => _contactChannel = value ?? 'PHONE'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('contact-value'),
+                  controller: _contact,
+                  keyboardType: _contactChannel == 'EMAIL'
+                      ? TextInputType.emailAddress
+                      : TextInputType.phone,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'Contacto propio autorizado',
+                    helperText:
+                        'No publiques teléfonos de trabajadores u otras personas.',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (_contact.text.trim().isNotEmpty)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _contactConsent,
+                    title: const Text('Autorizo publicar este contacto propio.'),
+                    onChanged: (value) =>
+                        setState(() => _contactConsent = value ?? false),
+                  ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: _busy || !_online ? null : _createDraft,
+                  icon: const Icon(Icons.save_outlined),
+                  label: const Text('Guardar borrador'),
+                ),
+              ],
             ),
           ],
           if (_pendingDraft != null) ...[
@@ -751,7 +762,7 @@ class _CommercialPageState extends State<CommercialPage> {
           Row(
             children: [
               const Expanded(
-                child: SectionHeading('Ofertas del ámbito', large: true),
+                child: SectionHeading('Ofertas del rancho'),
               ),
               IconButton(
                 onPressed: _busy || !_online || !_canRead ? null : _load,
@@ -762,16 +773,29 @@ class _CommercialPageState extends State<CommercialPage> {
           ),
           if (_busy) const LinearProgressIndicator(),
           if (_offers.isEmpty && !_busy)
-            const Text('No hay ofertas disponibles para mostrar.'),
-          for (final offer in _offers) _offerCard(offer),
+            const StatusPanel(
+              kind: StatusKind.empty,
+              title: 'Sin ofertas disponibles',
+              message: 'Aquí podrás consultar las ofertas que estén a tu alcance.',
+            ),
+          for (final offer in _offers) _offerRow(offer),
+          const Text(
+            'La disponibilidad cambia al registrar una venta, salida o baja, '
+            'o cuando se retira el acceso.',
+          ),
         ],
       ),
     );
   }
 
-  Widget _offerCard(CommercialOffer offer) => Card(
+  Widget _offerRow(CommercialOffer offer) => DecoratedBox(
+    decoration: BoxDecoration(
+      border: Border(
+        bottom: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+    ),
     child: Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(vertical: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

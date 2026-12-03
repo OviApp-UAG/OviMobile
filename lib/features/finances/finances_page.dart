@@ -7,7 +7,12 @@ import '../../api/operation_receipts.dart';
 import '../../auth/membership_refresh_scope.dart';
 import '../../session/session_controller.dart';
 import '../../session/session_models.dart';
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
+import '../animals/animal_service.dart';
+import '../diets/diet_animal_list.dart';
+import '../diets/diet_models.dart';
+import '../diets/diet_service.dart';
 import 'finance_models.dart';
 import 'finance_service.dart';
 
@@ -19,7 +24,12 @@ class FinancesPage extends StatelessWidget {
   const FinancesPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Finanzas del rancho')),
+    body: SafeArea(child: _body(context)),
+  );
+
+  Widget _body(BuildContext context) {
     final state = SessionScope.of(context).state;
     Widget info(String title, String message) => ListView(
       padding: const EdgeInsets.all(20),
@@ -36,7 +46,7 @@ class FinancesPage extends StatelessWidget {
       case ActiveSession(activeMembership: null):
         return info(
           'No hay un rancho activo.',
-          'Elige un rancho en «Cuenta y rancho».',
+          'Elige un rancho en «Rancho».',
         );
       case ActiveSession(:final account, activeMembership: final membership?):
         final canView = membership.permissions.contains(financeViewPermission);
@@ -80,6 +90,11 @@ typedef _PaymentIntent = ({
   double amount,
   String operationId,
 });
+typedef _BudgetSelection = ({
+  FeedBudgetQuery query,
+  Map<String, String> folios,
+  bool shared,
+});
 
 class _PendingFinanceSaves {
   _EntryIntent? entry;
@@ -118,7 +133,7 @@ class _FinanceViewState extends State<_FinanceView> {
   FinancePeriod? get _selectedPeriod =>
       _periods.where((period) => period.id == _selectedPeriodId).firstOrNull;
   FinanceOperationResult? _budget;
-  FeedBudgetQuery? _budgetQuery;
+  _BudgetSelection? _budgetSelection;
   String? _operationNotice;
   bool _busy = false;
   late final _PendingFinanceSaves _pending;
@@ -340,19 +355,27 @@ class _FinanceViewState extends State<_FinanceView> {
   }
 
   Future<void> _queryBudget() async {
-    final result = await showDialog<FeedBudgetQuery>(
-      context: context,
-      builder: (_) => const _BudgetQueryDialog(),
+    final diets = DietServiceScope.maybeOf(context);
+    final animals = AnimalServiceScope.maybeOf(context);
+    final result = await Navigator.of(context).push<_BudgetSelection>(
+      MaterialPageRoute(
+        builder: (_) => _BudgetQueryPage(
+          ranchId: _ranchId,
+          diets: diets,
+          animals: animals,
+          previous: _budgetSelection,
+        ),
+      ),
     );
-    if (result == null) return;
+    if (result == null || !mounted) return;
     final budget = await widget.service.feedBudget(
       ranchId: _ranchId,
-      query: result,
+      query: result.query,
     );
     if (mounted) {
       setState(() {
         _budget = budget;
-        _budgetQuery = result;
+        _budgetSelection = result;
       });
     }
   }
@@ -505,46 +528,72 @@ class _FinanceViewState extends State<_FinanceView> {
     final entries = _result is FinanceLoaded
         ? (_result! as FinanceLoaded).entries
         : const <FinanceEntry>[];
+    final theme = Theme.of(context);
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
       children: [
-        Text(
-          'Finanzas · ${widget.membership.ranch.name}',
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        const SizedBox(height: 6),
-        const Text('Importes en MXN. El saldo de caja no es utilidad neta.'),
+        const SectionHeading('Finanzas', large: true),
+        Text(widget.membership.ranch.name, style: theme.textTheme.bodyMedium),
+        const SizedBox(height: 12),
+        if (widget.canManage)
+          FilledButton.icon(
+            onPressed: _busy || _hasPendingSave
+                ? null
+                : () async {
+                    final draft = await Navigator.of(context)
+                        .push<FinanceEntryDraft>(
+                          MaterialPageRoute(builder: (_) => const _EntryForm()),
+                        );
+                    if (draft != null) await _create(draft);
+                  },
+            icon: const Icon(Icons.add),
+            label: const Text('Registrar cobro, pago o compromiso'),
+          ),
         if (_cash case FinanceCashLoaded(:final report)) ...[
           const SizedBox(height: 12),
-          Text(
-            'Caja · periodo ${report.period} · alcance: ${report.scope}',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          Text(
-            'Saldo / caja disponible: ${_money(report.availableBalanceMxn)} MXN',
-          ),
-          Text(
-            'Inversión: ${report.investmentMxn == null ? 'Sin desglose en el informe' : '${_money(report.investmentMxn!)} MXN'}',
-          ),
-          Text(
-            'Gastos operativos pagados: ${report.operatingExpensesMxn == null ? 'Sin desglose en el informe' : '${_money(report.operatingExpensesMxn!)} MXN'}',
-          ),
-          if (report.pendingCommitmentsMxn != 0)
-            Text(
-              'Compromisos pendientes (fuera de caja): ${_money(report.pendingCommitmentsMxn)} MXN',
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface,
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+              borderRadius: BorderRadius.circular(8),
             ),
-          const Text(
-            'El saldo de caja no es utilidad neta; el reparto no duplica el importe de origen.',
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SectionHeading('Saldo de caja'),
+                  Text(
+                    '${_money(report.availableBalanceMxn)} MXN',
+                    style: theme.textTheme.headlineSmall,
+                  ),
+                  Text('${report.period} · ${report.scope}'),
+                  const Text('El saldo de caja no es utilidad neta.'),
+                  const Divider(height: 24),
+                  Text(
+                    'Inversión: ${report.investmentMxn == null ? 'Sin desglose' : '${_money(report.investmentMxn!)} MXN'}',
+                  ),
+                  Text(
+                    'Gastos operativos pagados: ${report.operatingExpensesMxn == null ? 'Sin desglose' : '${_money(report.operatingExpensesMxn!)} MXN'}',
+                  ),
+                  if (report.pendingCommitmentsMxn != 0)
+                    Text(
+                      'Compromisos fuera de caja: ${_money(report.pendingCommitmentsMxn)} MXN',
+                    ),
+                ],
+              ),
+            ),
           ),
         ],
-        if (_periods.isNotEmpty)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: DropdownButtonFormField<String>(
-                initialValue: _selectedPeriodId,
-                decoration: const InputDecoration(
-                  labelText: 'Periodo financiero',
+        if (_periods.isNotEmpty) ...[
+          const SizedBox(height: 20),
+          const SectionHeading('Periodo financiero'),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            initialValue: _selectedPeriodId,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Mes y estado',
                 ),
                 items: [
                   for (final period in _periods)
@@ -558,11 +607,8 @@ class _FinanceViewState extends State<_FinanceView> {
                     : (period) {
                         if (period != null) _selectPeriod(period);
                       },
-              ),
-            ),
           ),
-        if (_selectedPeriod != null)
-          Text('Alcance del periodo: rancho · ${_selectedPeriod!.period}'),
+        ],
         if (widget.canPrepare || widget.canClose) ...[
           const SizedBox(height: 12),
           Wrap(
@@ -596,18 +642,20 @@ class _FinanceViewState extends State<_FinanceView> {
           ),
           if (!_online && widget.canClose)
             const Text(
-              'Cierre, reapertura y ajustes requieren conexión con OviAPI.',
+              'Conéctate para cerrar, reabrir o ajustar un periodo.',
             ),
         ],
-        OutlinedButton(
-          onPressed: _queryBudget,
-          child: const Text('Consultar alimento previsto'),
+        const SizedBox(height: 12),
+        FieldActionTile(
+          onTap: _queryBudget,
+          icon: Icons.calculate_outlined,
+          label: 'Consultar alimento previsto',
         ),
         if (_budget case FinanceOperationResult(
           succeeded: true,
           data: final data,
         )) ...[
-          if (_budgetQuery case final query?)
+          if (_budgetSelection?.query case final query?)
             Text(
               'Alimento previsto · ${_date(query.from)} a ${_date(query.to)} · alcance: rancho, ${query.animalIds.length} animales seleccionados.',
             ),
@@ -622,30 +670,14 @@ class _FinanceViewState extends State<_FinanceView> {
           Text(message ?? 'No se completó la operación.'),
         if (_operationNotice case final notice?)
           Semantics(liveRegion: true, child: Text(notice)),
-        if (widget.canManage) ...[
-          const SizedBox(height: 14),
-          FilledButton.icon(
-            onPressed: _busy || _hasPendingSave
-                ? null
-                : () async {
-                    final draft = await Navigator.of(context)
-                        .push<FinanceEntryDraft>(
-                          MaterialPageRoute(builder: (_) => const _EntryForm()),
-                        );
-                    if (draft != null) await _create(draft);
-                  },
-            icon: const Icon(Icons.add),
-            label: const Text('Registrar cobro, pago o compromiso'),
-          ),
-        ],
         if (_busy) const LinearProgressIndicator(),
         if (_hasPendingSave)
           StatusPanel(
             kind: StatusKind.warning,
             title: 'El último envío no tiene un resultado confirmado.',
             message:
-                'Se conservaron los datos. Al reintentar se consulta primero '
-                'el acuse y se usa la misma identidad de operación.',
+                'Los datos siguen aquí. Al reintentar, la app comprueba '
+                'primero si el movimiento ya llegó.',
             actionLabel: _busy ? null : 'Consultar y reintentar',
             actionIcon: Icons.refresh,
             onAction: _busy ? null : _retryPending,
@@ -680,46 +712,50 @@ class _FinanceViewState extends State<_FinanceView> {
             onAction: _load,
           ),
         ],
+        const SizedBox(height: 20),
+        const SectionHeading('Movimientos del rancho'),
         if (_result is FinanceLoaded && entries.isEmpty)
           const Padding(
             padding: EdgeInsets.only(top: 28),
             child: Text('No hay movimientos financieros en este rancho.'),
           ),
         for (final entry in entries)
-          if (entry.ranchId == _ranchId) _entryCard(entry),
+          if (entry.ranchId == _ranchId) _entryRow(entry),
       ],
     );
   }
 
-  Widget _entryCard(FinanceEntry entry) {
+  Widget _entryRow(FinanceEntry entry) {
     final category =
         FinanceCategory.parse(entry.categoryCode, entry.type)?.label ??
         'Categoría financiera';
     final isIncome = entry.type == FinanceType.income;
     final action = isIncome ? 'Confirmar cobro' : 'Confirmar pago';
-    return Card(
-      margin: const EdgeInsets.only(top: 12),
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: theme.colorScheme.outlineVariant)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.symmetric(vertical: 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    entry.description,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                Chip(
-                  label: Text(
-                    entry.isProposal ? 'Propuesta de venta' : entry.statusLabel,
-                  ),
-                ),
-              ],
+            Text(entry.description, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              '${_money(entry.amountMxn)} MXN',
+              style: theme.textTheme.titleLarge,
             ),
-            Text('$category · ${isIncome ? 'Ingreso' : 'Egreso'}'),
+            Text(
+              '${isIncome ? 'Ingreso' : 'Egreso'} · $category · ${_date(entry.eventDate)}',
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              entry.isProposal ? 'Propuesta de venta' : entry.statusLabel,
+              style: theme.textTheme.labelLarge,
+            ),
             if (entry.categoryCode == FinanceCategory.equipment.code)
               const Text(
                 'Clasificado como inversión; separado de gastos operativos.',
@@ -728,9 +764,6 @@ class _FinanceViewState extends State<_FinanceView> {
               Text(
                 'Reparto · ${allocation.label}: ${_money(allocation.amountMxn)} MXN',
               ),
-            Text(
-              'Hecho: ${_date(entry.eventDate)} · ${_money(entry.amountMxn)} MXN',
-            ),
             if (entry.paymentDate != null)
               Text(
                 '${isIncome ? 'Cobro' : 'Pago'}: ${_date(entry.paymentDate!)}',
@@ -828,6 +861,16 @@ class _EntryFormState extends State<_EntryForm> {
   List<FinanceCategory> get _categories =>
       FinanceCategory.values.where((e) => e.type == _type).toList();
 
+  @override
+  void dispose() {
+    _description.dispose();
+    _amount.dispose();
+    _eventDate.dispose();
+    _paymentDate.dispose();
+    _reference.dispose();
+    super.dispose();
+  }
+
   void _save() {
     final date = DateTime.tryParse(_eventDate.text.trim());
     final payment = _paid ? DateTime.tryParse(_paymentDate.text.trim()) : null;
@@ -860,70 +903,93 @@ class _EntryFormState extends State<_EntryForm> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Nuevo movimiento')),
-    body: ListView(
-      padding: const EdgeInsets.all(20),
+    body: Column(
       children: [
-        SegmentedButton<FinanceType>(
-          segments: const [
-            ButtonSegment(value: FinanceType.income, label: Text('Ingreso')),
-            ButtonSegment(value: FinanceType.expense, label: Text('Egreso')),
-          ],
-          selected: {_type},
-          onSelectionChanged: (v) => setState(() {
-            _type = v.first;
-            _category = null;
-          }),
-        ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<FinanceCategory>(
-          initialValue: _category,
-          decoration: const InputDecoration(labelText: 'Categoría'),
-          items: [
-            for (final c in _categories)
-              DropdownMenuItem(value: c, child: Text(c.label)),
-          ],
-          onChanged: (v) => setState(() => _category = v),
-        ),
-        TextField(
-          controller: _description,
-          decoration: const InputDecoration(labelText: 'Descripción'),
-        ),
-        TextField(
-          controller: _eventDate,
-          decoration: const InputDecoration(
-            labelText: 'Fecha del hecho (AAAA-MM-DD)',
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            children: [
+              const SectionHeading('Tipo de movimiento'),
+              const SizedBox(height: 8),
+              SegmentedButton<FinanceType>(
+                segments: const [
+                  ButtonSegment(value: FinanceType.income, label: Text('Ingreso')),
+                  ButtonSegment(value: FinanceType.expense, label: Text('Egreso')),
+                ],
+                selected: {_type},
+                onSelectionChanged: (v) => setState(() {
+                  _type = v.first;
+                  _category = null;
+                }),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<FinanceCategory>(
+                initialValue: _category,
+                decoration: const InputDecoration(labelText: 'Categoría'),
+                items: [
+                  for (final c in _categories)
+                    DropdownMenuItem(value: c, child: Text(c.label)),
+                ],
+                onChanged: (v) => setState(() => _category = v),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _description,
+                decoration: const InputDecoration(labelText: 'Descripción'),
+              ),
+              const SizedBox(height: 20),
+              const SectionHeading('Importe y fecha'),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _amount,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'Importe (MXN)'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _eventDate,
+                keyboardType: TextInputType.datetime,
+                decoration: const InputDecoration(
+                  labelText: 'Fecha del movimiento (AAAA-MM-DD)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(_type == FinanceType.income ? 'Ya se cobró' : 'Ya se pagó'),
+                value: _paid,
+                onChanged: (v) => setState(() => _paid = v),
+              ),
+              if (_paid)
+                TextField(
+                  controller: _paymentDate,
+                  keyboardType: TextInputType.datetime,
+                  decoration: const InputDecoration(
+                    labelText: 'Fecha de cobro o pago (AAAA-MM-DD)',
+                  ),
+                ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _reference,
+                decoration: const InputDecoration(
+                  labelText: 'Referencia o contraparte (opcional)',
+                ),
+              ),
+            ],
           ),
         ),
-        TextField(
-          controller: _amount,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Importe (MXN)'),
+        FieldActionBar(
+          child: FilledButton(onPressed: _save, child: const Text('Revisar y guardar')),
+          supporting: _error == null
+              ? null
+              : Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _error!,
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ),
         ),
-        TextField(
-          controller: _reference,
-          decoration: const InputDecoration(
-            labelText: 'Referencia o contraparte (opcional)',
-          ),
-        ),
-        SwitchListTile(
-          title: const Text('Ya se cobró / pagó'),
-          value: _paid,
-          onChanged: (v) => setState(() => _paid = v),
-        ),
-        if (_paid)
-          TextField(
-            controller: _paymentDate,
-            decoration: const InputDecoration(
-              labelText: 'Fecha real de cobro/pago (AAAA-MM-DD)',
-            ),
-          ),
-        if (_error != null)
-          Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-        const SizedBox(height: 16),
-        FilledButton(onPressed: _save, child: const Text('Revisar y guardar')),
       ],
     ),
   );
@@ -1076,99 +1142,286 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
   );
 }
 
-class _BudgetQueryDialog extends StatefulWidget {
-  const _BudgetQueryDialog();
+class _BudgetQueryPage extends StatefulWidget {
+  const _BudgetQueryPage({
+    required this.ranchId,
+    required this.diets,
+    required this.animals,
+    this.previous,
+  });
+
+  final String ranchId;
+  final DietService? diets;
+  final AnimalService? animals;
+  final _BudgetSelection? previous;
+
   @override
-  State<_BudgetQueryDialog> createState() => _BudgetQueryDialogState();
+  State<_BudgetQueryPage> createState() => _BudgetQueryPageState();
 }
 
-class _BudgetQueryDialogState extends State<_BudgetQueryDialog> {
-  final _formula = TextEditingController();
-  final _version = TextEditingController(text: '1');
-  final _animals = TextEditingController();
+class _BudgetQueryPageState extends State<_BudgetQueryPage> {
   final _from = TextEditingController(text: _EntryFormState._today());
   final _to = TextEditingController(text: _EntryFormState._today());
+  final _sharedFormula = TextEditingController();
+  final _sharedVersion = TextEditingController(text: '1');
+  final _sharedAnimals = TextEditingController();
+  final _selectedAnimals = <String, String>{};
+  DietListResult<FormulaVersionView>? _formulas;
+  FormulaVersionView? _formula;
   String? _error;
+  bool _useSharedReferences = false;
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Presupuesto de alimento'),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+  void initState() {
+    super.initState();
+    if (widget.previous case (:final query, :final folios, :final shared)) {
+      _from.text = _date(query.from);
+      _to.text = _date(query.to);
+      _selectedAnimals.addAll(folios);
+      _useSharedReferences = shared;
+      if (shared) {
+        _sharedFormula.text = query.formulaId;
+        _sharedVersion.text = query.formulaVersion.toString();
+        _sharedAnimals.text = query.animalIds.join(', ');
+      }
+    }
+    _loadFormulas();
+  }
+
+  @override
+  void dispose() {
+    _from.dispose();
+    _to.dispose();
+    _sharedFormula.dispose();
+    _sharedVersion.dispose();
+    _sharedAnimals.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadFormulas() async {
+    final diets = widget.diets;
+    if (diets == null) return;
+    setState(() {
+      _formulas = null;
+      _formula = null;
+    });
+    final formulas = await diets.listFormulas(ranchId: widget.ranchId);
+    if (!mounted) return;
+    setState(() {
+      _formulas = formulas;
+      final previous = widget.previous?.query;
+      if (previous != null && formulas is DietListLoaded<FormulaVersionView>) {
+        _formula = formulas.items
+            .where(
+              (option) =>
+                  option.id == previous.formulaId &&
+                  option.version == previous.formulaVersion,
+            )
+            .firstOrNull;
+      }
+    });
+  }
+
+  void _submit() {
+    final formulaId = _useSharedReferences
+        ? _sharedFormula.text.trim()
+        : _formula?.id;
+    final version = _useSharedReferences
+        ? int.tryParse(_sharedVersion.text.trim())
+        : _formula?.version;
+    final animals = _useSharedReferences
+        ? _sharedAnimals.text
+            .split(',')
+            .map((entry) => entry.trim())
+            .where((entry) => entry.isNotEmpty)
+            .toList()
+        : _selectedAnimals.keys.toList();
+    final from = DateTime.tryParse(_from.text.trim());
+    final to = DateTime.tryParse(_to.text.trim());
+    if (formulaId == null ||
+        formulaId.isEmpty ||
+        version == null ||
+        version < 1 ||
+        animals.isEmpty ||
+        from == null ||
+        to == null ||
+        to.isBefore(from)) {
+      setState(() => _error = 'Elige una fórmula, ovinos y un periodo válido.');
+      return;
+    }
+    Navigator.pop(
+      context,
+      (
+        query: FeedBudgetQuery(
+          formulaId: formulaId,
+          formulaVersion: version,
+          animalIds: animals,
+          from: from,
+          to: to,
+        ),
+        folios: Map<String, String>.unmodifiable(_selectedAnimals),
+        shared: _useSharedReferences,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final formulas = _formulas;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Alimento previsto')),
+      body: Column(
         children: [
-          TextField(
-            controller: _formula,
-            decoration: const InputDecoration(labelText: 'ID de fórmula'),
-          ),
-          TextField(
-            controller: _version,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'Versión de fórmula'),
-          ),
-          TextField(
-            controller: _animals,
-            decoration: const InputDecoration(
-              labelText: 'IDs de animales separados por coma',
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              children: [
+                const Text('Consulta un costo previsto para los ovinos elegidos.'),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: () => setState(() {
+                      _useSharedReferences = !_useSharedReferences;
+                      _error = null;
+                    }),
+                    child: Text(
+                      _useSharedReferences
+                          ? 'Elegir del rancho'
+                          : 'Usar referencias compartidas',
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const SectionHeading('Fórmula de alimentación'),
+                const SizedBox(height: 8),
+                if (_useSharedReferences) ...[
+                  _sharedField(_sharedFormula, 'Referencia de la fórmula'),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _sharedVersion,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Versión'),
+                  ),
+                ] else if (widget.diets == null)
+                  const StatusPanel(
+                    kind: StatusKind.info,
+                    title: 'Fórmulas no disponibles',
+                    message: 'No se pudo abrir la lista de fórmulas.',
+                  )
+                else if (formulas == null)
+                  const LoadingView(label: 'Consultando fórmulas…')
+                else if (formulas is DietListLoaded<FormulaVersionView> &&
+                    formulas.items.isNotEmpty)
+                  DropdownButtonFormField<FormulaVersionView>(
+                    initialValue: _formula,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Fórmula y versión'),
+                    items: [
+                      for (final option in formulas.items)
+                        DropdownMenuItem(
+                          value: option,
+                          child: Text(
+                            '${option.name} · v${option.version}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (option) => setState(() => _formula = option),
+                  )
+                else if (formulas is DietListLoaded<FormulaVersionView>)
+                  const StatusPanel(
+                    kind: StatusKind.empty,
+                    title: 'Sin fórmulas disponibles',
+                    message: 'Cuando el rancho tenga fórmulas, aparecerán aquí.',
+                  )
+                else
+                  StatusPanel(
+                    kind: StatusKind.info,
+                    title: 'No se pudieron consultar las fórmulas',
+                    message: 'Comprueba tu conexión y tu acceso a nutrición.',
+                    actionLabel: 'Volver a consultar',
+                    onAction: _loadFormulas,
+                  ),
+                const SizedBox(height: 20),
+                const SectionHeading('Periodo'),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _from,
+                  keyboardType: TextInputType.datetime,
+                  decoration: const InputDecoration(labelText: 'Desde (AAAA-MM-DD)'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _to,
+                  keyboardType: TextInputType.datetime,
+                  decoration: const InputDecoration(labelText: 'Hasta (AAAA-MM-DD)'),
+                ),
+                const SizedBox(height: 20),
+                const SectionHeading('Ovinos'),
+                if (_useSharedReferences)
+                  _sharedField(
+                    _sharedAnimals,
+                    'Referencias de los ovinos, separadas por coma',
+                  )
+                else ...[
+                  if (_selectedAnimals.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final choice in _selectedAnimals.entries)
+                            InputChip(
+                              label: Text(choice.value),
+                              onDeleted: () =>
+                                  setState(() => _selectedAnimals.remove(choice.key)),
+                            ),
+                      ],
+                    ),
+                  ),
+                DietAnimalList(
+                  ranchId: widget.ranchId,
+                  animals: widget.animals,
+                  itemBuilder: (context, animal) => CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Folio ${animal.folio}'),
+                    value: _selectedAnimals.containsKey(animal.id),
+                    onChanged: (selected) => setState(() {
+                      if (selected == true) {
+                        _selectedAnimals[animal.id] = animal.folio;
+                      } else {
+                        _selectedAnimals.remove(animal.id);
+                      }
+                    }),
+                  ),
+                ),
+                ],
+              ],
             ),
           ),
-          TextField(
-            controller: _from,
-            decoration: const InputDecoration(labelText: 'Desde (AAAA-MM-DD)'),
-          ),
-          TextField(
-            controller: _to,
-            decoration: const InputDecoration(labelText: 'Hasta (AAAA-MM-DD)'),
-          ),
-          if (_error != null) Text(_error!),
-          const Text(
-            'Resultado previsto; no representa consumo ni pago observado.',
+          FieldActionBar(
+            child: FilledButton(
+              onPressed: _submit,
+              child: const Text('Consultar presupuesto'),
+            ),
+            supporting: _error == null
+                ? null
+                : Semantics(liveRegion: true, child: Text(_error!)),
           ),
         ],
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancelar'),
-      ),
-      FilledButton(
-        onPressed: () {
-          final version = int.tryParse(_version.text.trim());
-          final ids = _animals.text
-              .split(',')
-              .map((e) => e.trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
-          final from = DateTime.tryParse(_from.text.trim());
-          final to = DateTime.tryParse(_to.text.trim());
-          if (_formula.text.trim().isEmpty ||
-              version == null ||
-              version < 1 ||
-              ids.isEmpty ||
-              from == null ||
-              to == null ||
-              to.isBefore(from)) {
-            setState(
-              () => _error =
-                  'Completa fórmula, versión, animales y periodo válido.',
-            );
-            return;
-          }
-          Navigator.pop(
-            context,
-            FeedBudgetQuery(
-              formulaId: _formula.text.trim(),
-              formulaVersion: version,
-              animalIds: ids,
-              from: from,
-              to: to,
-            ),
-          );
-        },
-        child: const Text('Consultar'),
-      ),
-    ],
-  );
+    );
+  }
+
+  Widget _sharedField(TextEditingController controller, String label) =>
+      TextField(
+        controller: controller,
+        obscureText: true,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: InputDecoration(labelText: label),
+      );
 }
 
 String _date(DateTime value) =>

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/user_messages.dart';
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import 'animal_catalogs.dart';
 import 'animal_display.dart';
@@ -43,7 +44,7 @@ const String ownerReferenceWithheldTitle =
     'Tu cuenta todavía no puede indicar al propietario del animal.';
 
 /// Etiqueta del botón principal del formulario.
-const String registerAnimalLabel = 'Registrar animal';
+const String registerAnimalLabel = 'Registrar ovino';
 
 /// Formulario «Registrar animal» para compra, donación o regularización
 /// (`POST R/animals/`, RF-05, REGLAS 5.1, ADR-005).
@@ -426,7 +427,7 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
           )) {
         errors[AnimalFormField.folio] =
             'Ya hay un alta con este folio esperando resultado. Reinténtala '
-            'desde «Animales» antes de capturarla otra vez.';
+            'desde «Ovinos» antes de capturarla otra vez.';
       }
       if (errors.isNotEmpty) {
         setState(() {
@@ -697,7 +698,7 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
         ),
         content: Text(
           frozen
-              ? 'No tienes que capturarlo otra vez: en «Animales» podrás '
+              ? 'No tienes que capturarlo otra vez: en «Ovinos» podrás '
                     'retomar el mismo envío con esta cuenta y este rancho. '
                     'Si la aplicación se cierra por completo antes, ese envío '
                     'pendiente se pierde; en ese caso busca el folio en la '
@@ -948,6 +949,11 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
   Widget build(BuildContext context) {
     final pending = _pending;
     final frozen = pending != null;
+    final hasConflict = _conflict != null && _conflictDraft != null;
+    final showSubmit =
+        !hasConflict &&
+        (frozen ||
+            (_breeds != null && _colors != null && _ownerCandidate != null));
     return PopScope<Object?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -955,6 +961,15 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
       },
       child: Scaffold(
         appBar: AppBar(title: const Text(registerAnimalLabel)),
+        bottomNavigationBar: showSubmit
+            ? FieldActionBar(
+                child: _submitButton(
+                  frozen: frozen,
+                  consulting: pending != null &&
+                      widget.registrations.isConsulting(pending.operationId),
+                ),
+              )
+            : null,
         body: SafeArea(
           child: SingleChildScrollView(
             controller: _scroll,
@@ -1092,11 +1107,6 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
   List<Widget> _frozenView(PendingAnimalRegistration pending) => [
     if (!_submitting) ...[_frozenNotice(pending), const SizedBox(height: 16)],
     ..._sentData(pending.draft),
-    const SizedBox(height: 16),
-    _submitButton(
-      frozen: true,
-      consulting: widget.registrations.isConsulting(pending.operationId),
-    ),
   ];
 
   /// Datos de [draft] tal como se enviaron, en solo lectura.
@@ -1116,10 +1126,10 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
       ('Sexo', draft.sex!.label),
       if (draft.sex == AnimalSex.undetermined)
         ('Motivo del sexo no determinado', draft.sexReason.trim()),
-      ('Raza', describeCatalogCode(_breeds, draft.breedCode!)),
+      ('Raza', _breeds?.labelFor(draft.breedCode!) ?? 'No disponible'),
       if (draft.breedCode == unidentifiedBreedCode)
         ('Motivo de la raza sin identificar', draft.breedReason.trim()),
-      ('Color', describeCatalogCode(_colors, draft.colorCode!)),
+      ('Color', _colors?.labelFor(draft.colorCode!) ?? 'No disponible'),
       if (draft.colorCode == unidentifiedColorCode)
         ('Motivo del color sin identificar', draft.colorReason.trim()),
       ('Motivo de ingreso', draft.entryReason!.label),
@@ -1228,27 +1238,31 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
         ),
         const SizedBox(height: 16),
       ],
-      Text(
-        'Registra un animal comprado, donado o por regularización en '
-        '${widget.ranchName}. Para registrarlo necesitas conexión a internet.',
-        style: theme.textTheme.bodyLarge,
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          border: Border(
+            left: BorderSide(color: theme.colorScheme.primary, width: 4),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.ranchName, style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              const Text('Alta por compra, donación o regularización. Requiere señal.'),
+            ],
+          ),
+        ),
       ),
-      const SizedBox(height: 8),
-      Text(
-        'Si no conoces un dato, decláralo como desconocido con su motivo: no '
-        'inventes valores. La ficha quedará con esos datos pendientes.',
-        style: theme.textTheme.bodyMedium,
-      ),
-      const SizedBox(height: 24),
-      const SectionHeading('Identidad'),
-      const SizedBox(height: 16),
+      ..._formSection('Identificación'),
       _text(
         field: AnimalFormField.folio,
         controller: _folio,
         label: 'Folio',
-        helper:
-            'De 1 a 20 letras, dígitos, guiones o guiones bajos. Se conserva '
-            'tal como lo escribes, con sus ceros.',
+        helper: 'Conserva los ceros iniciales del folio.',
         maxLength: 20,
         capitalization: TextCapitalization.characters,
       ),
@@ -1303,9 +1317,7 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
           label: 'Por qué no se identificó el color',
           helper: 'Explica el motivo con 10 a 1,000 caracteres.',
         ),
-      const SizedBox(height: 8),
-      const SectionHeading('Ingreso'),
-      const SizedBox(height: 16),
+      ..._formSection('Ingreso al rancho'),
       _choice<EntryReason>(
         field: AnimalFormField.entryReason,
         label: 'Motivo de ingreso',
@@ -1320,9 +1332,7 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
         controller: _entryDate,
         label: 'Fecha de ingreso',
       ),
-      const SizedBox(height: 8),
-      const SectionHeading('Nacimiento y edad'),
-      const SizedBox(height: 16),
+      ..._formSection('Nacimiento y edad'),
       _choice<BirthInfoKind>(
         field: AnimalFormField.birthKind,
         label: '¿Qué se sabe del nacimiento?',
@@ -1375,9 +1385,7 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
               'Quedará como dato pendiente de la ficha. De 10 a 1,000 '
               'caracteres.',
         ),
-      const SizedBox(height: 8),
-      const SectionHeading('Peso actual'),
-      const SizedBox(height: 16),
+      ..._formSection('Peso actual'),
       _choice<WeightInfoKind>(
         field: AnimalFormField.weightKind,
         label: '¿Se pesó al animal?',
@@ -1411,24 +1419,16 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
               'Quedará como dato pendiente de la ficha. De 10 a 1,000 '
               'caracteres.',
         ),
-      const SizedBox(height: 8),
-      const SectionHeading('Padres'),
-      const SizedBox(height: 16),
+      ..._formSection('Madre y padre'),
       ..._parentSection(_mother, female: true),
       const SizedBox(height: 8),
       ..._parentSection(_father, female: false),
-      const SizedBox(height: 8),
-      const SectionHeading('Fotografía'),
-      const SizedBox(height: 8),
       const StatusPanel(
         kind: StatusKind.info,
-        title: 'La fotografía todavía no se puede adjuntar',
-        message:
-            'Esta versión aún no envía fotos: el animal se enviará sin '
-            'fotografía. $animalPhotoLaterText',
+        title: 'Fotografía pendiente',
+        message: 'El alta se enviará sin fotografía. $animalPhotoLaterText',
       ),
-      const SizedBox(height: 16),
-      const SectionHeading('Propietario'),
+      ..._formSection('Propietario'),
       Padding(
         key: _fieldKeys[AnimalFormField.ownerConfirmed],
         padding: const EdgeInsets.only(top: 8),
@@ -1466,9 +1466,7 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
           ),
         ),
       ),
-      const SizedBox(height: 16),
-      const SectionHeading('Antes de registrar'),
-      const SizedBox(height: 8),
+      ..._formSection('Antes de registrar'),
       Semantics(
         container: true,
         child: Column(
@@ -1480,19 +1478,19 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
                 padding: const EdgeInsets.only(top: 4),
                 child: Text('• $item', style: theme.textTheme.bodyMedium),
               ),
-            const SizedBox(height: 8),
-            Text(
-              'La calidad final del registro (completo, provisional o '
-              'pendiente de evidencia) la calcula el servidor al recibirlo.',
-              style: theme.textTheme.bodyMedium,
-            ),
           ],
         ),
       ),
-      const SizedBox(height: 16),
-      _submitButton(frozen: false),
     ];
   }
+
+  List<Widget> _formSection(String title) => [
+    const SizedBox(height: 12),
+    const Divider(height: 1),
+    const SizedBox(height: 12),
+    SectionHeading(title),
+    const SizedBox(height: 12),
+  ];
 
   /// Una cuenta que no es dueña del rancho necesita que el servidor le
   /// entregue la referencia del propietario antes de capturar: sin ella el

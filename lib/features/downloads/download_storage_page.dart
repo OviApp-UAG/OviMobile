@@ -262,16 +262,13 @@ class _DownloadStoragePanelState extends State<DownloadStoragePanel>
             const SizedBox(height: 8),
             if (_package case final package?
                 when package.offlineExpiresAt!.isAfter(_now))
-              Card(
-                child: ListTile(
-                  title: Text('Paquete ${package.downloadId}'),
-                  subtitle: Text(
-                    'Copia activa\n'
-                    'Actualización: ${_date(context, package.asOf)}\n'
+              StatusPanel(
+                kind: StatusKind.info,
+                title: 'Copia disponible en este teléfono',
+                message:
+                    'Actualizada: ${_date(context, package.asOf)}\n'
                     'Vigente hasta: ${_date(context, package.offlineExpiresAt!)}\n'
-                    'Cobertura y tamaño sin metadatos verificables.',
-                  ),
-                ),
+                    'No se pudo confirmar qué incluye ni cuánto espacio ocupa.',
               )
             else
               const StatusPanel(

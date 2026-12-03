@@ -38,7 +38,7 @@ String pendingAnimalTitle(String folio) =>
 String pendingAnimalNotProcessedTitle(String folio) =>
     'El alta del folio $folio no se procesó';
 
-/// Destino «Animales»: inventario en línea del rancho activo, búsqueda por
+/// Destino «Ovinos»: inventario en línea del rancho activo, búsqueda por
 /// folio exacto, ficha y alta de animales comprados, donados o por
 /// regularización (MOB-010).
 ///
@@ -66,7 +66,7 @@ class AnimalsPage extends StatelessWidget {
       case ActiveSession(activeMembership: null):
         return info(
           'No hay un rancho activo.',
-          'Elige el rancho con el que vas a trabajar en «Cuenta y rancho».',
+          'Abre «Rancho» y elige dónde vas a trabajar.',
         );
       case ActiveSession(:final account, activeMembership: final membership?):
         if (!membership.permissions.contains(animalsViewPermission)) {
@@ -458,6 +458,50 @@ class _AnimalsViewState extends State<_AnimalsView> {
       controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(0, 20, 0, 24),
       children: [
+        padded(const SectionHeading('Ovinos', large: true)),
+        const SizedBox(height: 12),
+        padded(
+          TextField(
+            controller: _search,
+            textCapitalization: TextCapitalization.characters,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _applySearch(),
+            onChanged: (_) {
+              if (_searchError != null) setState(() => _searchError = null);
+            },
+            decoration: InputDecoration(
+              labelText: 'Folio del ovino',
+              prefixIcon: const Icon(Icons.search),
+              errorText: _searchError,
+              errorMaxLines: 3,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        padded(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton(
+                onPressed: _applySearch,
+                child: const Text('Buscar por folio'),
+              ),
+              if (_filter != null)
+                TextButton(
+                  onPressed: _clearSearch,
+                  child: const Text('Mostrar todos'),
+                ),
+              if (_canRegister)
+                OutlinedButton.icon(
+                  onPressed: () => _openRegister(),
+                  icon: const Icon(Icons.add),
+                  label: const Text(registerAnimalLabel),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
         for (final item in pending) ...[
           padded(
             StatusPanel(
@@ -497,14 +541,7 @@ class _AnimalsViewState extends State<_AnimalsView> {
           ),
           const SizedBox(height: 8),
         ],
-        padded(
-          SectionHeading(
-            'Animales de ${widget.membership.ranch.name}',
-            large: true,
-          ),
-        ),
-        const SizedBox(height: 16),
-        if (_fromDevice)
+        if (_fromDevice) ...[
           padded(
             const StatusPanel(
               kind: StatusKind.info,
@@ -512,55 +549,7 @@ class _AnimalsViewState extends State<_AnimalsView> {
               message: 'Se muestran los últimos datos consultados.',
             ),
           ),
-        const SizedBox(height: 8),
-        padded(
-          TextField(
-            controller: _search,
-            textCapitalization: TextCapitalization.characters,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (_) => _applySearch(),
-            onChanged: (_) {
-              if (_searchError != null) setState(() => _searchError = null);
-            },
-            decoration: InputDecoration(
-              labelText: 'Buscar por folio exacto',
-              helperText: 'Se ignoran mayúsculas y espacios de los bordes.',
-              helperMaxLines: 3,
-              errorText: _searchError,
-              errorMaxLines: 3,
-              border: const OutlineInputBorder(),
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        padded(
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _applySearch,
-                icon: const Icon(Icons.search),
-                label: const Text('Buscar'),
-              ),
-              if (_filter != null)
-                TextButton(
-                  onPressed: _clearSearch,
-                  child: const Text('Mostrar todos'),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        if (_canRegister) ...[
-          padded(
-            FilledButton.icon(
-              onPressed: () => _openRegister(),
-              icon: const Icon(Icons.add),
-              label: const Text(registerAnimalLabel),
-            ),
-          ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
         ],
         if (_loading)
           padded(const LoadingView(label: 'Consultando los animales…'))
@@ -599,20 +588,22 @@ class _AnimalsViewState extends State<_AnimalsView> {
               liveRegion: true,
               child: Text(
                 _filter == null
-                    ? 'Mostrando ${_animals.length} de '
-                          '${pagination.totalItems} animales, por folio.'
+                    ? '${_animals.length} de ${pagination.totalItems} ovinos'
                     : 'Resultado de la búsqueda del folio $_filter.',
                 style: theme.textTheme.bodyMedium,
               ),
             ),
           ),
           const SizedBox(height: 8),
-          for (final animal in _animals)
+          const Divider(height: 1),
+          for (final animal in _animals) ...[
             _AnimalTile(
               animal: animal,
-              breedLabel: describeCatalogCode(_breeds, animal.breedCode),
+              breedLabel: _breeds?.labelFor(animal.breedCode),
               onTap: () => _openRecord(animal),
             ),
+            const Divider(height: 1, indent: 20, endIndent: 20),
+          ],
           if (_moreFailure case final failure?)
             padded(
               StatusPanel(
@@ -643,14 +634,19 @@ class _AnimalsViewState extends State<_AnimalsView> {
           ],
         ],
         const SizedBox(height: 24),
-        const SectionHeading('Otras tareas del rancho'),
-        const SizedBox(height: 8),
-        // Estas acciones quedan después de buscar o recorrer la lista para
-        // que encontrar un animal sea lo primero en la pantalla.
-        padded(const HealthEntryButton()),
-        padded(const ProducerRanchTools()),
-        padded(const DietsEntryButton()),
-        padded(const TransfersEntryButton()),
+        padded(
+          const ExpansionTile(
+            title: Text('Otras tareas del rancho'),
+            tilePadding: EdgeInsets.zero,
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              HealthEntryButton(),
+              ProducerRanchTools(),
+              DietsEntryButton(),
+              TransfersEntryButton(),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -664,31 +660,59 @@ class _AnimalTile extends StatelessWidget {
   });
 
   final AnimalRecord animal;
-  final String breedLabel;
+  final String? breedLabel;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return ListTile(
-      minTileHeight: 56,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-      onTap: onTap,
-      title: Text(
-        'Folio ${animal.folio}',
-        style: theme.textTheme.titleMedium?.copyWith(
-          fontWeight: FontWeight.bold,
+    final sexIcon = switch (animal.sex) {
+      AnimalSex.female => Icons.female,
+      AnimalSex.male => Icons.male,
+      AnimalSex.undetermined => Icons.remove,
+    };
+    return Material(
+      color: theme.colorScheme.surface,
+      child: ListTile(
+        minTileHeight: 64,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+        leading: ExcludeSemantics(
+          child: SizedBox.square(
+            dimension: 40,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerLow,
+                border: Border.all(color: theme.colorScheme.outlineVariant),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(sexIcon, color: theme.colorScheme.onSurface),
+            ),
+          ),
         ),
+        onTap: onTap,
+        title: Text(
+          'Folio ${animal.folio}',
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text([
+              animal.sex.label,
+              if (animal.stage case final stage?) stage.label,
+              if (breedLabel case final breed?) breed,
+            ].join(' · ')),
+            if (animal.inventory != InventoryState.active &&
+                animal.inventory != null)
+              Text(animal.inventory!.label),
+            if (animal.quality != RecordQuality.complete)
+              Text(animal.quality?.label ?? 'Estado del registro no disponible'),
+          ],
+        ),
+        trailing: const ExcludeSemantics(child: Icon(Icons.chevron_right)),
       ),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('${animal.sex.label} · $breedLabel'),
-          const SizedBox(height: 4),
-          RecordQualityLabel(code: animal.qualityCode),
-        ],
-      ),
-      trailing: const ExcludeSemantics(child: Icon(Icons.chevron_right)),
     );
   }
 }

@@ -9,7 +9,7 @@ import '../pages/account_ranch_page.dart';
 /// «Cuenta y rancho»: la cuenta en uso, el alta de un rancho y el aviso de un
 /// alta pendiente de esa misma cuenta.
 ///
-/// No es el área operativa: no tiene «Inicio» ni otros destinos, no abre el
+/// No es el área operativa: no tiene «Hoy» ni otros destinos, no abre el
 /// almacenamiento local y queda fuera de la puerta de protección de sesión,
 /// porque una cuenta sin vínculos no tiene rancho, autorización offline ni
 /// expediente que mostrar. En cuanto la cuenta tiene un vínculo, la
@@ -20,7 +20,7 @@ class AccountOnlyShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Mi cuenta')),
+      appBar: AppBar(title: const Text('OviApp')),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,

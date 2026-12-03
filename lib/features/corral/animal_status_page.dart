@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import 'animal_status.dart';
 
@@ -110,31 +111,51 @@ class _AnimalStatusPageState extends State<AnimalStatusPage> {
   Widget build(BuildContext context) {
     final d = widget.dimensions;
     final canEdit = widget.permissions.contains(corralPermission);
+    final colors = Theme.of(context).colorScheme;
+    final canSave = _selected != null && _responsible != null && !_saving;
     return Scaffold(
-      appBar: AppBar(title: Text('Estado · ${widget.folio}')),
+      appBar: AppBar(title: const Text('Ubicación y estado')),
+      bottomNavigationBar: canEdit && widget.online
+          ? FieldActionBar(
+              child: _editing
+                  ? FilledButton(
+                      onPressed: canSave ? _save : null,
+                      child: const Text('Guardar corral'),
+                    )
+                  : FilledButton.icon(
+                      onPressed: _startEditing,
+                      icon: const Icon(Icons.swap_horiz),
+                      label: const Text('Cambiar corral'),
+                    ),
+              supporting: _editing
+                  ? TextButton(
+                      onPressed: _saving
+                          ? null
+                          : () => setState(() => _editing = false),
+                      child: const Text('Cancelar'),
+                    )
+                  : null,
+            )
+          : null,
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const SectionHeading('Cada estado va por separado'),
-          _Row('Inventario', d.inventory.label),
-          _Row('Etapa', d.stageText),
-          _Row('Sanidad', d.health.label),
-          if (d.gestation != null) _Row('Gestación', d.gestation!.label),
-          _Row('Aptitud reproductiva', d.aptitude.label),
-          if (d.lactation != null) _Row('Lactancia', d.lactation!.label),
-          _Row('Corral actual', _corralName ?? 'Sin corral asignado'),
+          Text('Folio ${widget.folio}'),
           const SizedBox(height: 8),
-          Text(
-            'La etapa es una agrupación administrativa por edad, no un '
-            'diagnóstico. La aptitud solo la define el veterinario.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          if (d.lactation == Lactation.toConfirm)
-            Text(
-              'Animal comprado sin datos de destete: la lactancia queda por '
-              'confirmar.',
-              style: Theme.of(context).textTheme.bodySmall,
+          ColoredBox(
+            color: colors.primaryContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Corral actual'),
+                  const SizedBox(height: 4),
+                  SectionHeading(_corralName ?? 'Sin corral asignado'),
+                ],
+              ),
             ),
+          ),
           const SizedBox(height: 16),
           if (!canEdit)
             const StatusPanel(
@@ -148,22 +169,33 @@ class _AnimalStatusPageState extends State<AnimalStatusPage> {
               title: 'Sin conexión.',
               message: 'El corral se cambia con conexión. Puedes consultarlo.',
             )
-          else if (!_editing)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton.icon(
-                onPressed: _startEditing,
-                icon: const Icon(Icons.swap_horiz),
-                label: const Text('Cambiar corral'),
-              ),
-            )
-          else
+          else if (_editing) ...[
+            const SectionHeading('Elegir ubicación'),
+            const SizedBox(height: 8),
             ..._form(),
+          ],
           const SizedBox(height: 16),
-          Text(
-            'OviApp guarda el corral actual. No lleva un historial de cambios '
-            'de corral; cada evento guarda el corral que tenía ese día.',
-            style: Theme.of(context).textTheme.bodySmall,
+          const SectionHeading('Situación del ovino'),
+          const SizedBox(height: 8),
+          _Row('Inventario', d.inventory.label),
+          _Row('Etapa', d.stageText),
+          _Row('Sanidad', d.health.label),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Reproducción y lactancia'),
+            children: [
+              if (d.gestation != null) _Row('Gestación', d.gestation!.label),
+              _Row('Aptitud reproductiva', d.aptitude.label),
+              if (d.lactation != null) _Row('Lactancia', d.lactation!.label),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('La aptitud la determina el veterinario.'),
+              ),
+              if (d.lactation == Lactation.toConfirm)
+                const Text(
+                  'La lactancia está por confirmar porque no hay datos de destete.',
+                ),
+            ],
           ),
         ],
       ),
@@ -172,10 +204,10 @@ class _AnimalStatusPageState extends State<AnimalStatusPage> {
 
   List<Widget> _form() {
     final active = widget.corrals.where((c) => c.active).toList();
-    final ready = _selected != null && _responsible != null && !_saving;
     return [
       DropdownButtonFormField<String>(
         initialValue: _selected,
+        isExpanded: true,
         decoration: const InputDecoration(labelText: 'Corral'),
         items: [
           const DropdownMenuItem(
@@ -190,6 +222,7 @@ class _AnimalStatusPageState extends State<AnimalStatusPage> {
       const SizedBox(height: 12),
       DropdownButtonFormField<String>(
         initialValue: _responsible,
+        isExpanded: true,
         decoration: const InputDecoration(labelText: 'Responsable'),
         items: [
           for (final r in widget.responsibles)
@@ -203,21 +236,6 @@ class _AnimalStatusPageState extends State<AnimalStatusPage> {
         icon: const Icon(Icons.event),
         label: Text('Fecha: ${_date.day}/${_date.month}/${_date.year}'),
       ),
-      const SizedBox(height: 12),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          FilledButton(
-            onPressed: ready ? _save : null,
-            child: const Text('Guardar corral'),
-          ),
-          TextButton(
-            onPressed: _saving ? null : () => setState(() => _editing = false),
-            child: const Text('Cancelar'),
-          ),
-        ],
-      ),
     ];
   }
 }
@@ -229,10 +247,16 @@ class _Row extends StatelessWidget {
   final String value;
 
   @override
-  Widget build(BuildContext context) => ListTile(
-    contentPadding: EdgeInsets.zero,
-    dense: true,
-    title: Text(label),
-    trailing: Text(value),
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      border: Border(
+        bottom: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+    ),
+    child: ListTile(
+      title: Text(value, style: Theme.of(context).textTheme.titleMedium),
+      subtitle: Text(label),
+    ),
   );
 }

@@ -95,50 +95,62 @@ class _InventoryPageState extends State<InventoryPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text('Inventario · ${widget.ranchName}')),
+    appBar: AppBar(title: const Text('Inventario por fecha')),
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        OutlinedButton.icon(
-          onPressed: _pickCut,
-          icon: const Icon(Icons.event),
-          label: Text('Corte: ${_cut.day}/${_cut.month}/${_cut.year}'),
+        SectionHeading(widget.ranchName, large: true),
+        const SizedBox(height: 8),
+        FieldActionTile(
+          onTap: _pickCut,
+          icon: Icons.event_outlined,
+          label: 'Fecha de corte',
+          detail: '${_cut.day}/${_cut.month}/${_cut.year}',
         ),
-        const SizedBox(height: 12),
-        _Filter(
-          label: 'Sexo',
-          value: _filters.sex,
-          options: sexOptions,
-          onChanged: (v) => _setFilter(_filters.copyWith(sex: () => v)),
+        const Divider(height: 1),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          leading: const Icon(Icons.tune),
+          title: const Text('Filtrar inventario'),
+          children: [
+            _Filter(
+              label: 'Sexo',
+              value: _filters.sex,
+              options: sexOptions,
+              onChanged: (v) => _setFilter(_filters.copyWith(sex: () => v)),
+            ),
+            _Filter(
+              label: 'Etapa',
+              value: _filters.stage,
+              options: stageOptions,
+              onChanged: (v) => _setFilter(_filters.copyWith(stage: () => v)),
+            ),
+            if (widget.canFilterCondition)
+              _Filter(
+                label: 'Gestación',
+                value: _filters.condition,
+                options: conditionOptions,
+                onChanged: (v) => _setFilter(_filters.copyWith(condition: () => v)),
+              ),
+            if (widget.corrals.isNotEmpty)
+              _Filter(
+                label: 'Corral',
+                value: _filters.corralId,
+                options: widget.corrals,
+                onChanged: (v) => _setFilter(_filters.copyWith(corralId: () => v)),
+              ),
+            _Filter(
+              label: 'Calidad del registro',
+              value: _filters.recordStatus,
+              options: recordStatusOptions,
+              onChanged: (v) =>
+                  _setFilter(_filters.copyWith(recordStatus: () => v)),
+            ),
+          ],
         ),
-        _Filter(
-          label: 'Etapa',
-          value: _filters.stage,
-          options: stageOptions,
-          onChanged: (v) => _setFilter(_filters.copyWith(stage: () => v)),
-        ),
-        if (widget.canFilterCondition)
-          _Filter(
-            label: 'Gestación',
-            value: _filters.condition,
-            options: conditionOptions,
-            onChanged: (v) => _setFilter(_filters.copyWith(condition: () => v)),
-          ),
-        if (widget.corrals.isNotEmpty)
-          _Filter(
-            label: 'Corral',
-            value: _filters.corralId,
-            options: widget.corrals,
-            onChanged: (v) => _setFilter(_filters.copyWith(corralId: () => v)),
-          ),
-        _Filter(
-          label: 'Calidad del registro',
-          value: _filters.recordStatus,
-          options: recordStatusOptions,
-          onChanged: (v) =>
-              _setFilter(_filters.copyWith(recordStatus: () => v)),
-        ),
+        const Divider(height: 1),
         const SizedBox(height: 16),
+        const SectionHeading('Ovinos por grupo'),
         ..._body(),
       ],
     ),
@@ -164,8 +176,7 @@ class _InventoryPageState extends State<InventoryPage> {
         _GroupTile(group: group, animals: s.listOf(group)),
       const SizedBox(height: 8),
       Text(
-        'Cada número es el total de su lista. Se cuenta por fecha efectiva: '
-        'un hecho posterior al corte no cambia este resultado.',
+        'Los movimientos posteriores a la fecha de corte quedan fuera.',
         style: Theme.of(context).textTheme.bodySmall,
       ),
     ];

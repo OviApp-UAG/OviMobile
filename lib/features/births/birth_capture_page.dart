@@ -8,6 +8,8 @@ import '../../storage/draft_repository.dart';
 import '../../session/ranch_day.dart';
 import '../../storage/capture_intent_coordinator.dart';
 import '../../storage/operation_queue.dart';
+import '../../ui/field_action_bar.dart';
+import '../../ui/status_views.dart';
 import '../evidence/evidence_source.dart';
 import '../evidence/image_processor.dart';
 import 'birth_draft.dart';
@@ -624,7 +626,8 @@ class _BirthCapturePageState extends State<BirthCapturePage>
         _reservationClosed = true;
         unawaited(_reservation?.stop(release: true));
         _photos.clear();
-        _submissionNotice = 'Parto guardado en el dispositivo. Consulta su resultado en Sincronización.';
+        _submissionNotice =
+            'Parto guardado en tu teléfono. Consulta su resultado en Pendientes.';
         widget.onQueued?.call();
         try {
           await _storage?.discard(_originalScope.ranchId, _draftId);
@@ -687,6 +690,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
               ? BackButton(onPressed: _back)
               : null,
         ),
+        bottomNavigationBar: _captureFooter(),
         body: _invalidated
             ? const Center(
                 child: Text('El contexto cambió. Abre un borrador nuevo.'),
@@ -702,22 +706,27 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                   )),
                   padding: const EdgeInsets.all(16),
                   children: [
-                    Text(
-                      _review ? 'Vista previa' : 'Borrador local',
-                      style: Theme.of(context).textTheme.headlineSmall,
+                    SectionHeading(
+                      _editing != null
+                          ? 'Datos de la cría'
+                          : _review
+                          ? 'Revisar el parto'
+                          : 'Datos del parto',
+                      large: true,
                     ),
+                    const SizedBox(height: 8),
                     if (!_canSubmit && _storage == null)
                       const Text(
                         'Datos de ejemplo. La captura permanece en esta pantalla.',
                       ),
                     if (_storage != null && !_submitted)
                       const Text(
-                        'Borrador en este dispositivo. Al confirmar pasará a la cola de sincronización.',
+                        'Borrador en tu teléfono. Al confirmarlo quedará pendiente de envío.',
                       ),
                     if (_motherLock != null &&
                         _reservation?.status != MotherReservationStatus.held)
                       const Text(
-                        'Bloqueo local de madre. Otros dispositivos pueden capturar el mismo parto.',
+                        'La madre está apartada en este teléfono. Puede quedar libre en otros dispositivos.',
                       ),
                     if (_motherLock != null && _reservation != null)
                       ..._reservationNotice(),
@@ -737,12 +746,8 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                         colors: widget.colors,
                         onChanged: _changed,
                       ),
-                      OutlinedButton(
-                        onPressed: () => setState(() => _editing = null),
-                        child: const Text('Volver al parto'),
-                      ),
                     ] else ...[
-                      if (_review) ..._summary(validation) else ..._capture(),
+                      if (_review) ..._summary() else ..._capture(),
                       if (!_sealed && !_working) ..._fiches(validation),
                       if (_review && _canSubmit) ...[
                         if (widget.evidenceSource != null && !_sealed)
@@ -752,31 +757,12 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                                 : _addPhoto,
                             child: Text('Adjuntar foto (${_photos.length}/20)'),
                           ),
-                        if (!_submitted)
-                          FilledButton(
-                            onPressed:
-                                _working ||
-                                    _reservation?.status ==
-                                        MotherReservationStatus.conflict
-                                ? null
-                                : _confirmCapture,
-                            child: Text(
-                              _sealed
-                                  ? 'Verificar guardado'
-                                  : 'Confirmar en el dispositivo',
-                            ),
-                          ),
                         if (_submissionNotice != null) Text(_submissionNotice!),
                       ],
                       if (_review && !_sealed && !_working)
                         OutlinedButton(
                           onPressed: () => setState(() => _review = false),
                           child: const Text('Volver a editar'),
-                        )
-                      else if (!_review)
-                        FilledButton(
-                          onPressed: _openReview,
-                          child: const Text('Revisar borrador'),
                         ),
                     ],
                     if (_storage != null && _editing == null)
@@ -786,6 +772,35 @@ class _BirthCapturePageState extends State<BirthCapturePage>
               ),
       ),
     );
+  }
+
+  Widget? _captureFooter() {
+    if (_invalidated || _choosing) return null;
+    final Widget action;
+    if (_editing != null) {
+      action = FilledButton(
+        onPressed: _leaving ? null : () => setState(() => _editing = null),
+        child: const Text('Volver al parto'),
+      );
+    } else if (!_review) {
+      action = FilledButton(
+        onPressed: _leaving ? null : _openReview,
+        child: const Text('Revisar parto'),
+      );
+    } else if (_canSubmit && !_submitted) {
+      action = FilledButton(
+        onPressed:
+            _leaving ||
+                _working ||
+                _reservation?.status == MotherReservationStatus.conflict
+            ? null
+            : _confirmCapture,
+        child: Text(_sealed ? 'Verificar guardado' : 'Guardar en el teléfono'),
+      );
+    } else {
+      return null;
+    }
+    return FieldActionBar(child: action);
   }
 
   void _openReview() {
@@ -803,16 +818,17 @@ class _BirthCapturePageState extends State<BirthCapturePage>
     final status = _reservation!.status;
     return [
       Text(switch (status) {
-        MotherReservationStatus.held => 'Reserva central de la madre vigente.',
-        MotherReservationStatus.checking => 'Comprobando la reserva central…',
+        MotherReservationStatus.held => 'La madre está apartada para este parto.',
+        MotherReservationStatus.checking => 'Comprobando la reserva…',
         MotherReservationStatus.conflict =>
           'Otra captura tiene una reserva vigente. Revisa antes de continuar.',
         MotherReservationStatus.revalidating =>
-          'Esperando confirmación de la vigencia de la reserva.',
+          'Comprobando si la madre sigue apartada…',
         MotherReservationStatus.expired =>
-          'La reserva central venció. Vuelve a comprobarla.',
-        MotherReservationStatus.offline => 'Sin respuesta de la reserva central. Revalida al recuperar la conexión.',
-        _ => 'Reserva central sin verificar.',
+          'La reserva venció. Vuelve a comprobarla.',
+        MotherReservationStatus.offline =>
+          'No se pudo comprobar la reserva. Intenta al recuperar señal.',
+        _ => 'Todavía no se comprobó la reserva.',
       }),
       if (_reservationAccess?.value == true &&
           status != MotherReservationStatus.held &&
@@ -842,24 +858,25 @@ class _BirthCapturePageState extends State<BirthCapturePage>
           child: const Text('Actualizar borradores'),
         ),
       ],
-      for (final draft in _saved)
-        Card(
-          child: ListTile(
-            title: Text(_draftLabel(draft)),
-            subtitle: Wrap(
-              children: [
-                TextButton(
-                  onPressed: _loadingDrafts ? null : () => _continue(draft),
-                  child: const Text('Continuar borrador'),
-                ),
-                TextButton(
-                  onPressed: _loadingDrafts ? null : () => _discard(draft),
-                  child: const Text('Descartar'),
-                ),
-              ],
-            ),
+      for (final draft in _saved) ...[
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(_draftLabel(draft)),
+          subtitle: Wrap(
+            children: [
+              TextButton(
+                onPressed: _loadingDrafts ? null : () => _continue(draft),
+                child: const Text('Continuar borrador'),
+              ),
+              TextButton(
+                onPressed: _loadingDrafts ? null : () => _discard(draft),
+                child: const Text('Descartar'),
+              ),
+            ],
           ),
         ),
+        const Divider(height: 1),
+      ],
       FilledButton(
         onPressed: _loadingDrafts || _recoveryMessage != null && _saved.isEmpty
             ? null
@@ -903,6 +920,8 @@ class _BirthCapturePageState extends State<BirthCapturePage>
         DropdownButtonFormField<BirthMother>(
           key: ValueKey((_draft.mother, _originRevision, 'mother')),
           initialValue: _draft.mother,
+          isExpanded: true,
+          itemHeight: null,
           decoration: const InputDecoration(labelText: 'Madre'),
           items: [
             for (final mother in mothers)
@@ -917,6 +936,8 @@ class _BirthCapturePageState extends State<BirthCapturePage>
         DropdownButtonFormField<String>(
           key: ValueKey((_draft.mother, _originRevision)),
           initialValue: _draft.pregnancy?.id ?? '',
+          isExpanded: true,
+          itemHeight: null,
           decoration: const InputDecoration(labelText: 'Gestación'),
           items: [
             const DropdownMenuItem(
@@ -955,7 +976,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       ],
       if (_draft.pregnancy case final pregnancy?) Text(_father(pregnancy)),
       _input(
-        'Fecha efectiva (AAAA-MM-DD)',
+        'Fecha del parto (AAAA-MM-DD)',
         _draft.date,
         (value) => _draft.date = value,
       ),
@@ -966,7 +987,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
         hint: '08:30:00-06:00',
       ),
       _input(
-        'Cantidad para generar fichas',
+        'Número de crías',
         _quantity,
         (value) => setState(() {
           _quantity = value;
@@ -991,13 +1012,13 @@ class _BirthCapturePageState extends State<BirthCapturePage>
         ),
       ],
       if (_quantityError case final error?) _error(error),
-      OutlinedButton(onPressed: _grow, child: const Text('Generar fichas')),
+      OutlinedButton(onPressed: _grow, child: const Text('Preparar fichas')),
     ];
   }
 
   int _originRevision = 0;
 
-  List<Widget> _summary(Map<String, List<String>> validation) {
+  List<Widget> _summary() {
     final errors = _draft.errors(
       ranchToday: widget.ranchToday?.call(_originalScope.ranchId),
     );
@@ -1012,20 +1033,26 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       ),
       if (_draft.pregnancy case final pregnancy?) Text(_father(pregnancy)),
       for (final error in errors) _error(error),
-      if (errors.isEmpty && validation.values.every((errors) => errors.isEmpty))
-        const Text('Sin errores de validación local'),
     ];
   }
 
   List<Widget> _fiches(Map<String, List<String>> validation) => [
+    const SizedBox(height: 16),
+    const SectionHeading('Crías'),
+    const SizedBox(height: 8),
     Text(
-      'Total: ${_draft.total} · Vivas: ${_draft.live} · Mortinatas: ${_draft.stillborn}',
+      'Total: ${_draft.total} · Vivas: ${_draft.live} · Sin vida: ${_draft.stillborn}',
     ),
     for (final (index, child) in _draft.offspring.indexed)
-      Card(
+      DecoratedBox(
         key: ValueKey(child.clientRef),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+          ),
+        ),
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1035,7 +1062,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
               if (_review) ...[
                 Text(switch (child.condition) {
                   BirthCondition.live => 'Viva',
-                  BirthCondition.stillborn => 'Mortinata',
+                  BirthCondition.stillborn => 'Nació sin vida',
                   null => 'Condición sin seleccionar',
                 }),
                 Text(
@@ -1102,14 +1129,17 @@ class _BirthCapturePageState extends State<BirthCapturePage>
     String? hint,
     bool number = false,
     int? revision,
-  }) => TextFormField(
+  }) => Padding(
     key: revision == null ? ValueKey(label) : ValueKey((label, revision)),
-    initialValue: initial,
-    decoration: InputDecoration(labelText: label, hintText: hint),
-    keyboardType: number ? TextInputType.number : null,
-    onChanged: (value) {
-      changed(value);
-      _changed();
-    },
+    padding: const EdgeInsets.only(bottom: 12),
+    child: TextFormField(
+      initialValue: initial,
+      decoration: InputDecoration(labelText: label, hintText: hint),
+      keyboardType: number ? TextInputType.number : null,
+      onChanged: (value) {
+        changed(value);
+        _changed();
+      },
+    ),
   );
 }

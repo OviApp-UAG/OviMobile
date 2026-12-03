@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/field_action_bar.dart';
+import '../../ui/status_views.dart';
+
 import '../evidence/evidence_source.dart';
 import '../evidence/image_processor.dart';
 import 'api_correction_service.dart';
@@ -151,76 +154,89 @@ class _CorrectionFormPageState extends State<CorrectionFormPage> {
           hasUnsettledWrite: _create.locked || _upload.locked,
           child: Form(
             key: _key,
-            child: ListView(
-              padding: const EdgeInsets.all(16),
+            child: Column(
               children: [
-                Text('Versión objetivo del parto · ${widget.birth.version}'),
-                TextFormField(
-                  controller: _date,
-                  enabled: !_frozen,
-                  decoration: const InputDecoration(
-                    labelText: 'Fecha efectiva propuesta (AAAA-MM-DD)',
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                    children: [
+                      const SectionHeading('Nueva fecha del parto', large: true),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _date,
+                        enabled: !_frozen,
+                        decoration: const InputDecoration(
+                          labelText: 'Fecha efectiva propuesta (AAAA-MM-DD)',
+                        ),
+                        keyboardType: TextInputType.datetime,
+                        validator: (value) => validCorrectionDate(value?.trim() ?? '')
+                            ? null
+                            : 'Indica una fecha válida en formato AAAA-MM-DD.',
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _reason,
+                        enabled: !_frozen,
+                        maxLines: 3,
+                        decoration: const InputDecoration(
+                          labelText: 'Motivo de la corrección',
+                        ),
+                        validator: _validateReason,
+                      ),
+                      const SizedBox(height: 18),
+                      const SectionHeading('Evidencias'),
+                      for (final (index, file) in widget.birth.evidenceIds
+                          .where(correctionId)
+                          .indexed)
+                        CheckboxListTile(
+                          title: Text('Evidencia del parto ${index + 1}'),
+                          value: _selected.contains(file),
+                          onChanged: _frozen
+                              ? null
+                              : (selected) => setState(() {
+                                  if (selected == true &&
+                                      _selected.length +
+                                              (_upload.resourceId == null ? 0 : 1) <
+                                          20) {
+                                    _selected.add(file);
+                                  } else {
+                                    _selected.remove(file);
+                                  }
+                                }),
+                        ),
+                      if (_selected.isEmpty && _upload.resourceId == null)
+                        TextFormField(
+                          controller: _justification,
+                          enabled: !_frozen,
+                          maxLines: 3,
+                          decoration: const InputDecoration(
+                            labelText: 'Justificación sin evidencia',
+                          ),
+                          validator: _validateReason,
+                        ),
+                      if (widget.source != null && _upload.resourceId == null)
+                        OutlinedButton(
+                          onPressed: _frozen ? null : _chooseImage,
+                          child: const Text('Seleccionar y cargar evidencia'),
+                        ),
+                      if (_preparing) const LinearProgressIndicator(),
+                      CorrectionWriteFeedback(
+                        controller: _upload,
+                        confirmation: 'Evidencia disponible para esta solicitud.',
+                      ),
+                      if (_message case final message?) Text(message),
+                      CorrectionWriteFeedback(
+                        controller: _create,
+                        confirmation: 'Creación de la solicitud confirmada.',
+                      ),
+                    ],
                   ),
-                  keyboardType: TextInputType.datetime,
-                  validator: (value) => validCorrectionDate(value?.trim() ?? '')
-                      ? null
-                      : 'Indica una fecha válida en formato AAAA-MM-DD.',
                 ),
-                TextFormField(
-                  controller: _reason,
-                  enabled: !_frozen,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Motivo de la corrección',
+                FieldActionBar(
+                  child: FilledButton(
+                    onPressed: _frozen ? null : _send,
+                    child: const Text('Enviar solicitud'),
                   ),
-                  validator: _validateReason,
-                ),
-                for (final file in widget.birth.evidenceIds.where(correctionId))
-                  CheckboxListTile(
-                    title: const Text('Usar evidencia del parto'),
-                    subtitle: Text(file),
-                    value: _selected.contains(file),
-                    onChanged: _frozen
-                        ? null
-                        : (selected) => setState(() {
-                            if (selected == true &&
-                                _selected.length +
-                                        (_upload.resourceId == null ? 0 : 1) <
-                                    20) {
-                              _selected.add(file);
-                            } else {
-                              _selected.remove(file);
-                            }
-                          }),
-                  ),
-                if (_selected.isEmpty && _upload.resourceId == null)
-                  TextFormField(
-                    controller: _justification,
-                    enabled: !_frozen,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Justificación sin evidencia',
-                    ),
-                    validator: _validateReason,
-                  ),
-                if (widget.source != null && _upload.resourceId == null)
-                  OutlinedButton(
-                    onPressed: _frozen ? null : _chooseImage,
-                    child: const Text('Seleccionar y cargar evidencia'),
-                  ),
-                if (_preparing) const LinearProgressIndicator(),
-                CorrectionWriteFeedback(
-                  controller: _upload,
-                  confirmation: 'Evidencia disponible para esta solicitud.',
-                ),
-                if (_message case final message?) Text(message),
-                CorrectionWriteFeedback(
-                  controller: _create,
-                  confirmation: 'Creación de la solicitud confirmada.',
-                ),
-                FilledButton(
-                  onPressed: _frozen ? null : _send,
-                  child: const Text('Enviar solicitud'),
                 ),
               ],
             ),

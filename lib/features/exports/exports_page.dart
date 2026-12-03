@@ -73,16 +73,21 @@ class _ExportsPageState extends State<ExportsPage> {
     final service = ExportServiceScope.maybeOf(context);
     final online = ExportServiceScope.maybeOnlineOf(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Exportación')),
+      appBar: AppBar(title: const Text('Compartir datos')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Text('Rancho: ${ranch.name}'),
+          Text(
+            ranch.name,
+            style: Theme.of(context).textTheme.headlineSmall,
+          ),
           const SizedBox(height: 8),
           const Text(
-            'La exportación incluye solo datos y campos permitidos por tus permisos actuales.',
+            'Prepara un archivo de los datos que puedes consultar.',
           ),
           const SizedBox(height: 16),
+          const Text('Con conexión'),
+          const SizedBox(height: 6),
           FilledButton.icon(
             key: const Key('create-online-export'),
             onPressed:
@@ -103,10 +108,14 @@ class _ExportsPageState extends State<ExportsPage> {
                     'No se pudo preparar el archivo. Comprueba tu conexión y vuelve a intentar.',
                   ),
             icon: const Icon(Icons.cloud_download_outlined),
-            label: const Text('Preparar exportación en línea'),
+            label: const Text('Preparar archivo'),
           ),
-          const SizedBox(height: 8),
-          FilledButton.tonalIcon(
+          const SizedBox(height: 14),
+          const Divider(),
+          const SizedBox(height: 12),
+          const Text('Desde este teléfono'),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
             key: const Key('create-offline-export'),
             onPressed:
                 _preparing ||
@@ -133,7 +142,7 @@ class _ExportsPageState extends State<ExportsPage> {
                     'No se pudo preparar la copia local. Revisa la descarga de este rancho y vuelve a intentar.',
                   ),
             icon: const Icon(Icons.phone_android),
-            label: const Text('Crear copia desde descarga local autorizada'),
+            label: const Text('Preparar desde una copia guardada'),
           ),
           if (_preparing) ...[
             const SizedBox(height: 12),
@@ -154,7 +163,9 @@ class _ExportsPageState extends State<ExportsPage> {
                 key: const Key('export-copy-label'),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
-              Text('Fecha de corte: ${file.cutAt.toLocal().toIso8601String()}'),
+              Text(
+                'Datos al ${MaterialLocalizations.of(context).formatMediumDate(file.cutAt.toLocal())}',
+              ),
               const SizedBox(height: 12),
               FilledButton.icon(
                 key: const Key('share-export'),

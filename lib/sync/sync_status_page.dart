@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/field_action_bar.dart';
 import '../ui/status_views.dart';
 import 'queue_sync_engine.dart';
 import 'sync_models.dart';
@@ -140,7 +141,7 @@ String? syncErrorExplanation(String? code) => switch (code) {
   _ => null,
 };
 
-/// Destino «Sincronización»: qué tiene guardado este teléfono del rancho
+/// Destino «Pendientes»: qué tiene guardado este teléfono del rancho
 /// activo, en qué quedó cada registro y las acciones «Sincronizar ahora» y
 /// «Reintentar».
 ///
@@ -153,33 +154,47 @@ class SyncStatusPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final engine = QueueSyncScope.maybeOf(context);
-    final theme = Theme.of(context);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+    final snapshot = engine?.snapshot;
+    final showControls = snapshot != null &&
+        snapshot.phase != SyncPhase.closed &&
+        snapshot.phase != SyncPhase.loading &&
+        snapshot.pause != SyncPause.queueNotVisible;
+    final reconnect = QueueSyncScope.reconnectOf(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SectionHeading('Sincronización', large: true),
-        const SizedBox(height: 4),
-        Text(
-          'Lo que capturaste en este teléfono para el rancho activo y en qué '
-          'quedó en el servidor.',
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+            children: [
+              const SectionHeading('Registros y pendientes', large: true),
+              const SizedBox(height: 12),
+              if (engine == null)
+                const StatusPanel(
+                  kind: StatusKind.info,
+                  title: 'No se puede sincronizar en este momento',
+                  message: 'Lo capturado sigue guardado en este teléfono.',
+                )
+              else
+                ..._content(engine),
+            ],
           ),
         ),
-        const SizedBox(height: 16),
-        if (engine == null)
-          const StatusPanel(
-            kind: StatusKind.info,
-            title: 'La sincronización no está disponible en esta versión.',
-            message: 'Lo capturado sigue guardado en este teléfono.',
-          )
-        else
-          ..._content(context, engine),
+        if (showControls && engine != null)
+          FieldActionBar(
+            child: FilledButton.icon(
+              onPressed: engine.snapshot.phase == SyncPhase.running
+                  ? null
+                  : (engine.canSync ? engine.syncNow : reconnect),
+              icon: const Icon(Icons.sync),
+              label: const Text(syncNowLabel),
+            ),
+          ),
       ],
     );
   }
 
-  List<Widget> _content(BuildContext context, QueueSyncEngine engine) {
+  List<Widget> _content(QueueSyncEngine engine) {
     final snapshot = engine.snapshot;
     switch (snapshot.phase) {
       case SyncPhase.closed:
@@ -207,8 +222,6 @@ class SyncStatusPage extends StatelessWidget {
         break;
     }
     final running = snapshot.phase == SyncPhase.running;
-    final reconnect = QueueSyncScope.reconnectOf(context);
-    final theme = Theme.of(context);
     return [
       if (running)
         const Padding(
@@ -217,35 +230,11 @@ class SyncStatusPage extends StatelessWidget {
         )
       else
         _SummaryPanel(snapshot),
-      if (snapshot.pause != SyncPause.queueNotVisible) ...[
-        const SizedBox(height: 16),
-        _Totals(snapshot),
-        const SizedBox(height: 16),
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: FilledButton.icon(
-            onPressed: running
-                ? null
-                : (engine.canSync ? engine.syncNow : reconnect),
-            icon: const Icon(Icons.sync),
-            label: const Text(syncNowLabel),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          syncForegroundNote,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ],
       if (snapshot.records.isNotEmpty) ...[
-        const SizedBox(height: 20),
-        const Divider(height: 1),
         const SizedBox(height: 16),
-        const SectionHeading('Registros'),
-        for (final record in snapshot.records) ...[
-          const SizedBox(height: 12),
+        const SectionHeading('Actividad de este teléfono'),
+        const SizedBox(height: 8),
+        for (final record in snapshot.records)
           _RecordTile(
             key: ValueKey(record.operationId),
             record: record,
@@ -253,7 +242,16 @@ class SyncStatusPage extends StatelessWidget {
                 ? null
                 : () => engine.retryRecord(record.operationId),
           ),
-        ],
+      ],
+      if (snapshot.pause != SyncPause.queueNotVisible) ...[
+        const SizedBox(height: 8),
+        if (snapshot.records.isNotEmpty)
+          ExpansionTile(
+            title: const Text('Ver totales por estado'),
+            children: [_Totals(snapshot)],
+          ),
+        const SizedBox(height: 8),
+        const Text(syncForegroundNote),
       ],
     ];
   }
@@ -505,18 +503,14 @@ class _RecordTile extends StatelessWidget {
     final colors = theme.colorScheme;
     final date = _readableDate(record.effectiveDate);
     final reason = syncErrorExplanation(record.errorCode);
-    final serverMessage = record.serverMessage;
     return Semantics(
       container: true,
       explicitChildNodes: true,
       child: Material(
         color: colors.surface,
-        shape: RoundedRectangleBorder(
-          side: BorderSide(color: colors.outlineVariant),
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: Border(bottom: BorderSide(color: colors.outlineVariant)),
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -553,15 +547,6 @@ class _RecordTile extends StatelessWidget {
               if (reason != null) ...[
                 const SizedBox(height: 8),
                 Text('Motivo: $reason', style: theme.textTheme.bodyMedium),
-              ],
-              if (serverMessage != null && serverMessage.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  'El servidor indicó: $serverMessage',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
               ],
               if (record.canRetry) ...[
                 const SizedBox(height: 12),

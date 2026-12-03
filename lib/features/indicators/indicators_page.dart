@@ -100,8 +100,8 @@ class _IndicatorsPageState extends State<IndicatorsPage> {
               )
             else
               for (final indicator in visible) ...[
-                _IndicatorCard(indicator: indicator),
-                const SizedBox(height: 12),
+                _IndicatorResult(indicator: indicator),
+                const Divider(height: 1),
               ],
           ],
         );
@@ -110,8 +110,8 @@ class _IndicatorsPageState extends State<IndicatorsPage> {
   }
 }
 
-class _IndicatorCard extends StatelessWidget {
-  const _IndicatorCard({required this.indicator});
+class _IndicatorResult extends StatelessWidget {
+  const _IndicatorResult({required this.indicator});
   final RanchIndicator indicator;
 
   @override
@@ -128,54 +128,65 @@ class _IndicatorCard extends StatelessWidget {
               'registrado” o “Pendiente de evaluación”; no implican un '
               'diagnóstico reproductivo.'
         : null;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+    return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(
-                    indicator.name,
-                    style: theme.textTheme.titleMedium,
-                  ),
-                ),
-                if (indicator.isProvisional)
-                  const Chip(label: Text('Provisional')),
-              ],
+            Text(indicator.name, style: theme.textTheme.titleMedium),
+            Text(value, style: theme.textTheme.headlineSmall),
+            Text(
+              '${indicator.period ?? 'Periodo no especificado'} · Corte ${_date(indicator.cutoffDate)}',
+              style: theme.textTheme.bodyMedium,
             ),
-            const SizedBox(height: 8),
-            Text('Cohorte: ${indicator.cohort ?? 'No aplica'}'),
-            Text('Periodo: ${indicator.period ?? 'No especificado'}'),
-            Text('Fecha de corte: ${_date(indicator.cutoffDate)}'),
-            Text('Fórmula: ${indicator.formula}'),
-            Text('Numerador: ${_formatNumber(indicator.numerator)}'),
-            Text('Denominador: ${_formatNumber(indicator.denominator)}'),
-            Text('Resultado: $value'),
-            Text('Versión del cálculo: ${indicator.version}'),
-            if (indicator.definitionVersion case final version?)
-              Text('Versión de la fórmula: $version'),
-            if (indicator.snapshotVersion != null)
-              Text('Versión del snapshot: ${indicator.snapshotVersion}'),
-            Text('Calidad: ${indicator.quality}'),
-            Text('Faltantes que afectan el cálculo: ${indicator.missingCount}'),
-            for (final detail in indicator.missingDetails) Text('• $detail'),
-            if (indicator.missingCount > indicator.missingDetails.length)
-              const Text('Hay faltantes adicionales no detallados.'),
             if (indicator.explanation case final explanation?)
               Text(explanation),
-            if (reproductiveNote != null) ...[
-              const SizedBox(height: 8),
-              Text(reproductiveNote),
-            ],
+            if (indicator.isProvisional)
+              Text(
+                'Resultado provisional · ${indicator.missingCount} datos faltantes',
+                style: TextStyle(color: theme.colorScheme.tertiary),
+              ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              childrenPadding: const EdgeInsets.only(bottom: 12),
+              title: const Text('Cómo se obtuvo'),
+              children: [
+                Text('Grupo: ${_groupLabel(indicator.cohort)}'),
+                Text('Fórmula: ${indicator.formula}'),
+                Text('Numerador: ${_formatNumber(indicator.numerator)}'),
+                Text('Denominador: ${_formatNumber(indicator.denominator)}'),
+                Text('Versión del resultado: ${indicator.version}'),
+                if (indicator.definitionVersion case final version?)
+                  Text('Versión de la fórmula: $version'),
+                Text('Calidad de los datos: ${_qualityLabel(indicator.quality)}'),
+                Text('Datos faltantes: ${indicator.missingCount}'),
+                for (final detail in indicator.missingDetails) Text('• $detail'),
+                if (indicator.missingCount > indicator.missingDetails.length)
+                  const Text('Hay más datos faltantes.'),
+                if (reproductiveNote != null) Text(reproductiveNote),
+              ],
+            ),
           ],
         ),
-      ),
     );
   }
+}
+
+String _qualityLabel(String value) => switch (value.trim().toUpperCase()) {
+  'FINAL' => 'Resultado final',
+  'PROVISIONAL' => 'Resultado provisional',
+  'NOT_CALCULABLE' => 'Sin datos suficientes para calcular',
+  _ => 'Sin detalle de calidad',
+};
+
+String _groupLabel(String? value) {
+  if (value == null) return 'No aplica';
+  final identifier = RegExp(
+    r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
+  return identifier.hasMatch(value.trim()) ? 'Grupo de este informe' : value;
 }
 
 String _formatValue(num value, String unit) {

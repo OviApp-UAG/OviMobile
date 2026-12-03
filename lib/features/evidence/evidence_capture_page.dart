@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_controller.dart';
+import '../../ui/field_action_bar.dart';
+import '../../ui/status_views.dart';
 import 'evidence_models.dart';
 import 'evidence_source.dart';
 import 'image_processor.dart';
@@ -171,47 +173,70 @@ class _EvidenceCapturePageState extends State<EvidenceCapturePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Evidencia fotográfica')),
+      appBar: AppBar(title: const Text('Fotografía de evidencia')),
+      bottomNavigationBar: _hasScope
+          ? FieldActionBar(
+              child: FilledButton.icon(
+                onPressed: _workInFlight ? null : _select,
+                icon: const Icon(Icons.photo_camera_outlined),
+                label: Text(
+                  _stage == LocalEvidenceStage.empty
+                      ? 'Seleccionar imagen'
+                      : 'Seleccionar otra imagen',
+                ),
+              ),
+            )
+          : null,
       body: !_hasScope
-          ? const Center(
-              child: Text('La evidencia no corresponde a la sesión activa.'),
+          ? const Padding(
+              padding: EdgeInsets.all(16),
+              child: StatusPanel(
+                kind: StatusKind.warning,
+                title: 'No se puede abrir esta fotografía',
+                message: 'Vuelve a la ficha para seleccionar la evidencia.',
+              ),
             )
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                const Text('Imagen local. Sin envío al servidor.'),
-                if (_workInFlight) const LinearProgressIndicator(),
-                if (_workInFlight && _identity == null)
-                  const Text('Esperando a que termine la operación anterior.'),
+                const SectionHeading('Vista previa', large: true),
+                const SizedBox(height: 12),
+                if (_workInFlight)
+                  const LoadingView(label: 'Preparando la fotografía…'),
                 if (_problem case final problem?)
-                  Text(
-                    _message(problem),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
+                  StatusPanel(
+                    kind: StatusKind.error,
+                    title: 'Revisa la imagen',
+                    message: _message(problem),
+                    liveRegion: true,
                   ),
                 if (_preview case final preview?)
                   Semantics(
-                    label: 'Vista previa de la imagen procesada',
+                    label: 'Vista previa de la fotografía',
                     image: true,
-                    child: RawImage(
-                      image: preview,
-                      height: 260,
-                      fit: BoxFit.contain,
+                    child: ColoredBox(
+                      color: Theme.of(context).colorScheme.surface,
+                      child: RawImage(
+                        image: preview,
+                        height: 260,
+                        fit: BoxFit.contain,
+                      ),
                     ),
                   ),
-                if (_processed case final processed?)
-                  Text(
-                    '${processed.format.label} · ${processed.bytes.lengthInBytes} bytes',
+                if (_preview == null && !_workInFlight && _problem == null)
+                  const StatusPanel(
+                    kind: StatusKind.empty,
+                    title: 'Aún no hay fotografía',
+                    message: 'Selecciona la imagen que quieres revisar.',
                   ),
-                FilledButton(
-                  onPressed: _workInFlight ? null : _select,
-                  child: Text(
-                    _stage == LocalEvidenceStage.empty
-                        ? 'Seleccionar imagen'
-                        : 'Seleccionar otra imagen',
+                if (_processed != null && !_workInFlight) ...[
+                  const SizedBox(height: 10),
+                  const StatusPanel(
+                    kind: StatusKind.info,
+                    title: 'Fotografía lista para revisar',
+                    message: 'Solo está disponible en este teléfono.',
                   ),
-                ),
+                ],
               ],
             ),
     );

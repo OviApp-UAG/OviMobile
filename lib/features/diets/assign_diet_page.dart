@@ -16,6 +16,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_models.dart';
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import '../animals/animal_fields.dart' show CalendarDate;
 import '../animals/animal_display.dart' show describeStatusCode;
@@ -432,9 +433,37 @@ class _AssignDietPageState extends State<AssignDietPage> {
       child: Scaffold(
         appBar: AppBar(title: Text(title)),
         body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-            children: _results == null ? _form() : _resultView(),
+          bottom: false,
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                  children: _results == null ? _form() : _resultView(),
+                ),
+              ),
+              if (_results == null)
+                FieldActionBar(
+                  child: FilledButton.icon(
+                    onPressed: _sending || !widget.writes.isLoaded(widget.account.id)
+                        ? null
+                        : _review,
+                    icon: const Icon(Icons.fact_check_outlined),
+                    label: const Text('Revisar y confirmar'),
+                  ),
+                  supporting: Text(
+                    '${_selected.length} ${_selected.length == 1 ? 'ovino elegido' : 'ovinos elegidos'}',
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              else if (!_sending)
+                FieldActionBar(
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Volver a dietas'),
+                  ),
+                ),
+            ],
           ),
         ),
       ),
@@ -458,11 +487,6 @@ class _AssignDietPageState extends State<AssignDietPage> {
                       ))
                   .panel(),
         ),
-      if (!_sending)
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Volver'),
-        ),
     ];
   }
 
@@ -481,19 +505,8 @@ class _AssignDietPageState extends State<AssignDietPage> {
     final profile = formula == null ? null : _profileOf(formula);
     final problems = _showErrors ? _formProblems() : const <String>[];
     return [
-      StatusPanel(
-        kind: StatusKind.info,
-        title: widget.individual
-            ? 'Ajuste individual de un animal.'
-            : 'Asignación por condición.',
-        message: widget.individual
-            ? 'Elige una versión autorizada y el animal. La cantidad la '
-                  'escribes tú; la aplicación no la calcula.'
-            : 'Elige una versión autorizada y, uno por uno, los animales que '
-                  'están en su condición. Cada animal recibe su propia '
-                  'asignación; no se agregan animales después.',
-      ),
-      const DietSectionTitle('1. Versión de fórmula autorizada'),
+      const SectionHeading('Fórmula autorizada', large: true),
+      const SizedBox(height: 8),
       if (assignable.isEmpty)
         const StatusPanel(
           kind: StatusKind.empty,
@@ -530,7 +543,9 @@ class _AssignDietPageState extends State<AssignDietPage> {
                 '(dato de la fórmula; no se copia a la asignación)',
           ),
       ],
-      const DietSectionTitle('2. Periodo, cantidad y motivo'),
+      const DietSectionTitle('Cantidad y vigencia'),
+      const Text('Indica la cantidad. La app no calcula la ración.'),
+      const SizedBox(height: 8),
       _field(
         _kg,
         'Cantidad diaria por animal (kg tal como se ofrece)',
@@ -540,7 +555,7 @@ class _AssignDietPageState extends State<AssignDietPage> {
       _field(_end, 'Fecha de fin (AAAA-MM-DD, opcional)'),
       _field(_reason, 'Motivo de la asignación', lines: 3),
       DietSectionTitle(
-        widget.individual ? '3. Animal' : '3. Animales de esta condición',
+        widget.individual ? 'Ovino' : 'Ovinos de esta condición',
       ),
       for (final animal in _selected.values) _selectedAnimal(animal),
       DietAnimalList(
@@ -566,14 +581,6 @@ class _AssignDietPageState extends State<AssignDietPage> {
           message: problems.join('\n'),
           liveRegion: true,
         ),
-      const SizedBox(height: 8),
-      FilledButton.icon(
-        onPressed: _sending || !widget.writes.isLoaded(widget.account.id)
-            ? null
-            : _review,
-        icon: const Icon(Icons.fact_check_outlined),
-        label: const Text('Revisar y confirmar'),
-      ),
     ];
   }
 

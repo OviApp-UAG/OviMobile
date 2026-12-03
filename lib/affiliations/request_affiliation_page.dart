@@ -328,22 +328,16 @@ class _RequestAffiliationPageState extends State<RequestAffiliationPage> {
                             const SizedBox(height: 16),
                           ],
                           Text(
-                            'Pide a una asociación que afilie a '
-                            '${widget.ranch.name}. La asociación acepta o '
-                            'rechaza la solicitud.',
+                            'La asociación decidirá si acepta a ${widget.ranch.name}.',
                             style: theme.textTheme.bodyLarge,
                           ),
-                          const SizedBox(height: 8),
-                          Text(
-                            '$affiliationDoesNotBlockText Para enviarla '
-                            'necesitas conexión a internet.',
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                          const SizedBox(height: 24),
-                          const SectionHeading('Asociación'),
+                          const SizedBox(height: 14),
+                          const SectionHeading('Elige una asociación'),
                           const SizedBox(height: 12),
                           ..._directory(theme, locked: locked),
-                          const SizedBox(height: 24),
+                          const SizedBox(height: 14),
+                          const Divider(height: 1),
+                          const SizedBox(height: 14),
                           const SectionHeading('Datos que compartes'),
                           const SizedBox(height: 8),
                           Text(
@@ -385,21 +379,23 @@ class _RequestAffiliationPageState extends State<RequestAffiliationPage> {
                               case final error?)
                             _errorText(theme, error),
                           const SizedBox(height: 8),
-                          Text(
-                            sharedRecordText,
-                            style: theme.textTheme.bodyMedium,
+                          const ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            title: Text('Qué cambia para tu rancho'),
+                            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(affiliationDoesNotBlockText),
+                              SizedBox(height: 8),
+                              Text(sharedRecordText),
+                              SizedBox(height: 8),
+                              Text(noAutomaticVetAccessText),
+                              SizedBox(height: 8),
+                              Text(birthsWhileAffiliatedText),
+                            ],
                           ),
-                          const SizedBox(height: 8),
-                          Text(
-                            noAutomaticVetAccessText,
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            birthsWhileAffiliatedText,
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                          const SizedBox(height: 24),
+                          const SizedBox(height: 12),
+                          const Divider(height: 1),
+                          const SizedBox(height: 14),
                           const SectionHeading('Condiciones de afiliación'),
                           const SizedBox(height: 8),
                           if (termsVersion == null)
@@ -410,15 +406,14 @@ class _RequestAffiliationPageState extends State<RequestAffiliationPage> {
                             )
                           else ...[
                             Text(
-                              'Versión de las condiciones: $termsVersion',
-                              style: theme.textTheme.bodyLarge,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Esta pantalla resume lo que OviApp aplica al '
-                              'afiliar un rancho. La aplicación todavía no '
-                              'incluye el texto formal de las condiciones.',
+                              'El texto formal de las condiciones aún no '
+                              'está disponible aquí.',
                               style: theme.textTheme.bodyMedium,
+                            ),
+                            ExpansionTile(
+                              tilePadding: EdgeInsets.zero,
+                              title: const Text('Consultar versión de las condiciones'),
+                              children: [Text(termsVersion)],
                             ),
                             CheckboxListTile(
                               contentPadding: EdgeInsets.zero,
@@ -429,10 +424,7 @@ class _RequestAffiliationPageState extends State<RequestAffiliationPage> {
                                   : (value) => setState(
                                       () => _accepted = value ?? false,
                                     ),
-                              title: Text(
-                                'Acepto las condiciones de afiliación '
-                                '(versión $termsVersion)',
-                              ),
+                              title: const Text('Acepto las condiciones de afiliación'),
                             ),
                             if (_fieldErrors[AffiliationField.termsAccepted] ??
                                     _fieldErrors[AffiliationField.termsVersion]

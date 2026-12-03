@@ -240,7 +240,7 @@ class _SessionViewState extends State<_SessionView> {
       title: 'Ahora trabajas en ${membership.ranch.name}.',
       message:
           'Lo que puedes hacer depende de este rancho. Puedes cambiarlo '
-          'cuando quieras en «Cuenta y rancho».',
+          'cuando quieras en «Rancho».',
     );
     final notices = _notices?..post(notice);
     final saveSelection = MembershipRefreshScope.maybeRead(context)
@@ -340,7 +340,7 @@ class _SessionViewState extends State<_SessionView> {
       title: 'Rancho creado. Ahora trabajas en ${result.ranch.name}.',
       message:
           'Quedaste como dueño responsable. Puedes cambiar de rancho '
-          'cuando quieras en «Cuenta y rancho».',
+          'cuando quieras en «Rancho».',
       withoutAccess: (
         title: ranchCreatedWithoutAccessTitle(result.ranch.name),
         message: ranchCreatedWithoutAccessMessage,
@@ -402,6 +402,8 @@ class _SessionViewState extends State<_SessionView> {
     final restore = creations?.restoreStateFor(session.account.id);
     final affiliation = AffiliationScope.maybeOf(context);
     final activeRanch = session.activeRanch;
+    final onboarding = memberships.isEmpty;
+    final needsPhone = session.account.phoneVerified == false;
     // Sin saber si hay un alta guardada no se ofrece empezar otra.
     final canCreate =
         service != null &&
@@ -414,6 +416,24 @@ class _SessionViewState extends State<_SessionView> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
       children: [
+        SectionHeading(
+          onboarding ? 'Empieza con tu rancho' : 'Tus ranchos',
+          large: true,
+        ),
+        const SizedBox(height: 6),
+        Text(
+          onboarding
+              ? needsPhone
+                    ? 'Registra un rancho para empezar a trabajar con tus ovinos.'
+                    : 'Para trabajar con tus ovinos, registra un rancho o acepta una invitación.'
+              : 'Elige el rancho con el que vas a trabajar.',
+          style: theme.textTheme.bodyLarge,
+        ),
+        const SizedBox(height: 16),
+        if (onboarding &&
+            (session.account.phoneVerified == false ||
+                session.account.emailVerified == false))
+          AccountVerificationButton(session: session),
         if (service != null && restore == PendingRestoreState.failed) ...[
           StatusPanel(
             kind: StatusKind.warning,
@@ -449,65 +469,19 @@ class _SessionViewState extends State<_SessionView> {
           ),
           const SizedBox(height: 20),
         ],
-        SectionHeading(
-          memberships.isEmpty ? 'Bienvenido a OviApp' : 'Tu cuenta',
-          large: true,
-        ),
-        const SizedBox(height: 4),
-        Text(session.account.name, style: theme.textTheme.bodyLarge),
-        const SizedBox(height: 20),
-        if (session.account.phoneVerified == false ||
-            session.account.emailVerified == false)
-          AccountVerificationButton(session: session),
-        if (memberships.isNotEmpty)
-          const SectionHeading('Tus ranchos', large: true),
-        const SizedBox(height: 12),
-        if (memberships.isEmpty &&
-            session.account.needsContactVerification) ...[
+        if (onboarding && session.account.needsContactVerification) ...[
           const StatusPanel(
             kind: StatusKind.info,
             title: 'Falta verificar tu cuenta',
             message: 'Verifica tu teléfono o correo para crear un rancho. Para recibir invitaciones, verifica tu teléfono.',
           ),
-        ] else if (memberships.isEmpty) ...[
-          Text(
-            session.account.phoneVerified == false
-                ? 'Para trabajar con tus ovinos, registra tu rancho.'
-                : 'Para trabajar con tus ovinos, acepta una invitación o registra tu rancho.',
-            style: theme.textTheme.bodyLarge,
-          ),
-          if (session.account.phoneVerified == false)
-            const Padding(
-              padding: EdgeInsets.only(top: 12),
-              child: Text('Verifica tu teléfono para recibir invitaciones.'),
-            ),
-          if (session.account.phoneVerified != false &&
-              PeopleServiceScope.maybeOf(context) != null) ...[
-            const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(builder: (_) => const PeoplePage()),
-              ),
-              icon: const Icon(Icons.mail_outline),
-              label: const Text('Ver mis invitaciones'),
-            ),
-          ],
-        ] else ...[
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(
-              session.activeMembership == null
-                  ? 'Elige el rancho con el que vas a trabajar.'
-                  : 'Toca otro rancho para trabajar en él. Lo que puedes '
-                        'hacer depende del rancho elegido.',
-              style: theme.textTheme.bodyLarge,
-            ),
-          ),
+        ],
+        if (!onboarding) ...[
           Material(
             color: theme.colorScheme.surface,
             shape: RoundedRectangleBorder(
               side: BorderSide(color: theme.colorScheme.outlineVariant),
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(8),
             ),
             clipBehavior: Clip.antiAlias,
             child: Column(
@@ -523,7 +497,9 @@ class _SessionViewState extends State<_SessionView> {
               ],
             ),
           ),
-          // Pendientes del rancho activo (MOB-018).
+          const SizedBox(height: 20),
+          const SectionHeading('Trabajo del rancho'),
+          const SizedBox(height: 8),
           const PendingReviewsEntry(),
           const CorrectionEntry(),
           const Align(
@@ -590,12 +566,31 @@ class _SessionViewState extends State<_SessionView> {
                   ),
           ),
         ] else if (canCreate && !_checkingAccess) ...[
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            onPressed: () => _createRanch(service, creations),
-            icon: const Icon(Icons.add_home_outlined),
-            label: const Text('Crear rancho'),
-          ),
+          if (onboarding)
+            FilledButton.icon(
+              onPressed: () => _createRanch(service, creations),
+              icon: const Icon(Icons.add_home_outlined),
+              label: const Text('Crear rancho'),
+            )
+          else
+            OutlinedButton.icon(
+              onPressed: () => _createRanch(service, creations),
+              icon: const Icon(Icons.add_home_outlined),
+              label: const Text('Crear rancho'),
+            ),
+        ],
+        if (onboarding && !session.account.needsContactVerification) ...[
+          const SizedBox(height: 8),
+          if (session.account.phoneVerified == false)
+            const Text('Verifica tu teléfono para recibir invitaciones.')
+          else if (PeopleServiceScope.maybeOf(context) != null)
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(builder: (_) => const PeoplePage()),
+              ),
+              icon: const Icon(Icons.mail_outline),
+              label: const Text('Ver mis invitaciones'),
+            ),
         ],
         // La afiliación es del rancho activo y es independiente de crearlo
         // (RF-02): el rancho opera igual con o sin ella. Es una sola acción,
@@ -612,6 +607,16 @@ class _SessionViewState extends State<_SessionView> {
           const PeopleEntry(),
           const ConflictsEntry(),
         ],
+        const SizedBox(height: 20),
+        const Divider(height: 1),
+        const SizedBox(height: 14),
+        const SectionHeading('Tu cuenta'),
+        const SizedBox(height: 4),
+        Text(session.account.name, style: theme.textTheme.bodyLarge),
+        if (!onboarding &&
+            (session.account.phoneVerified == false ||
+                session.account.emailVerified == false))
+          AccountVerificationButton(session: session),
         const SignOutEntry(),
       ],
     );
@@ -632,7 +637,7 @@ class _RanchTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final profile = 'Perfil: ${profileLabel(membership.profile)}';
+    final profile = profileLabel(membership.profile);
     return ListTile(
       selected: isActive,
       minTileHeight: 64,
@@ -642,7 +647,7 @@ class _RanchTile extends StatelessWidget {
       titleTextStyle: Theme.of(context).textTheme.titleMedium,
       leading: ExcludeSemantics(
         child: Icon(
-          isActive ? Icons.check_circle : Icons.radio_button_unchecked,
+          isActive ? Icons.check_circle_outline : Icons.agriculture_outlined,
           color: isActive ? colors.primary : colors.onSurfaceVariant,
         ),
       ),
@@ -652,6 +657,7 @@ class _RanchTile extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
       ),
       subtitle: Text(isActive ? '$profile · Rancho activo' : profile),
+      trailing: isActive ? null : const Icon(Icons.chevron_right),
       onTap: onTap,
     );
   }

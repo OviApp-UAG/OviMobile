@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../session/session_controller.dart';
+import '../ui/status_views.dart';
 import 'auth_services.dart';
 import 'membership_refresh_scope.dart';
 
@@ -100,18 +101,14 @@ class VerificationPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Verifica tus medios de contacto')),
+      appBar: AppBar(title: const Text('Tu cuenta')),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                email != null && phone != null
-                    ? 'Solicita un código para verificar tu correo y otro para verificar tu teléfono.'
-                    : 'Solicita un código para confirmar tus datos de contacto.',
-              ),
+              const SectionHeading('Confirma tus datos de contacto', large: true),
               const SizedBox(height: 16),
               if (email case final email?)
                 _ContactForm(
@@ -120,7 +117,11 @@ class VerificationPage extends StatelessWidget {
                   service: service,
                   onVerified: onVerified,
                 ),
-              if (email != null && phone != null) const SizedBox(height: 24),
+              if (email != null && phone != null) ...[
+                const SizedBox(height: 16),
+                const Divider(height: 1),
+                const SizedBox(height: 16),
+              ],
               if (phone case final phone?)
                 _ContactForm(
                   channel: ContactChannel.phone,
@@ -229,21 +230,43 @@ class _ContactFormState extends State<_ContactForm> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final label = widget.channel == ContactChannel.email
         ? 'Correo'
         : 'Teléfono';
     return Form(
       key: _form,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(label, style: Theme.of(context).textTheme.titleMedium),
-          Text(widget.contact),
-          Semantics(
-            liveRegion: true,
-            child: Text(_verified ? 'Verificado' : 'Pendiente de verificar'),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              widget.channel == ContactChannel.email
+                  ? Icons.mail_outline
+                  : Icons.phone_outlined,
+              color: colors.primary,
+            ),
+            title: Text(label),
+            subtitle: Text(widget.contact),
           ),
-          if (_sent && !_verified)
+          if (_verified) ...[
+            const SizedBox(height: 8),
+            Semantics(
+              liveRegion: true,
+              child: Row(
+                children: [
+                  ExcludeSemantics(
+                    child: Icon(Icons.check_circle, color: colors.primary),
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(child: Text('Verificado')),
+                ],
+              ),
+            ),
+          ],
+          if (_sent && !_verified) ...[
+            const SizedBox(height: 8),
             TextFormField(
               controller: _code,
               enabled: !_loading,
@@ -251,33 +274,35 @@ class _ContactFormState extends State<_ContactForm> {
                 labelText: 'Código de ${label.toLowerCase()}',
               ),
               keyboardType: TextInputType.number,
+              textInputAction: TextInputAction.done,
+              onFieldSubmitted: (_) => _verify(),
               validator: (value) =>
                   value!.trim().isEmpty ? 'Escribe el código.' : null,
             ),
+          ],
           if (_loading) const LinearProgressIndicator(),
-          if (_message case final message?)
+          if (_message case final message?) ...[
+            const SizedBox(height: 8),
             Semantics(liveRegion: true, child: Text(message)),
-          if (!_verified)
-            Wrap(
-              spacing: 8,
-              children: [
-                if (_sent)
-                  FilledButton(
-                    onPressed: _loading ? null : _verify,
-                    child: Text('Verificar ${label.toLowerCase()}'),
-                  ),
-                TextButton(
-                  onPressed: _loading ? null : _send,
-                  child: Text(
-                    _sendFailed
-                        ? 'Reintentar envío'
-                        : _sent
-                        ? 'Reenviar código'
-                        : 'Solicitar código',
-                  ),
-                ),
-              ],
-            ),
+          ],
+          if (!_verified) ...[
+            const SizedBox(height: 8),
+            if (_sent) ...[
+              FilledButton(
+                onPressed: _loading ? null : _verify,
+                child: Text('Verificar ${label.toLowerCase()}'),
+              ),
+              TextButton(
+                onPressed: _loading ? null : _send,
+                child: Text(_sendFailed ? 'Reintentar envío' : 'Reenviar código'),
+              ),
+            ] else
+              OutlinedButton.icon(
+                onPressed: _loading ? null : _send,
+                icon: const Icon(Icons.send_outlined),
+                label: Text(_sendFailed ? 'Reintentar envío' : 'Solicitar código'),
+              ),
+          ],
         ],
       ),
     );

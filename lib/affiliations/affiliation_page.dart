@@ -486,11 +486,8 @@ class _AffiliationPageState extends State<AffiliationPage> {
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
                     children: [
-                      SectionHeading(
-                        'Afiliación de ${widget.ranch.name}',
-                        large: true,
-                      ),
-                      const SizedBox(height: 16),
+                      const SectionHeading('Tu asociación', large: true),
+                      const SizedBox(height: 12),
                       if (restore == AffiliationRestoreState.failed) ...[
                         StatusPanel(
                           kind: StatusKind.warning,
@@ -620,8 +617,10 @@ class _AffiliationPageState extends State<AffiliationPage> {
     );
 
     return [
-      const SectionHeading('Estado actual'),
-      const SizedBox(height: 12),
+      if (live.isNotEmpty || requests.isNotEmpty) ...[
+        const SectionHeading('Estado actual'),
+        const SizedBox(height: 8),
+      ],
       if (live.isEmpty && requests.isEmpty)
         const Padding(
           padding: EdgeInsets.only(bottom: 12),
@@ -636,7 +635,7 @@ class _AffiliationPageState extends State<AffiliationPage> {
       if (live.isNotEmpty)
         Text(singleAffiliationText, style: theme.textTheme.bodyMedium)
       else if (mayRequest)
-        OutlinedButton.icon(
+        FilledButton.icon(
           onPressed: canStart ? () => _openRequest(affiliations) : null,
           icon: const Icon(Icons.handshake_outlined),
           label: const Text(requestAffiliationAction),
@@ -644,7 +643,9 @@ class _AffiliationPageState extends State<AffiliationPage> {
       else
         Text(missingRequestGrantText, style: theme.textTheme.bodyMedium),
       if (history.isNotEmpty) ...[
-        const SizedBox(height: 24),
+        const SizedBox(height: 16),
+        const Divider(height: 1),
+        const SizedBox(height: 12),
         const SectionHeading('Historial'),
         const SizedBox(height: 12),
         for (final affiliation in history) card(affiliation),
@@ -791,7 +792,7 @@ class _AffiliationCard extends StatelessWidget {
         color: colors.surface,
         shape: RoundedRectangleBorder(
           side: BorderSide(color: colors.outlineVariant),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
         ),
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -810,7 +811,17 @@ class _AffiliationCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   ExcludeSemantics(
-                    child: Icon(icon, size: 20, color: colors.primary),
+                    child: Icon(
+                      icon,
+                      size: 20,
+                      color: switch (status) {
+                        AffiliationStatus.active => colors.primary,
+                        AffiliationStatus.pending ||
+                        AffiliationStatus.withdrawalPending => colors.tertiary,
+                        AffiliationStatus.rejected => colors.error,
+                        _ => colors.onSurfaceVariant,
+                      },
+                    ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -833,23 +844,21 @@ class _AffiliationCard extends StatelessWidget {
               if (endedAt != null) _dated(theme, 'Terminó el', endedAt),
               const SizedBox(height: 8),
               Text(explanation, style: theme.textTheme.bodyMedium),
-              const SizedBox(height: 12),
-              Text(sectionsTitle, style: theme.textTheme.titleSmall),
-              const SizedBox(height: 4),
-              if (affiliation.sharedSections.isEmpty)
-                Text(
-                  'El servidor no informó secciones compartidas.',
-                  style: theme.textTheme.bodyMedium,
-                )
-              else
-                for (final code in affiliation.sharedSections)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(
-                      '• ${sharedSectionLabel(code)}',
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                  ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text(sectionsTitle),
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (affiliation.sharedSections.isEmpty)
+                    const Text('No se informaron datos compartidos.')
+                  else
+                    for (final code in affiliation.sharedSections)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text('• ${sharedSectionLabel(code)}'),
+                      ),
+                ],
+              ),
               if (footer case final footer?) ...[
                 const SizedBox(height: 16),
                 footer,
@@ -871,7 +880,7 @@ class _AffiliationCard extends StatelessWidget {
       );
 }
 
-/// Qué cambia con la afiliación y con la salida, siempre a la vista.
+/// Ayuda consultable sobre la afiliación y la salida.
 class _AffiliationRules extends StatelessWidget {
   const _AffiliationRules();
 
@@ -882,10 +891,11 @@ class _AffiliationRules extends StatelessWidget {
       padding: const EdgeInsets.only(top: 8),
       child: Text(text, style: style),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: const Text('Cómo funciona la afiliación'),
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SectionHeading('Qué cambia con la afiliación'),
         rule(affiliationDoesNotBlockText),
         rule(sharedRecordText),
         rule(noAutomaticVetAccessText),

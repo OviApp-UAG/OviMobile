@@ -252,17 +252,12 @@ class _WithdrawAffiliationPageState extends State<WithdrawAffiliationPage> {
                             ),
                             const SizedBox(height: 16),
                           ],
-                          Text(
-                            'Vas a pedir que ${widget.ranch.name} deje de '
-                            'estar afiliado a ${widget.associationName}.',
-                            style: theme.textTheme.bodyLarge,
-                          ),
-                          const SizedBox(height: 24),
-                          const SectionHeading('Qué pasa al pedir la baja'),
-                          const SizedBox(height: 8),
-                          Text(
-                            withdrawalProcessText,
-                            style: theme.textTheme.bodyMedium,
+                          SectionHeading(widget.associationName, large: true),
+                          const SizedBox(height: 12),
+                          const StatusPanel(
+                            kind: StatusKind.warning,
+                            title: 'Cuándo surte efecto la baja',
+                            message: withdrawalProcessText,
                           ),
                           if (optionalShared.isNotEmpty) ...[
                             const SizedBox(height: 8),
@@ -279,19 +274,16 @@ class _WithdrawAffiliationPageState extends State<WithdrawAffiliationPage> {
                             'conserva el expediente institucional.',
                             style: theme.textTheme.bodyMedium,
                           ),
-                          const SizedBox(height: 24),
-                          const SectionHeading('Qué cambia al salir'),
-                          const SizedBox(height: 8),
-                          Text(
-                            archiveAfterLeavingText,
-                            style: theme.textTheme.bodyMedium,
+                          const ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            title: Text('Qué cambia al salir'),
+                            children: [
+                              Text(archiveAfterLeavingText),
+                              SizedBox(height: 8),
+                              Text(birthsAfterLeavingText),
+                            ],
                           ),
-                          const SizedBox(height: 8),
-                          Text(
-                            birthsAfterLeavingText,
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                          const SizedBox(height: 24),
+                          const SizedBox(height: 12),
                           const SectionHeading('Motivo de la baja'),
                           const SizedBox(height: 12),
                           TextField(
@@ -322,6 +314,10 @@ class _WithdrawAffiliationPageState extends State<WithdrawAffiliationPage> {
                             )
                           else
                             FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: theme.colorScheme.error,
+                                foregroundColor: theme.colorScheme.onError,
+                              ),
                               onPressed: _submit,
                               icon: const Icon(Icons.logout),
                               label: const Text(submitWithdrawalAction),

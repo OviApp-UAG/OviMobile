@@ -186,6 +186,7 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final formula = _formula;
     final profile = widget.profile;
     final writes = widget.writes;
@@ -201,55 +202,84 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
       formulaValidationTarget(formula),
     );
     final children = <Widget>[
+      SectionHeading(formula.name, large: true),
+      const SizedBox(height: 4),
       Text(
-        formulaTitle(formula),
-        style: Theme.of(context).textTheme.titleLarge,
+        'Versión ${formula.version}',
+        style: theme.textTheme.bodyMedium,
       ),
       const SizedBox(height: 12),
-      DietFact('Estado', formula.status.label),
-      DietFact('Base de la fórmula', dietBaseLabel(formula.base)),
+      if (_validated && _validationNotice != null)
+        _validationNotice!.panel()
+      else
+        StatusPanel(
+          kind: switch (formula.status) {
+            NutritionStatus.draft => StatusKind.warning,
+            NutritionStatus.validated => StatusKind.success,
+            NutritionStatus.inactive => StatusKind.info,
+          },
+          title: formula.status.label,
+          message: switch (formula.status) {
+            NutritionStatus.draft =>
+              'Requiere validación profesional para poder asignarse.',
+            NutritionStatus.validated =>
+              validityLabel(formula.validFrom, formula.validUntil),
+            NutritionStatus.inactive => 'La fórmula ya no está activa.',
+          },
+        ),
+      const DietSectionTitle('Cantidad registrada'),
       DietFact(
-        'Vigencia',
-        validityLabel(formula.validFrom, formula.validUntil),
-      ),
-      DietFact(
-        'Cantidad diaria por animal registrada en la versión',
+        'Por ovino al día',
         formula.dailyKg == null
             ? 'No indicada'
             : '${formatDietNumber(formula.dailyKg!)} kg tal como se ofrece',
       ),
-      if (formula.validatedAt != null)
-        DietFact('Validada el', formula.validatedAt!),
-      const DietSectionTitle('Perfil destino'),
+      const DietSectionTitle('Ingredientes'),
+      Text('Proporciones en ${dietBaseLabel(formula.base)}'),
+      const SizedBox(height: 8),
+      if (formula.components.isEmpty) const Text('Sin ingredientes registrados.'),
+      for (final component in formula.components) ...[
+        const Divider(height: 1),
+        DietFact(
+          '${component.name ?? 'Ingrediente sin nombre'}, versión ${component.version}',
+          '${formatDietNumber(component.fraction * 100, decimals: 4)} %',
+        ),
+      ],
+      const DietSectionTitle('Perfil al que aplica'),
       if (formula.profileKey == null)
         const Text('La versión no indica su perfil destino.')
       else if (profile == null)
-        Text(
-          'Versión ${formula.profileVersion} de un perfil que no está en la '
-          'lista que entregó el servidor.',
-        )
+        const Text('No se pudo consultar el perfil de esta fórmula.')
       else ...[
         DietFact('Perfil', profileTitle(profile)),
         DietFact('Estado del perfil', profile.status.label),
-        DietFact('Fuente', profile.source ?? 'No entregada por el servidor'),
-        DietFact(
-          'Vigencia del perfil',
-          validityLabel(profile.validFrom, profile.validUntil),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          title: const Text('Fuente, vigencia y restricciones'),
+          initiallyExpanded: widget.grants.canValidate,
+          children: [
+            DietFact('Fuente', profile.source ?? 'Sin dato'),
+            DietFact(
+              'Vigencia del perfil',
+              validityLabel(profile.validFrom, profile.validUntil),
+            ),
+            ...restrictionFacts(profile, widget.ingredientNames),
+          ],
         ),
         DietFact('Condición', profile.conditionLabel),
-        ...restrictionFacts(profile, widget.ingredientNames),
       ],
-      const DietSectionTitle('Ingredientes'),
-      for (final component in formula.components)
+      if (formula.status != NutritionStatus.validated)
+        DietFact('Vigencia', validityLabel(formula.validFrom, formula.validUntil)),
+      if (DateTime.tryParse(formula.validatedAt ?? '') case final approved?)
         DietFact(
-          '${component.name ?? 'Ingrediente'}, versión ${component.version}',
-          '${formatDietNumber(component.fraction * 100, decimals: 4)} % tal '
-              'como se ofrece',
+          'Validación registrada el',
+          MaterialLocalizations.of(context).formatMediumDate(approved.toLocal()),
         ),
     ];
 
     if (widget.grants.canView && profile != null) {
-      children.add(const DietSectionTitle('Evaluación contra su perfil'));
+      children.add(const DietSectionTitle('Comprobar límites del perfil'));
       if (pendingEvaluation != null) {
         children.add(
           const Text(
@@ -262,7 +292,7 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
           OutlinedButton.icon(
             onPressed: _evaluating || !loaded ? null : () => _evaluate(profile),
             icon: const Icon(Icons.calculate_outlined),
-            label: Text(_evaluating ? 'Evaluando…' : 'Evaluar en el servidor'),
+            label: Text(_evaluating ? 'Evaluando…' : 'Evaluar fórmula'),
           ),
         );
       }
@@ -271,7 +301,9 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
       if (evaluation != null) children.addAll(_evaluationView(evaluation));
     }
 
-    if (_validationNotice != null) children.add(_validationNotice!.panel());
+    if (!_validated && _validationNotice != null) {
+      children.add(_validationNotice!.panel());
+    }
     if (widget.grants.canValidate) {
       children.add(const DietSectionTitle('Validación profesional'));
       children.add(
@@ -318,23 +350,10 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
           onValidate: _validate,
         ),
       );
-    } else if (formula.status == NutritionStatus.draft) {
-      children.add(
-        const Padding(
-          padding: EdgeInsets.only(top: 12),
-          child: StatusPanel(
-            kind: StatusKind.info,
-            title: 'Borrador sin validación profesional.',
-            message:
-                'No se presenta como dieta aprobada ni se puede asignar hasta '
-                'que un profesional valide esta versión.',
-          ),
-        ),
-      );
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Versión de fórmula')),
+      appBar: AppBar(title: const Text('Nutrición')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
@@ -348,10 +367,11 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
     const SizedBox(height: 8),
     StatusPanel(
       kind: evaluation.evaluable ? StatusKind.info : StatusKind.warning,
-      title: evaluation.evaluable ? 'Evaluable' : 'No evaluable',
+      title: evaluation.evaluable
+          ? 'Resultados de la evaluación'
+          : 'Faltan datos para evaluar',
       message:
-          'Evaluación aritmética del servidor con estas versiones; no es una '
-          'aprobación clínica.',
+          'Esta revisión de límites no equivale a una aprobación profesional.',
     ),
     for (final line in evaluation.lines)
       DietFact(
@@ -360,8 +380,10 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
         '${line.value == null ? 'Valor desconocido' : '${formatDietNumber(line.value!, decimals: 4)} ${line.unit}'}'
             ' · límite ${limitRangeLabel(line.min, line.max, line.unit)}',
       ),
-    if (evaluation.missingFields.isNotEmpty)
-      DietFact('Datos faltantes', evaluation.missingFields.join(', ')),
+    if (evaluation.missingFields.contains('perfil.vigencia'))
+      const Text('Revisa la vigencia del perfil.'),
+    if (evaluation.missingFields.any((field) => field != 'perfil.vigencia'))
+      const Text('Faltan datos para comprobar uno o más límites.'),
     DietFact(
       'Costo previsto por kg tal como se ofrece',
       evaluation.costMxnPerKg == null

@@ -319,6 +319,9 @@ class _DetailBodyState extends State<_DetailBody> {
           onPressed: !canStart || _acting
               ? null
               : () => unawaited(_cancel(record)),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.error,
+          ),
           icon: const Icon(Icons.cancel_outlined),
           label: const Text('Cancelar transferencia'),
         ),
@@ -350,6 +353,9 @@ class _DetailBodyState extends State<_DetailBody> {
           onPressed: !canStart || _acting
               ? null
               : () => unawaited(_reject(record)),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.error,
+          ),
           icon: const Icon(Icons.block),
           label: const Text('Rechazar transferencia'),
         ),
@@ -389,7 +395,8 @@ class _DetailBodyState extends State<_DetailBody> {
             ? '1 animal'
             : '${record.animalIds.length} animales',
       ),
-      for (var i = 0; i < record.animalIds.length; i++)
+      for (var i = 0; i < record.animalIds.length; i++) ...[
+        const Divider(height: 1),
         ListTile(
           leading: const Icon(Icons.pets),
           title: Text(_animalLabel(record, i)),
@@ -402,6 +409,7 @@ class _DetailBodyState extends State<_DetailBody> {
                 : Text('Folio en el destino: ${folio.folio}');
           }(),
         ),
+      ],
       const SizedBox(height: 8),
       if (!record.alertsKnown)
         const StatusPanel(
@@ -428,18 +436,6 @@ class _DetailBodyState extends State<_DetailBody> {
         ),
         const SizedBox(height: 16),
       ],
-      const StatusPanel(
-        kind: StatusKind.info,
-        title: 'Qué historial viaja con el animal',
-        message: historyLimitsText,
-      ),
-      const SizedBox(height: 16),
-      const StatusPanel(
-        kind: StatusKind.info,
-        title: 'La transferencia no es un trámite oficial',
-        message: sanitaryNoticeText,
-      ),
-      const SizedBox(height: 16),
       if (!origin &&
           status == TransferStatus.pendingAcceptance &&
           !expired) ...[
@@ -462,6 +458,16 @@ class _DetailBodyState extends State<_DetailBody> {
         const SizedBox(height: 8),
       ],
       for (final action in actions) ...[action, const SizedBox(height: 8)],
+      const ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: Text('Qué historial se comparte'),
+        children: [Text(historyLimitsText)],
+      ),
+      const ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: Text('Alcance de la transferencia'),
+        children: [Text(sanitaryNoticeText)],
+      ),
     ];
   }
 }

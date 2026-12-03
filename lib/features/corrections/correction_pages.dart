@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/status_views.dart';
 import 'api_correction_service.dart';
 import 'correction_models.dart';
 
@@ -75,18 +76,25 @@ class _CorrectionRequestsPageState extends State<CorrectionRequestsPage> {
                   );
                 }
                 return ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                   children: [
+                    const SectionHeading('Correcciones de parto', large: true),
+                    const SizedBox(height: 8),
                     if (page.requests.isEmpty)
-                      const ListTile(
-                        title: Text('No hay solicitudes de corrección.'),
+                      const StatusPanel(
+                        kind: StatusKind.empty,
+                        title: 'Sin solicitudes',
+                        message: 'Aquí puedes dar seguimiento a las correcciones enviadas.',
                       ),
-                    for (final request in page.requests)
-                      ListTile(
-                        title: Text(request.status.label),
-                        subtitle: Text(request.reason),
-                        trailing: const Icon(Icons.chevron_right),
+                    for (final request in page.requests) ...[
+                      FieldActionTile(
+                        icon: Icons.description_outlined,
+                        label: request.status.label,
+                        detail: request.reason,
                         onTap: () => _open(request),
                       ),
+                      const Divider(height: 1),
+                    ],
                     Padding(
                       padding: const EdgeInsets.all(16),
                       child: Wrap(
@@ -237,30 +245,11 @@ class _CorrectionDetailPageState extends State<CorrectionDetailPage> {
                     return ListView(
                       padding: const EdgeInsets.all(16),
                       children: [
-                        Text(
-                          request.status.label,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        ListTile(
-                          title: const Text('Motivo'),
-                          subtitle: Text(request.reason),
-                        ),
-                        ListTile(
-                          title: const Text('Versión objetivo del parto'),
-                          subtitle: Text('${request.targetBirthVersion}'),
-                        ),
-                        ListTile(
-                          title: const Text('Versión actual del parto'),
-                          subtitle: Text('${request.currentBirthVersion}'),
-                        ),
-                        ListTile(
-                          title: const Text('Versión de la solicitud'),
-                          subtitle: Text('${request.requestVersion}'),
-                        ),
-                        Text(
-                          'Campos propuestos',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
+                        SectionHeading(request.status.label, large: true),
+                        const SizedBox(height: 8),
+                        Text(request.reason),
+                        const Divider(height: 32),
+                        const SectionHeading('Cambios solicitados'),
                         for (final change in request.changes)
                           ListTile(
                             title: Text(correctionFields[change.field]!),
@@ -281,11 +270,12 @@ class _CorrectionDetailPageState extends State<CorrectionDetailPage> {
                             subtitle: Text(reason),
                           ),
                         if (_service.permitsCancellation(request))
-                          OutlinedButton(
+                          OutlinedButton.icon(
                             onPressed: _write.locked || _write.confirmed
                                 ? null
                                 : () => _cancel(request),
-                            child: const Text('Cancelar solicitud'),
+                            icon: const Icon(Icons.cancel_outlined),
+                            label: const Text('Cancelar solicitud'),
                           ),
                       ],
                     );
@@ -516,7 +506,7 @@ class CorrectionWriteFeedback extends StatelessWidget {
     final message = switch (controller.state) {
       CorrectionWriteState.confirmed => confirmation,
       CorrectionWriteState.confirmedUnidentified =>
-        'OviAPI confirmó el trámite. Su solicitud aún no se puede identificar.',
+        'El trámite está confirmado. Todavía no se puede abrir la solicitud.',
       _ => controller.message,
     };
     if (message == null) return const SizedBox.shrink();

@@ -40,10 +40,14 @@ class _GenealogyPageState extends State<GenealogyPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('Genealogía · ${widget.folio}')),
+      appBar: AppBar(title: const Text('Genealogía')),
       body: switch (_result) {
-        null => const LoadingView(label: 'Cargando genealogía…'),
+        null => const Padding(
+          padding: EdgeInsets.all(16),
+          child: LoadingView(label: 'Consultando la familia…'),
+        ),
         GenealogyLoaded(:final pedigree) => _PedigreeView(
+          folio: widget.folio,
           pedigree: pedigree,
           onOpen: widget.onOpenAnimal,
         ),
@@ -100,8 +104,13 @@ class _Failure extends StatelessWidget {
 }
 
 class _PedigreeView extends StatelessWidget {
-  const _PedigreeView({required this.pedigree, this.onOpen});
+  const _PedigreeView({
+    required this.folio,
+    required this.pedigree,
+    this.onOpen,
+  });
 
+  final String folio;
   final Pedigree pedigree;
   final void Function(String animalId)? onOpen;
 
@@ -111,10 +120,8 @@ class _PedigreeView extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text(
-          'Es el registro del rancho. No certifica parentesco, pureza ni '
-          'ausencia de consanguinidad.',
-        ),
+        SectionHeading('Folio $folio', large: true),
+        const SizedBox(height: 8),
         if (pedigree.hasCycle) ...[
           const SizedBox(height: 12),
           const StatusPanel(
@@ -135,17 +142,25 @@ class _PedigreeView extends StatelessWidget {
                 'sus padres.',
           ),
         ],
-        for (final (gen, title) in [
-          (1, 'Padres'),
-          (2, 'Abuelos'),
-          (3, 'Bisabuelos'),
-        ]) ...[
-          const SizedBox(height: 16),
-          SectionHeading(title),
-          const SizedBox(height: 4),
-          for (final node in pedigree.generation(gen))
-            _AncestorTile(node: node, onOpen: onOpen),
+        const SizedBox(height: 16),
+        const SectionHeading('Padres'),
+        for (final node in pedigree.generation(1)) ...[
+          _AncestorTile(node: node, onOpen: onOpen),
+          const Divider(height: 1),
         ],
+        for (final (generation, title) in [(2, 'Abuelos'), (3, 'Bisabuelos')])
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: Text(title, style: Theme.of(context).textTheme.titleMedium),
+            children: [
+              for (final node in pedigree.generation(generation)) ...[
+                _AncestorTile(node: node, onOpen: onOpen),
+                const Divider(height: 1),
+              ],
+            ],
+          ),
+        const SizedBox(height: 12),
+        const Text('Datos del rancho. El registro no certifica parentesco ni pureza.'),
       ],
     );
   }
@@ -195,9 +210,10 @@ class _AncestorTile extends StatelessWidget {
     final canOpen = node.accessible && node.animalId != null && onOpen != null;
     return ListTile(
       contentPadding: EdgeInsets.zero,
-      leading: Icon(icon, color: color),
-      title: Text('${relationLabel(node.path)}: $title'),
-      subtitle: Text(details.join(' · ')),
+      minTileHeight: 64,
+      leading: ExcludeSemantics(child: Icon(icon, color: color)),
+      title: Text(relationLabel(node.path)),
+      subtitle: Text('$title\n${details.join(' · ')}'),
       trailing: canOpen ? const Icon(Icons.chevron_right) : null,
       onTap: canOpen ? () => onOpen!(node.animalId!) : null,
     );

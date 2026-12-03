@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import 'exits.dart';
 
@@ -124,10 +125,20 @@ class _ExitPageState extends State<ExitPage> {
   Widget build(BuildContext context) {
     final allowed = widget.permissions.contains(movementPermission);
     return Scaffold(
-      appBar: AppBar(title: Text('Salida · ${widget.folio}')),
+      appBar: AppBar(title: const Text('Salida del rancho')),
+      bottomNavigationBar: allowed && !_saved
+          ? FieldActionBar(
+              child: FilledButton(
+                onPressed: _ready ? _save : null,
+                child: const Text('Registrar salida'),
+              ),
+            )
+          : null,
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          SectionHeading('Folio ${widget.folio}', large: true),
+          const SizedBox(height: 16),
           if (!allowed)
             const StatusPanel(
               kind: StatusKind.info,
@@ -143,13 +154,21 @@ class _ExitPageState extends State<ExitPage> {
                         'como muerte.'
                   : 'La ficha y su historia se conservan.',
             )
-          else
+          else ...[
+            const SectionHeading('Datos de la salida'),
+            const SizedBox(height: 10),
             ..._form(),
+          ],
           const SizedBox(height: 16),
-          Text(
-            'Registrar la salida no es un certificado de movilización ni una '
-            'autorización sanitaria.',
-            style: Theme.of(context).textTheme.bodySmall,
+          const ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: Text('Alcance del registro'),
+            children: [
+              Text(
+                'Este registro no sustituye el certificado de movilización '
+                'ni la autorización sanitaria.',
+              ),
+            ],
           ),
         ],
       ),
@@ -248,10 +267,5 @@ class _ExitPageState extends State<ExitPage> {
         ),
       const Text('Reconocer el aviso no lo vuelve apto ni autorizado.'),
     ],
-    const SizedBox(height: 16),
-    FilledButton(
-      onPressed: _ready ? _save : null,
-      child: const Text('Registrar salida'),
-    ),
   ];
 }

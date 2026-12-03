@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/field_action_bar.dart';
 import '../ui/status_views.dart';
 import 'identifiers.dart';
 
@@ -68,7 +69,7 @@ class _IdentifiersPageState extends State<IdentifiersPage> {
   Widget build(BuildContext context) {
     final snapshot = _snapshot;
     return Scaffold(
-      appBar: AppBar(title: Text('Identificación · ${widget.folio}')),
+      appBar: AppBar(title: const Text('Identificación')),
       body: !_loaded
           ? const LoadingView(label: 'Cargando identificadores…')
           : snapshot == null
@@ -98,15 +99,14 @@ class _IdentifiersPageState extends State<IdentifiersPage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text(
-          'OviApp registra el trámite. No expide identificación oficial ni '
-          'permisos de movilización.',
-        ),
+        SectionHeading('Folio ${widget.folio}', large: true),
         if (!widget.isOwner) ...[
           const SizedBox(height: 8),
           const Text('Solo el dueño puede solicitar cambios.'),
         ],
         const SizedBox(height: 16),
+        const SectionHeading('Aretes y otros registros'),
+        const SizedBox(height: 8),
         for (final type in IdentifierType.values)
           _TypeTile(
             type: type,
@@ -116,28 +116,47 @@ class _IdentifiersPageState extends State<IdentifiersPage> {
           ),
         if (s.identifiers.any((i) => i.retired)) ...[
           const SizedBox(height: 16),
-          const SectionHeading('Retirados'),
-          for (final i in s.identifiers.where((i) => i.retired))
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.history),
-              title: Text('${i.type.label}: ${i.value}'),
-              subtitle: Text(
-                'Retirado${i.retiredReason == null ? '' : ': ${i.retiredReason}'}',
-              ),
-            ),
-        ],
-        for (final r in s.requests.where(
-          (r) => r.status == RequestStatus.rejected,
-        ))
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.block),
-            title: Text(
-              '${r.action.label} rechazada: ${r.type.label} ${r.newValue}',
-            ),
-            subtitle: Text(r.resolution ?? 'Sin motivo registrado'),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Identificaciones retiradas'),
+            children: [
+              for (final i in s.identifiers.where((i) => i.retired))
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.history),
+                  title: Text('${i.type.label}: ${i.value}'),
+                  subtitle: Text(i.retiredReason ?? 'Sin motivo registrado'),
+                ),
+            ],
           ),
+        ],
+        if (s.requests.any((r) => r.status == RequestStatus.rejected))
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Solicitudes rechazadas'),
+            children: [
+              for (final r in s.requests.where(
+                (r) => r.status == RequestStatus.rejected,
+              ))
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    '${r.action.label}: ${r.type.label} ${r.newValue}',
+                  ),
+                  subtitle: Text(r.resolution ?? 'Sin motivo registrado'),
+                ),
+            ],
+          ),
+        const ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text('Alcance de los trámites'),
+          children: [
+            Text(
+              'OviApp registra el trámite. No expide identificación oficial ni '
+              'permisos de movilización.',
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -169,7 +188,12 @@ class _TypeTile extends StatelessWidget {
     final actions = current == null
         ? [RequestAction.add]
         : [RequestAction.rectify, RequestAction.replace];
-    return Card(
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.outlineVariant)),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -177,7 +201,14 @@ class _TypeTile extends StatelessWidget {
           children: [
             Text(type.label, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
-            Text(lines.join('\n')),
+            Text(lines.first, style: Theme.of(context).textTheme.bodyLarge),
+            if (pending.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                lines.skip(1).join('\n'),
+                style: TextStyle(color: colors.tertiary),
+              ),
+            ],
             if (onAction != null && pending.isEmpty)
               Wrap(
                 spacing: 8,
@@ -289,10 +320,18 @@ class _IdentifierRequestPageState extends State<IdentifierRequestPage> {
   Widget build(BuildContext context) {
     final t = widget.type;
     return Scaffold(
-      appBar: AppBar(title: Text('${widget.action.label} · ${t.label}')),
+      appBar: AppBar(title: Text(widget.action.label)),
+      bottomNavigationBar: FieldActionBar(
+        child: FilledButton(
+          onPressed: _sending ? null : _submit,
+          child: Text(_sending ? 'Enviando…' : 'Enviar solicitud'),
+        ),
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          SectionHeading(t.label, large: true),
+          const SizedBox(height: 12),
           if (widget.action != RequestAction.add) ...[
             const Text(
               'El número anterior no se borra: queda como retirado, con fecha '
@@ -333,11 +372,6 @@ class _IdentifierRequestPageState extends State<IdentifierRequestPage> {
             t.official
                 ? 'Lo revisa un técnico competente antes de aplicarse.'
                 : 'Lo confirma el dueño autorizado.',
-          ),
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: _sending ? null : _submit,
-            child: Text(_sending ? 'Enviando…' : 'Enviar solicitud'),
           ),
         ],
       ),

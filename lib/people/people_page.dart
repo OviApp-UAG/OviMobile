@@ -69,7 +69,7 @@ class PeoplePage extends StatelessWidget {
         title: Text(
           state is ActiveSession && state.memberships.isEmpty
               ? 'Mis invitaciones'
-              : 'Personas',
+                              : 'Equipo e invitaciones',
         ),
       ),
       body: SafeArea(
@@ -803,8 +803,23 @@ class _PeopleViewState extends State<_PeopleView> {
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
         children: [
-          Text(peopleOnlineOnlyMessage, style: theme.textTheme.bodyMedium),
-          const SizedBox(height: 16),
+          if (membership != null) ...[
+            SectionHeading(membership.ranch.name, large: true),
+            const SizedBox(height: 4),
+            Text(peopleOnlineOnlyMessage, style: theme.textTheme.bodyMedium),
+            const SizedBox(height: 12),
+            if (invitableProfiles(membership).isNotEmpty &&
+                _profiles != null &&
+                ready)
+              FilledButton.icon(
+                onPressed: busy ? null : _invite,
+                icon: const Icon(Icons.person_add_alt_1_outlined),
+                label: const Text(invitePersonLabel),
+              ),
+            const SizedBox(height: 12),
+            const Divider(height: 1),
+            const SizedBox(height: 16),
+          ],
           if (restore == PeopleRestoreState.failed) ...[
             StatusPanel(
               kind: StatusKind.warning,
@@ -833,8 +848,8 @@ class _PeopleViewState extends State<_PeopleView> {
                   ? 'Hay 1 acción sin resultado en otro rancho.'
                   : 'Hay $elsewhere acciones sin resultado en otros ranchos.',
               message:
-                  'Para consultar su resultado, elige ese rancho en «Cuenta '
-                  'y rancho» y vuelve a «Personas».',
+                  'Para consultar el resultado, cambia de rancho en '
+                  '«Rancho» y vuelve al equipo.',
             ),
             const SizedBox(height: 16),
           ],
@@ -845,15 +860,15 @@ class _PeopleViewState extends State<_PeopleView> {
             ),
             const SizedBox(height: 16),
           ],
-          const SectionHeading('Invitaciones para ti', large: true),
+          const SectionHeading('Invitaciones para ti'),
           const SizedBox(height: 8),
           _ListingBody<RanchInvitation>(
             listing: _own,
             loadingLabel: 'Consultando tus invitaciones…',
             emptyTitle: 'No tienes invitaciones.',
             emptyMessage: widget.session.account.phoneVerified == false
-                ? 'Tu teléfono necesita verificación para recibir invitaciones. La verificación está pendiente en esta versión.'
-                : 'Cuando alguien te invite con tu teléfono verificado, verás aquí el rancho y el perfil que te ofrece.',
+                ? 'Verifica tu teléfono en Tu cuenta para recibir invitaciones.'
+                : 'Aquí aparecerán los ranchos que te inviten a participar.',
             onRetry: _reloadAll,
             onMore: () => _load(
               _own,
@@ -928,15 +943,7 @@ class _PeopleViewState extends State<_PeopleView> {
             ),
           ] else if (membership != null) ...[
             if (canReadRanchPeople(membership)) ...[
-              SectionHeading(
-                'Personas de ${membership.ranch.name}',
-                large: true,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Selecciona a una persona para consultar su acceso.',
-                style: theme.textTheme.bodyMedium,
-              ),
+              const SectionHeading('Personas con acceso'),
               const SizedBox(height: 8),
               _ListingBody<RanchMember>(
                 listing: _members,
@@ -963,21 +970,10 @@ class _PeopleViewState extends State<_PeopleView> {
               const SizedBox(height: 28),
             ],
             if (invitableProfiles(membership).isNotEmpty) ...[
-              const SectionHeading('Invitaciones enviadas', large: true),
-              const SizedBox(height: 4),
-              Text(
-                'Una invitación pendiente no da acceso: la persona no aparece '
-                'arriba hasta que la acepta.',
-                style: theme.textTheme.bodyMedium,
-              ),
+              const SectionHeading('Invitaciones enviadas'),
               const SizedBox(height: 12),
-              if (_profiles != null && ready)
-                OutlinedButton.icon(
-                  onPressed: busy ? null : _invite,
-                  icon: const Icon(Icons.person_add_alt_1_outlined),
-                  label: const Text(invitePersonLabel),
-                )
-              else if (_members.loaded || _sent.loaded)
+              if ((_profiles == null || !ready) &&
+                  (_members.loaded || _sent.loaded))
                 StatusPanel(
                   kind: StatusKind.warning,
                   title: 'Por ahora no se puede invitar.',
@@ -1141,7 +1137,7 @@ class _Card extends StatelessWidget {
       color: colors.surface,
       shape: RoundedRectangleBorder(
         side: BorderSide(color: colors.outlineVariant),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(8),
       ),
       clipBehavior: Clip.antiAlias,
       child: child,
@@ -1167,7 +1163,7 @@ class _OwnInvitationCard extends StatelessWidget {
     final theme = Theme.of(context);
     return _Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1185,19 +1181,7 @@ class _OwnInvitationCard extends StatelessWidget {
                   : 'Estado: ${invitation.status.label}',
               style: theme.textTheme.bodyMedium,
             ),
-            const SizedBox(height: 8),
-            const Text('Te ofrece:'),
-            const SizedBox(height: 4),
-            PermissionSummary(
-              permissions: invitation.permissions,
-              emptyText: 'Ninguna facultad por ahora.',
-            ),
             if (invitation.isPending) ...[
-              const SizedBox(height: 8),
-              Text(
-                'No tienes acceso a ese rancho hasta que la aceptes.',
-                style: theme.textTheme.bodyMedium,
-              ),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 12,
@@ -1214,6 +1198,17 @@ class _OwnInvitationCard extends StatelessWidget {
                 ],
               ),
             ],
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Qué podrás hacer en el rancho'),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                PermissionSummary(
+                  permissions: invitation.permissions,
+                  emptyText: 'Ninguna facultad por ahora.',
+                ),
+              ],
+            ),
             if (onCheck != null)
               TextButton(
                 onPressed: onCheck,
@@ -1243,9 +1238,13 @@ class _MemberTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final count = member.permissions.length;
-    return _Card(
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: colors.outlineVariant)),
+      ),
       child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
         minTileHeight: 64,
         minVerticalPadding: 10,
         title: Text(
@@ -1256,7 +1255,6 @@ class _MemberTile extends StatelessWidget {
             if (member.displayName != null) profileLabel(member.profile),
             if (official) 'Dueño oficial',
             member.isActive ? 'Con acceso desde $since' : 'Acceso retirado',
-            count == 1 ? '1 facultad' : '$count facultades',
           ].join(' · '),
         ),
         trailing: const Icon(Icons.chevron_right),

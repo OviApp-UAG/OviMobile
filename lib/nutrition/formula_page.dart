@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/field_action_bar.dart';
 import '../ui/status_views.dart';
 import 'formula_calculator.dart';
 
@@ -27,6 +28,7 @@ class _Row {
 }
 
 class _FormulaPageState extends State<FormulaPage> {
+  final ScrollController _scroll = ScrollController();
   final List<_Row> _rows = [];
   FormulaEvaluation? _evaluation;
   NutritionIngredient? _substituteFrom;
@@ -41,6 +43,7 @@ class _FormulaPageState extends State<FormulaPage> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     for (final row in _rows) {
       row.percent.dispose();
     }
@@ -78,6 +81,9 @@ class _FormulaPageState extends State<FormulaPage> {
       _substituteFrom = null;
       _substituteTo = null;
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+    });
   }
 
   void _compare() {
@@ -113,12 +119,27 @@ class _FormulaPageState extends State<FormulaPage> {
     final check = lines == null ? null : checkFormula(lines);
     return Scaffold(
       appBar: AppBar(title: const Text('Fórmula de alimento')),
+      bottomNavigationBar: FieldActionBar(
+        child: FilledButton.icon(
+          onPressed: check != null && check.isValid ? _evaluate : null,
+          icon: const Icon(Icons.calculate_outlined),
+          label: const Text('Evaluar fórmula'),
+        ),
+      ),
       body: ListView(
+        controller: _scroll,
         padding: const EdgeInsets.all(16),
         children: [
+          SectionHeading(
+            _evaluation == null
+                ? 'Preparar una mezcla'
+                : 'Resultado de la mezcla',
+            large: true,
+          ),
+          const SizedBox(height: 12),
           const StatusPanel(
             kind: StatusKind.info,
-            title: 'Cálculo local en borrador',
+            title: 'Borrador de la mezcla',
             message:
                 'Sirve para comparar mezclas. No es una dieta aprobada por un '
                 'veterinario o asesor de nutrición y no se guarda.',
@@ -126,9 +147,20 @@ class _FormulaPageState extends State<FormulaPage> {
           if (widget.profile != null) ...[
             const SizedBox(height: 16),
             Text(
-              'Perfil: ${widget.profile!.name} · versión ${widget.profile!.version}'
+              'Perfil: ${widget.profile!.name}'
               '${widget.profile!.synthetic ? ' · Ejemplo sintético' : ''}',
             ),
+          ],
+          if (_evaluation != null) ...[
+            const SizedBox(height: 16),
+            _EvaluationView(evaluation: _evaluation!),
+            const SizedBox(height: 12),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Comparar sustitución'),
+              children: [_buildSubstitution(_evaluation!)],
+            ),
+            const Divider(),
           ],
           const SizedBox(height: 16),
           const SectionHeading('Ingredientes'),
@@ -147,17 +179,6 @@ class _FormulaPageState extends State<FormulaPage> {
           ),
           const SizedBox(height: 8),
           _SumLine(check: check),
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: check != null && check.isValid ? _evaluate : null,
-            child: const Text('Evaluar fórmula'),
-          ),
-          if (_evaluation != null) ...[
-            const SizedBox(height: 24),
-            _EvaluationView(evaluation: _evaluation!),
-            const SizedBox(height: 24),
-            _buildSubstitution(_evaluation!),
-          ],
         ],
       ),
     );
@@ -168,59 +189,60 @@ class _FormulaPageState extends State<FormulaPage> {
     return Padding(
       key: row.key,
       padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            flex: 3,
-            child: DropdownButtonFormField<NutritionIngredient>(
-              initialValue: row.ingredient,
-              isExpanded: true,
-              decoration: InputDecoration(
-                labelText: 'Ingrediente ${index + 1}',
-                border: const OutlineInputBorder(),
-              ),
-              items: [
-                for (final ingredient in widget.ingredients)
-                  DropdownMenuItem(
-                    value: ingredient,
-                    child: Text(
-                      _ingredientLabel(ingredient),
-                      overflow: TextOverflow.ellipsis,
-                    ),
+          DropdownButtonFormField<NutritionIngredient>(
+            initialValue: row.ingredient,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Ingrediente ${index + 1}',
+              border: const OutlineInputBorder(),
+            ),
+            items: [
+              for (final ingredient in widget.ingredients)
+                DropdownMenuItem(
+                  value: ingredient,
+                  child: Text(
+                    _ingredientLabel(ingredient),
+                    overflow: TextOverflow.ellipsis,
                   ),
-              ],
-              onChanged: (value) {
-                row.ingredient = value;
-                _changed();
-              },
-            ),
+                ),
+            ],
+            onChanged: (value) {
+              row.ingredient = value;
+              _changed();
+            },
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 2,
-            child: TextField(
-              controller: row.percent,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: row.percent,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Porcentaje',
+                    suffixText: '%',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (_) => _changed(),
+                ),
               ),
-              decoration: const InputDecoration(
-                labelText: 'Porcentaje',
-                suffixText: '%',
-                border: OutlineInputBorder(),
+              const SizedBox(width: 8),
+              IconButton(
+                tooltip: 'Quitar ingrediente ${index + 1}',
+                onPressed: _rows.length == 1
+                    ? null
+                    : () {
+                        _rows.removeAt(index).percent.dispose();
+                        _changed();
+                      },
+                icon: const Icon(Icons.delete_outline),
               ),
-              onChanged: (_) => _changed(),
-            ),
-          ),
-          IconButton(
-            tooltip: 'Quitar ingrediente ${index + 1}',
-            onPressed: _rows.length == 1
-                ? null
-                : () {
-                    _rows.removeAt(index).percent.dispose();
-                    _changed();
-                  },
-            icon: const Icon(Icons.delete_outline),
+            ],
           ),
         ],
       ),
@@ -236,8 +258,6 @@ class _FormulaPageState extends State<FormulaPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SectionHeading('Comparar sustitución'),
-        const SizedBox(height: 8),
         DropdownButtonFormField<NutritionIngredient>(
           key: ValueKey('from-${evaluation.hashCode}'),
           initialValue: _substituteFrom,

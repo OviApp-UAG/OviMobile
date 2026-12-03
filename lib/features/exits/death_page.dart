@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import 'exits.dart';
 
@@ -93,10 +94,20 @@ class _DeathPageState extends State<DeathPage> {
   Widget build(BuildContext context) {
     final allowed = widget.permissions.contains(deathCapturePermission);
     return Scaffold(
-      appBar: AppBar(title: Text('Registrar muerte · ${widget.folio}')),
+      appBar: AppBar(title: const Text('Registrar muerte')),
+      bottomNavigationBar: allowed && !_saved
+          ? FieldActionBar(
+              child: FilledButton(
+                onPressed: _responsible != null && !_saving ? _save : null,
+                child: const Text('Guardar muerte'),
+              ),
+            )
+          : null,
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          SectionHeading('Folio ${widget.folio}', large: true),
+          const SizedBox(height: 16),
           if (!allowed)
             const StatusPanel(
               kind: StatusKind.info,
@@ -105,7 +116,7 @@ class _DeathPageState extends State<DeathPage> {
             )
           else if (_saved)
             StatusPanel(
-              kind: StatusKind.success,
+              kind: widget.online ? StatusKind.success : StatusKind.info,
               title: widget.online
                   ? 'Muerte registrada.'
                   : 'Muerte guardada en el teléfono.',
@@ -113,9 +124,12 @@ class _DeathPageState extends State<DeathPage> {
                   ? 'La ficha y su genealogía se conservan.'
                   : 'La ficha y su genealogía se conservan. La ficha se '
                         'actualizará cuando se sincronice la captura.',
+              liveRegion: true,
             )
           else ...[
-            const Text('No necesita foto.'),
+            const SectionHeading('Datos de la muerte'),
+            const SizedBox(height: 6),
+            const Text('Puedes guardar este registro sin fotografía.'),
             const SizedBox(height: 12),
             OutlinedButton.icon(
               onPressed: () async {
@@ -165,11 +179,6 @@ class _DeathPageState extends State<DeathPage> {
                 labelText: 'Causa (opcional)',
                 helperText: 'Si no se sabe, queda Pendiente.',
               ),
-            ),
-            const SizedBox(height: 16),
-            FilledButton(
-              onPressed: _responsible != null && !_saving ? _save : null,
-              child: const Text('Guardar muerte'),
             ),
           ],
         ],
@@ -251,12 +260,13 @@ class _DeathDetailPageState extends State<DeathDetailPage> {
       permissions: widget.permissions,
     );
     return Scaffold(
-      appBar: AppBar(title: Text('Muerte · ${widget.folio}')),
+      appBar: AppBar(title: const Text('Muerte registrada')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text('Fecha: ${shortDay(death.date)}'),
-          Text('Causa: ${death.causeText}'),
+          SectionHeading('Folio ${widget.folio}', large: true),
+          const SizedBox(height: 8),
+          Text('Fecha: ${shortDay(death.date)} · ${death.causeText}'),
           const SizedBox(height: 16),
           if (_done != null)
             StatusPanel(kind: StatusKind.success, title: _done!, message: '')
@@ -308,6 +318,12 @@ class _DeathDetailPageState extends State<DeathDetailPage> {
           const SizedBox(height: 12),
           FilledButton(
             onPressed: ready ? () => _send(route) : null,
+            style: route == AnnulmentRoute.direct
+                ? FilledButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.error,
+                    foregroundColor: Theme.of(context).colorScheme.onError,
+                  )
+                : null,
             child: Text(
               route == AnnulmentRoute.direct
                   ? 'Anular por error'

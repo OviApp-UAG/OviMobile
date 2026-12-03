@@ -165,8 +165,12 @@ class _PreviewState extends State<_Preview> {
         ..._added,
         ...widget.examples.where((entry) => entry.scope == widget.scope),
       ])
-        Card(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
           child: ListTile(
+            minTileHeight: 56,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.event_note_outlined),
             title: Text('${entry.date} · ${entry.result.label}'),
             subtitle: Text(
               [
@@ -178,6 +182,7 @@ class _PreviewState extends State<_Preview> {
             ),
           ),
         ),
+      const Divider(height: 1),
     ],
   );
 }

@@ -117,7 +117,7 @@ class HealthPage extends StatelessWidget {
       case ActiveSession(activeMembership: null):
         body = info(
           'No hay un rancho activo.',
-          'Elige el rancho con el que vas a trabajar en «Cuenta y rancho».',
+          'Elige el rancho con el que vas a trabajar en «Rancho».',
         );
       case ActiveSession(:final account, activeMembership: final membership?):
         final service = HealthServiceScope.maybeOf(context);
@@ -393,8 +393,15 @@ class _HealthViewState extends State<_HealthView> {
         final closed = captures.closedFor(widget.account.id, _ranchId);
         final notice = _notice;
         return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
           children: [
+            SectionHeading(
+              widget.initialAnimal == null
+                  ? widget.membership.ranch.name
+                  : 'Folio ${widget.initialAnimal!.folio}',
+              large: true,
+            ),
+            const SizedBox(height: 8),
             if (notice != null) ...[
               StatusPanel(
                 kind: notice.kind,
@@ -410,6 +417,39 @@ class _HealthViewState extends State<_HealthView> {
                   child: const Text('Entendido'),
                 ),
               ),
+              const SizedBox(height: 8),
+            ],
+            if (canCapture) ...[
+              const SectionHeading('Registrar aplicación'),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: () => _openCapture(HealthCaptureKind.individual),
+                icon: const Icon(Icons.vaccines_outlined),
+                label: const Text('Aplicación individual'),
+              ),
+              const SizedBox(height: 8),
+              FieldActionTile(
+                onTap: () => _openCapture(HealthCaptureKind.batch),
+                icon: Icons.groups_outlined,
+                label: 'Aplicación por lote',
+              ),
+              Text(
+                canValidate
+                    ? 'Puedes indicar el periodo de retiro.'
+                    : 'El veterinario registra el periodo de retiro.',
+                style: theme.textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 20),
+            ] else ...[
+              const StatusPanel(
+                kind: StatusKind.info,
+                title: 'Solo consulta',
+                message: 'Tu permiso actual permite revisar capturas previas.',
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (pending.isNotEmpty || closed.isNotEmpty) ...[
+              const SectionHeading('Capturas por atender'),
               const SizedBox(height: 8),
             ],
             for (final item in pending) ...[
@@ -453,45 +493,6 @@ class _HealthViewState extends State<_HealthView> {
                 ),
               const SizedBox(height: 16),
             ],
-            SectionHeading(
-              widget.initialAnimal == null
-                  ? 'Sanidad de ${widget.membership.ranch.name}'
-                  : 'Sanidad · ${widget.initialAnimal!.folio}',
-              large: true,
-            ),
-            const SizedBox(height: 8),
-            if (!canCapture)
-              StatusPanel(
-                kind: StatusKind.info,
-                title:
-                    'Tu vínculo con este rancho no incluye capturar sanidad.',
-                message:
-                    'Si lo necesitas, pide al dueño de '
-                    '${widget.membership.ranch.name} que te conceda ese '
-                    'permiso. Las capturas que ya confirmaste siguen aquí.',
-              )
-            else ...[
-              Text(
-                canValidate
-                    ? 'Captura lo que se aplicó. Puedes registrar el periodo '
-                          'de retiro.'
-                    : 'Captura lo que se aplicó. El periodo de retiro y la '
-                          'validación clínica los registra el veterinario.',
-                style: theme.textTheme.bodyLarge,
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () => _openCapture(HealthCaptureKind.individual),
-                icon: const Icon(Icons.vaccines_outlined),
-                label: const Text('Aplicación individual'),
-              ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () => _openCapture(HealthCaptureKind.batch),
-                icon: const Icon(Icons.groups_outlined),
-                label: const Text('Aplicación por lote'),
-              ),
-            ],
             if (widget.initialAnimal != null) ...[
               const SizedBox(height: 24),
               ..._animalHistory(),
@@ -527,7 +528,7 @@ class _HealthViewState extends State<_HealthView> {
       HealthTreatmentsLoaded(:final records) => [
         const SectionHeading('Aplicaciones registradas'),
         const SizedBox(height: 8),
-        for (final record in records)
+        for (final record in records) ...[
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(
@@ -541,6 +542,8 @@ class _HealthViewState extends State<_HealthView> {
             ),
             isThreeLine: true,
           ),
+          const Divider(height: 1),
+        ],
       ],
       HealthTreatmentsWithheld() => const [
         StatusPanel(

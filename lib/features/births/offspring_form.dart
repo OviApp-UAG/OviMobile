@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/status_views.dart';
 import 'birth_draft.dart';
 
 class OffspringForm extends StatefulWidget {
@@ -35,11 +36,12 @@ class _OffspringFormState extends State<OffspringForm> {
   Widget build(BuildContext context) {
     final child = widget.child;
     final pregnancy = widget.draft.pregnancy;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
+    final fields = <Widget>[
+        const SectionHeading('Identificación'),
         DropdownButtonFormField<BirthCondition>(
           initialValue: child.condition,
+          isExpanded: true,
+          itemHeight: null,
           decoration: const InputDecoration(
             labelText: 'Condición al nacimiento',
           ),
@@ -47,7 +49,7 @@ class _OffspringFormState extends State<OffspringForm> {
             DropdownMenuItem(value: BirthCondition.live, child: Text('Viva')),
             DropdownMenuItem(
               value: BirthCondition.stillborn,
-              child: Text('Mortinata'),
+              child: Text('Nació sin vida'),
             ),
           ],
           onChanged: (value) => _update(() => child.condition = value),
@@ -57,7 +59,7 @@ class _OffspringFormState extends State<OffspringForm> {
           decoration: InputDecoration(
             labelText: child.folioKind == FolioKind.auxiliary
                 ? 'Folio auxiliar'
-                : 'Folio de manejo',
+                : 'Folio de la cría',
           ),
           onChanged: (value) => _update(() => child.folio = value),
         ),
@@ -93,6 +95,8 @@ class _OffspringFormState extends State<OffspringForm> {
         ],
         DropdownButtonFormField<OffspringSex>(
           initialValue: child.sex,
+          isExpanded: true,
+          itemHeight: null,
           decoration: const InputDecoration(labelText: 'Sexo'),
           items: const [
             DropdownMenuItem(value: OffspringSex.male, child: Text('Macho')),
@@ -121,7 +125,8 @@ class _OffspringFormState extends State<OffspringForm> {
           initialValue: child.weight,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: const InputDecoration(
-            labelText: 'Peso al nacimiento (kg, opcional)',
+            labelText: 'Peso al nacer',
+            suffixText: 'kg',
           ),
           onChanged: (value) => _update(() => child.weight = value),
         ),
@@ -140,14 +145,20 @@ class _OffspringFormState extends State<OffspringForm> {
             key: const ValueKey('missing-weight-reason'),
             initialValue: child.missingWeightReason,
             decoration: const InputDecoration(
-              labelText: 'Motivo del peso faltante',
+              labelText: 'Por qué no se pudo pesar',
             ),
             onChanged: (value) =>
                 _update(() => child.missingWeightReason = value),
           ),
+        const Divider(height: 1),
+        const SectionHeading('Padre de la cría'),
         DropdownButtonFormField<PaternityType>(
           initialValue: child.paternity,
-          decoration: const InputDecoration(labelText: 'Filiación paterna'),
+          isExpanded: true,
+          itemHeight: null,
+          decoration: const InputDecoration(
+            labelText: '¿Qué se sabe del padre?',
+          ),
           items: [
             if (pregnancy?.fatherId != null &&
                 !widget.draft.suggestionIsPresumed)
@@ -158,11 +169,11 @@ class _OffspringFormState extends State<OffspringForm> {
             if (pregnancy?.fatherId != null)
               const DropdownMenuItem(
                 value: PaternityType.presumed,
-                child: Text('Presunta'),
+                child: Text('Padre probable'),
               ),
             const DropdownMenuItem(
               value: PaternityType.unknown,
-              child: Text('Desconocida'),
+              child: Text('Se desconoce'),
             ),
           ],
           onChanged: (value) => _update(() => child.paternity = value!),
@@ -177,11 +188,24 @@ class _OffspringFormState extends State<OffspringForm> {
             onChanged: (value) => _update(() => child.unknownReason = value),
           ),
         if (child.paternity == PaternityType.internal)
-          Text('Padre de la gestación: ${pregnancy?.fatherLabel}'),
+          Text(
+            'Padre de la gestación: '
+            '${pregnancy?.fatherLabel ?? 'Sin referencia visible'}',
+          ),
         if (child.paternity == PaternityType.presumed)
-          Text('Padre presunto: ${pregnancy?.fatherLabel}'),
-        const SizedBox(height: 16),
-        Text('Faltantes: ${child.missing.join(', ')}'),
+          Text(
+            'Padre probable: ${pregnancy?.fatherLabel ?? 'Sin referencia visible'}',
+          ),
+        Text('Por completar: ${child.missing.join(', ')}'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final field in fields)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: field,
+          ),
       ],
     );
   }
@@ -198,6 +222,8 @@ class _OffspringFormState extends State<OffspringForm> {
     ValueChanged<String?> update,
   ) => DropdownButtonFormField<String>(
     initialValue: selected,
+    isExpanded: true,
+    itemHeight: null,
     decoration: InputDecoration(labelText: label),
     items: [
       for (final option in options.entries)

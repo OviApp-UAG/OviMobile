@@ -27,31 +27,31 @@ final class AppDestination {
 /// Destinos de la navegación inferior.
 final List<AppDestination> appDestinations = [
   AppDestination(
-    label: 'Inicio',
+    label: 'Hoy',
     section: AppSection.home,
-    icon: Icons.home_outlined,
-    selectedIcon: Icons.home,
+    icon: Icons.today_outlined,
+    selectedIcon: Icons.today,
     builder: (_) => const HomePage(),
   ),
   AppDestination(
-    label: 'Animales',
+    label: 'Ovinos',
     section: AppSection.animals,
     icon: Icons.pets_outlined,
     selectedIcon: Icons.pets,
     builder: (_) => const AnimalsPage(),
   ),
   AppDestination(
-    label: 'Cuenta y rancho',
-    section: AppSection.account,
-    icon: Icons.manage_accounts_outlined,
-    selectedIcon: Icons.manage_accounts,
-    builder: (_) => const AccountRanchPage(),
-  ),
-  AppDestination(
-    label: 'Sincronización',
+    label: 'Pendientes',
     section: AppSection.sync,
     icon: Icons.sync_outlined,
     selectedIcon: Icons.sync,
     builder: (_) => const SyncStatusPage(),
+  ),
+  AppDestination(
+    label: 'Rancho',
+    section: AppSection.account,
+    icon: Icons.agriculture_outlined,
+    selectedIcon: Icons.agriculture,
+    builder: (_) => const AccountRanchPage(),
   ),
 ];

@@ -102,7 +102,7 @@ class DietsPage extends StatelessWidget {
       case ActiveSession(activeMembership: null):
         body = info(
           'No hay un rancho activo.',
-          'Elige el rancho con el que vas a trabajar en «Cuenta y rancho».',
+          'Elige el rancho con el que vas a trabajar en «Rancho».',
         );
       case ActiveSession(:final account, activeMembership: final membership?):
         final service = DietServiceScope.maybeOf(context);
@@ -246,12 +246,10 @@ class _DietsViewState extends State<_DietsView> {
     final writes = widget.writes;
     final pending = writes.pendingFor(_accountId, _ranchId);
     final children = <Widget>[
-      const StatusPanel(
-        kind: StatusKind.info,
-        title: 'Validar y asignar se hace en línea.',
-        message:
-            'Solo una versión validada por un profesional se presenta como '
-            'aprobada. La aplicación no calcula ni sugiere raciones.',
+      SectionHeading(widget.membership.ranch.name, large: true),
+      const SizedBox(height: 4),
+      const Text(
+        'Conéctate para asignar dietas o enviar una revisión profesional.',
       ),
     ];
 
@@ -299,8 +297,8 @@ class _DietsViewState extends State<_DietsView> {
     } else {
       final ready = writes.isLoaded(_accountId);
       if (grants.canAssign) {
-        children.add(const DietSectionTitle('Asignar dietas autorizadas'));
-        for (final individual in [false, true]) {
+        children.add(const DietSectionTitle('Asignar una dieta aprobada'));
+        for (final individual in [true, false]) {
           children.add(
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -352,10 +350,10 @@ class _DietsViewState extends State<_DietsView> {
         ),
       );
 
+      children.add(const DietSectionTitle('Fórmulas'));
+      children.addAll(_formulaSection(grants));
       children.add(const DietSectionTitle('Perfiles nutricionales'));
       children.addAll(_profileSection(grants));
-      children.add(const DietSectionTitle('Versiones de fórmula'));
-      children.addAll(_formulaSection(grants));
     }
 
     return RefreshIndicator(
@@ -385,17 +383,12 @@ class _DietsViewState extends State<_DietsView> {
       return const [Text('No hay perfiles nutricionales en este rancho.')];
     }
     return [
-      for (final profile in result.items)
-        Card(
-          child: ListTile(
-            title: Text(profileTitle(profile)),
-            subtitle: Text(
-              '${profile.status.label}\n'
-              'Fuente: ${profile.source ?? 'no entregada por el servidor'}\n'
-              '${validityLabel(profile.validFrom, profile.validUntil)}',
-            ),
-            isThreeLine: true,
-            trailing: const Icon(Icons.chevron_right),
+      for (final profile in result.items) ...[
+        FieldActionTile(
+            icon: Icons.assignment_outlined,
+            label: profileTitle(profile),
+            detail: '${profile.status.label} · '
+                '${validityLabel(profile.validFrom, profile.validUntil)}',
             onTap: () => _open(
               ProfileReviewPage(
                 account: widget.account,
@@ -408,8 +401,9 @@ class _DietsViewState extends State<_DietsView> {
                 today: _today,
               ),
             ),
-          ),
         ),
+        const Divider(height: 1),
+      ],
       if (result.hasMore)
         const Text('Se muestran los primeros 100 perfiles del rancho.'),
     ];
@@ -434,16 +428,12 @@ class _DietsViewState extends State<_DietsView> {
     }
     final profiles = _profilesByKey;
     return [
-      for (final formula in result.items)
-        Card(
-          child: ListTile(
-            title: Text(formulaTitle(formula)),
-            subtitle: Text(
-              '${formula.status.label}\n'
-              '${formula.profileKey == null ? 'Sin perfil destino indicado' : 'Perfil: ${profiles[formula.profileKey] == null ? 'no visible' : profileTitle(profiles[formula.profileKey]!)}'}',
-            ),
-            isThreeLine: true,
-            trailing: const Icon(Icons.chevron_right),
+      for (final formula in result.items) ...[
+        FieldActionTile(
+            icon: Icons.grass_outlined,
+            label: formulaTitle(formula),
+            detail: '${formula.status.label} · '
+                '${profiles[formula.profileKey] == null ? 'Perfil no disponible' : profileTitle(profiles[formula.profileKey]!)}',
             onTap: () => _open(
               FormulaReviewPage(
                 account: widget.account,
@@ -459,8 +449,9 @@ class _DietsViewState extends State<_DietsView> {
                 today: _today,
               ),
             ),
-          ),
         ),
+        const Divider(height: 1),
+      ],
       if (result.hasMore)
         const Text('Se muestran las primeras 100 versiones del rancho.'),
     ];

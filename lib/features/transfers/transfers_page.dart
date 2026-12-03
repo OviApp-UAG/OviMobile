@@ -105,7 +105,7 @@ class TransfersPage extends StatelessWidget {
     if (session is! ActiveSession || session.activeMembership == null) {
       body = info(
         'No hay un rancho activo.',
-        'Elige el rancho con el que vas a trabajar en «Cuenta y rancho».',
+        'Elige el rancho con el que vas a trabajar en «Rancho».',
       );
     } else if (scope == null) {
       body = info(
@@ -277,10 +277,7 @@ class _TransfersBodyState extends State<_TransfersBody> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
       children: [
-        SectionHeading(
-          'Transferencias de ${widget.membership.ranch.name}',
-          large: true,
-        ),
+        SectionHeading(widget.membership.ranch.name, large: true),
         const SizedBox(height: 16),
         if (notice != null) ...[
           StatusPanel(
@@ -317,13 +314,11 @@ class _TransfersBodyState extends State<_TransfersBody> {
               'confirmado.',
             ),
             message: pending.inDoubt
-                ? 'No se sabe si el servidor la recibió. Al consultar, '
-                      'primero se pregunta por su resultado; solo si el '
-                      'servidor no la tiene se vuelve a enviar la misma, '
-                      'sin repetir la acción.'
-                : 'El servidor no la procesó. Puedes volver a enviar la '
-                      'misma operación.',
-            actionLabel: inFlight ? null : 'Consultar y reintentar',
+                ? 'Consulta su estado antes de enviarla otra vez.'
+                : 'Puedes volver a enviar la transferencia.',
+            actionLabel: inFlight || widget.service == null
+                ? null
+                : 'Consultar y reintentar',
             actionIcon: Icons.refresh,
             onAction: inFlight || widget.service == null
                 ? null
@@ -331,12 +326,6 @@ class _TransfersBodyState extends State<_TransfersBody> {
           ),
           const SizedBox(height: 16),
         ],
-        const StatusPanel(
-          kind: StatusKind.info,
-          title: 'Nada cambia de rancho hasta la aceptación.',
-          message: pendingKeepsInventoryText,
-        ),
-        const SizedBox(height: 16),
         if (canPrepareTransfer(widget.membership) &&
             widget.service != null) ...[
           FilledButton.icon(
@@ -368,6 +357,13 @@ class _TransfersBodyState extends State<_TransfersBody> {
           const SizedBox(height: 24),
           _section(TransferDirection.incoming),
         ],
+        const SizedBox(height: 16),
+        const ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text('¿Cuándo cambia de rancho?'),
+          childrenPadding: EdgeInsets.only(bottom: 12),
+          children: [Text(pendingKeepsInventoryText)],
+        ),
       ],
     );
   }
@@ -381,26 +377,21 @@ class _TransfersBodyState extends State<_TransfersBody> {
       children: [
         SectionHeading(outgoing ? outgoingSectionTitle : incomingSectionTitle),
         const SizedBox(height: 8),
-        for (final record in list.items)
-          Card(
-            child: ListTile(
-              title: Text(
-                '${_animalCount(record.animalIds.length)} · '
-                '${record.status.label}',
-              ),
-              subtitle: Text(
-                [
-                  outgoing
-                      ? 'Hacia ${transferRanchName(widget.session, record.destinationRanchId)}'
-                      : 'Desde ${transferRanchName(widget.session, record.originRanchId)}',
-                  if (record.deliveryDate != null)
-                    'Entrega: ${formatTransferDate(record.deliveryDate!)}',
-                ].join('\n'),
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => unawaited(_open(record)),
-            ),
+        for (final record in list.items) ...[
+          const Divider(height: 1),
+          FieldActionTile(
+            icon: outgoing ? Icons.north_east : Icons.south_west,
+            label: outgoing
+                ? 'Hacia ${transferRanchName(widget.session, record.destinationRanchId)}'
+                : 'Desde ${transferRanchName(widget.session, record.originRanchId)}',
+            detail: [
+              '${_animalCount(record.animalIds.length)} · ${record.status.label}',
+              if (record.deliveryDate != null)
+                'Entrega: ${formatTransferDate(record.deliveryDate!)}',
+            ].join('\n'),
+            onTap: () => unawaited(_open(record)),
           ),
+        ],
         if (list.loading)
           const LoadingView(label: 'Consultando transferencias…')
         else if (failure != null)

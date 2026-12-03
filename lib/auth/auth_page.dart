@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart' show AutofillHints, TextInput;
 import 'package:material_ui/material_ui.dart';
 
+import '../ui/status_views.dart';
 import 'auth_services.dart';
 import 'verification_page.dart';
 
@@ -182,41 +183,19 @@ class _AuthPageState extends State<AuthPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final available = widget.access != null;
     return Scaffold(
-      appBar: widget.register ? AppBar(title: const Text('Registro')) : null,
+      appBar: widget.register ? AppBar(title: const Text('OviApp')) : null,
       body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, viewport) => SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        child: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          child: Align(
+            alignment: Alignment.topCenter,
             child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: (viewport.maxHeight - 48).clamp(
-                  0.0,
-                  double.infinity,
-                ),
-              ),
-              child: Align(
-                alignment: widget.register
-                    ? Alignment.topCenter
-                    : Alignment.center,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 440),
-                  child: Material(
-                    color: colors.surface,
-                    shape: RoundedRectangleBorder(
-                      side: BorderSide(color: colors.outlineVariant),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: _buildForm(context, available: available),
-                    ),
-                  ),
-                ),
+              constraints: const BoxConstraints(maxWidth: 500),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 24, 20, 28),
+                child: _buildForm(context, available: available),
               ),
             ),
           ),
@@ -226,8 +205,7 @@ class _AuthPageState extends State<AuthPage> {
   }
 
   Widget _buildForm(BuildContext context, {required bool available}) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final colors = Theme.of(context).colorScheme;
     final notice = _notice;
     final missingNotice =
         notice != null &&
@@ -243,25 +221,20 @@ class _AuthPageState extends State<AuthPage> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Semantics(
-            header: true,
-            child: Text(
-              _registered ? 'Cuenta creada' : 'Crea tu cuenta',
-              style: theme.textTheme.headlineSmall,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Semantics(
+          StatusPanel(
+            kind: _registered ? StatusKind.success : StatusKind.warning,
+            title: _registered
+                ? 'Cuenta creada'
+                : _uncertainRegistration
+                ? 'Registro por confirmar'
+                : 'Registro no disponible',
             liveRegion: true,
-            child: Text(
-              _registered
-                  ? 'Inicia sesión con tu teléfono o correo y la contraseña que elegiste.'
-                  : _message ??
-                        (missingNotice
-                            ? 'El registro estará disponible cuando se publique el aviso de privacidad para esta aplicación.'
-                            : 'El registro necesita una conexión configurada con OviApp.'),
-              style: theme.textTheme.bodyLarge,
-            ),
+            message: _registered
+                ? 'Inicia sesión con tu teléfono o correo y la contraseña que elegiste.'
+                : _message ??
+                      (missingNotice
+                          ? 'El registro estará disponible cuando se publique el aviso de privacidad.'
+                          : 'El registro necesita conexión con OviApp.'),
           ),
           const SizedBox(height: 20),
           FilledButton(
@@ -279,35 +252,9 @@ class _AuthPageState extends State<AuthPage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.asset(
-                    'assets/ovi_logo.png',
-                    width: 56,
-                    height: 56,
-                    excludeFromSemantics: true,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'OviApp',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      color: colors.primary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
-            Semantics(
-              header: true,
-              child: Text(
-                widget.register ? 'Crea tu cuenta' : 'Inicio de sesión',
-                style: theme.textTheme.headlineSmall,
-              ),
+            _AccessHeader(
+              title: widget.register ? 'Crea tu cuenta' : 'Inicio de sesión',
+              showBrand: !widget.register,
             ),
             const SizedBox(height: 20),
             if (widget.register) ...[
@@ -341,9 +288,7 @@ class _AuthPageState extends State<AuthPage> {
                 labelText: widget.register
                     ? 'Correo electrónico'
                     : 'Teléfono o correo electrónico',
-                helperText: widget.register
-                    ? null
-                    : 'Para teléfono, incluye + y código de país.',
+                helperText: widget.register ? null : 'Teléfono con + y código de país.',
               ),
               keyboardType: widget.register
                   ? TextInputType.emailAddress
@@ -447,25 +392,25 @@ class _AuthPageState extends State<AuthPage> {
             ],
             if (_loading) const LinearProgressIndicator(),
             if (_message case final message?) ...[
-              Semantics(
+              StatusPanel(
+                kind: StatusKind.warning,
+                title: widget.register ? 'Revisa tu registro' : 'No pudimos darte acceso',
+                message: message,
                 liveRegion: true,
-                child: Text(
-                  message,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: colors.error,
-                  ),
-                ),
               ),
               const SizedBox(height: 12),
             ],
-            FilledButton(
+            FilledButton.icon(
               onPressed: _loading ? null : _submit,
-              child: Text(widget.register ? 'Continuar' : 'Iniciar sesión'),
+              icon: Icon(widget.register ? Icons.person_add_outlined : Icons.login),
+              label: Text(widget.register ? 'Crear cuenta' : 'Iniciar sesión'),
             ),
             if (!widget.register &&
                 (widget.verification == null || !available)) ...[
-              const SizedBox(height: 12),
-              OutlinedButton(
+              const SizedBox(height: 20),
+              const Divider(height: 1),
+              const SizedBox(height: 8),
+              TextButton.icon(
                 onPressed: () {
                   Navigator.of(context).push<void>(
                     MaterialPageRoute<void>(
@@ -474,7 +419,8 @@ class _AuthPageState extends State<AuthPage> {
                     ),
                   );
                 },
-                child: const Text('Registrarme'),
+                icon: const Icon(Icons.person_add_outlined),
+                label: const Text('Registrarme'),
               ),
             ],
             if (!widget.register && widget.onRecoverAccount != null)
@@ -482,6 +428,60 @@ class _AuthPageState extends State<AuthPage> {
                 onPressed: _loading ? null : widget.onRecoverAccount,
                 child: const Text('Recuperar cuenta'),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AccessHeader extends StatelessWidget {
+  const _AccessHeader({required this.title, required this.showBrand});
+
+  final String title;
+  final bool showBrand;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: colors.primary, width: 2),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (showBrand) ...[
+              Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.asset(
+                      'assets/ovi_logo.png',
+                      width: 44,
+                      height: 44,
+                      excludeFromSemantics: true,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'OviApp',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: colors.primary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+            ],
+            SectionHeading(title, large: true),
           ],
         ),
       ),

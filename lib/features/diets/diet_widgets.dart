@@ -109,11 +109,8 @@ class DietSectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 16, bottom: 8),
-    child: Semantics(
-      header: true,
-      child: Text(text, style: Theme.of(context).textTheme.titleMedium),
-    ),
+    padding: const EdgeInsets.only(top: 20, bottom: 8),
+    child: SectionHeading(text),
   );
 }
 
@@ -138,28 +135,17 @@ class PendingDietWriteCard extends StatelessWidget {
         ? 'El servidor no la procesó; se puede reenviar igual.'
         : 'No se sabe si el servidor la aplicó.';
     final message = write.lastMessage;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(write.label, style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 4),
-            Text(state),
-            if (message != null) Text('${message.title} ${message.action}'),
-            const SizedBox(height: 8),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: OutlinedButton.icon(
-                onPressed: sending ? null : onRetry,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Reintentar'),
-              ),
-            ),
-          ],
-        ),
-      ),
+    return StatusPanel(
+      kind: sending ? StatusKind.info : StatusKind.warning,
+      title: write.label,
+      message: [
+        state,
+        if (message != null) '${message.title} ${message.action}',
+      ].join(' '),
+      supportReference: write.supportReference,
+      actionLabel: sending ? null : 'Reintentar',
+      onAction: sending ? null : onRetry,
+      liveRegion: true,
     );
   }
 }

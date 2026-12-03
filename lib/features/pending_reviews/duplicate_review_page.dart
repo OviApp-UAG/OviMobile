@@ -516,10 +516,12 @@ class _SubmissionCard extends StatelessWidget {
     final date = submission.effectiveDate;
     final instant = submission.effectiveInstant;
     final photos = submission.evidenceCount;
-    return Card(
-      margin: EdgeInsets.zero,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: theme.colorScheme.outlineVariant)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(vertical: 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

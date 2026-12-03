@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 
 import '../features/animals/animals_page.dart';
@@ -69,80 +70,82 @@ class _AppShellState extends State<AppShell> {
     final index = selected < 0 ? 0 : selected;
     final current = destinations[index];
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('OviApp')),
-      body: AppSections(
-        destinations: {
-          for (final (destinationIndex, destination) in destinations.indexed)
-            if (destinationIndex != index)
-              ?destination.section: () => _selectDestination(destination),
-        },
-        child: SafeArea(
-          bottom: false,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const ContextBar(),
-                  // El aviso queda visible en todos los destinos y se
-                  // desplaza si el texto crece.
-                  if (LocalStoreScope.maybeOf(context)?.state
-                      is LocalStoreFailed)
-                    const Flexible(
-                      child: SingleChildScrollView(child: LocalStoreNotice()),
-                    ),
-                  // Arriba del contenido del inicio. Ocupa a lo sumo la mitad
-                  // del espacio y se desplaza si el texto crece, como el aviso
-                  // del almacenamiento.
-                  if (_notice case final notice?)
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-                        child: RanchChangeNoticePanel(
-                          notice: notice,
-                          onDismiss: () => setState(() => _notice = null),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark,
+      child: Scaffold(
+        body: AppSections(
+          destinations: {
+            for (final (destinationIndex, destination) in destinations.indexed)
+              if (destinationIndex != index)
+                ?destination.section: () => _selectDestination(destination),
+          },
+          child: SafeArea(
+            bottom: false,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const ContextBar(),
+                    // El aviso queda visible en todos los destinos y se
+                    // desplaza si el texto crece.
+                    if (LocalStoreScope.maybeOf(context)?.state
+                        is LocalStoreFailed)
+                      const Flexible(
+                        child: SingleChildScrollView(child: LocalStoreNotice()),
+                      ),
+                    // Arriba del contenido del inicio. Ocupa a lo sumo la mitad
+                    // del espacio y se desplaza si el texto crece, como el aviso
+                    // del almacenamiento.
+                    if (_notice case final notice?)
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                          child: RanchChangeNoticePanel(
+                            notice: notice,
+                            onDismiss: () => setState(() => _notice = null),
+                          ),
                         ),
                       ),
+                    Expanded(
+                      child: KeyedSubtree(
+                        key: ValueKey(current.label),
+                        child: Builder(builder: current.builder),
+                      ),
                     ),
-                  Expanded(
-                    child: KeyedSubtree(
-                      key: ValueKey(current.label),
-                      child: Builder(builder: current.builder),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
         ),
-      ),
-      bottomNavigationBar: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(
-              color: Theme.of(context).colorScheme.outlineVariant,
+        bottomNavigationBar: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
             ),
           ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.only(top: 1),
-          child: NavigationBar(
-            selectedIndex: index,
-            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            onDestinationSelected: (value) {
-              if (value != index) _selectDestination(destinations[value]);
-            },
-            destinations: [
-              for (final destination in destinations)
-                NavigationDestination(
-                  icon: Icon(destination.icon),
-                  selectedIcon: Icon(destination.selectedIcon),
-                  label: destination.label,
-                ),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: NavigationBar(
+              selectedIndex: index,
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+              onDestinationSelected: (value) {
+                if (value != index) _selectDestination(destinations[value]);
+              },
+              destinations: [
+                for (final destination in destinations)
+                  NavigationDestination(
+                    icon: Icon(destination.icon),
+                    selectedIcon: Icon(destination.selectedIcon),
+                    label: destination.label,
+                  ),
+              ],
+            ),
           ),
         ),
       ),

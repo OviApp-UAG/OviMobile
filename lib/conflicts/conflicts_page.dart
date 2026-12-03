@@ -100,11 +100,9 @@ class _ConflictsPageState extends State<ConflictsPage> {
     }
     final theme = Theme.of(context);
     return [
-      Text(
-        'Estas capturas se guardaron en este teléfono y el servidor no las '
-        'aplicó. Ninguna se borra ni se vuelve a enviar sola.',
-        style: theme.textTheme.bodyLarge,
-      ),
+      const SectionHeading('Capturas por resolver', large: true),
+      const SizedBox(height: 6),
+      const Text('Elige una captura para revisar el motivo y cómo corregirla.'),
       if (!snapshot.linksReadable) ...[
         const SizedBox(height: 16),
         StatusPanel(
@@ -123,7 +121,7 @@ class _ConflictsPageState extends State<ConflictsPage> {
         color: theme.colorScheme.surface,
         shape: RoundedRectangleBorder(
           side: BorderSide(color: theme.colorScheme.outlineVariant),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(

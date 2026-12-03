@@ -224,7 +224,7 @@ class _InvitePersonPageState extends State<InvitePersonPage> {
     final offers = _offers;
     final notice = _notice;
     return Scaffold(
-      appBar: AppBar(title: const Text('Invitar a una persona')),
+      appBar: AppBar(title: const Text('Equipo')),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
@@ -233,16 +233,17 @@ class _InvitePersonPageState extends State<InvitePersonPage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
               children: [
-                Text(
-                  'Rancho: ${widget.ranch.name}',
-                  style: theme.textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
+                const SectionHeading('Invitar al rancho', large: true),
+                const SizedBox(height: 4),
+                Text(widget.ranch.name, style: theme.textTheme.bodyLarge),
+                const SizedBox(height: 12),
                 Text(
                   invitationChannelMessage,
                   style: theme.textTheme.bodyMedium,
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 12),
+                const Divider(height: 1),
+                const SizedBox(height: 16),
                 if (notice != null) ...[notice, const SizedBox(height: 20)],
                 TextField(
                   controller: _phone,
@@ -271,8 +272,6 @@ class _InvitePersonPageState extends State<InvitePersonPage> {
                   isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Perfil',
-                    helperText:
-                        'El perfil fija lo máximo que la persona podrá hacer.',
                     helperMaxLines: 3,
                     errorText: _profileError,
                     errorMaxLines: 3,
@@ -289,7 +288,7 @@ class _InvitePersonPageState extends State<InvitePersonPage> {
                   onChanged: _sending ? null : _chooseProfile,
                 ),
                 const SizedBox(height: 20),
-                const SectionHeading('Facultades'),
+                const SectionHeading('Qué podrá hacer'),
                 const SizedBox(height: 8),
                 if (_profile == null)
                   Text(

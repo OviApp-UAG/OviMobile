@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../session/session_controller.dart';
+import '../ui/field_action_bar.dart';
 import '../ui/status_views.dart';
 import 'pending_ranch_creations.dart';
 import 'ranch_models.dart';
@@ -690,9 +691,25 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
       },
       child: Scaffold(
         appBar: AppBar(title: const Text('Crear rancho')),
+        bottomNavigationBar: FieldActionBar(
+          child: FilledButton.icon(
+            onPressed: _submitting || _closing ? null : _submit,
+            icon: _submitting
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(frozen ? Icons.refresh : Icons.add_home_outlined),
+            label: Text(
+              _submitting
+                  ? 'Creando rancho…'
+                  : (frozen ? retrySubmitLabel : 'Crear rancho'),
+            ),
+          ),
+        ),
         body: SafeArea(
-          // Todo el formulario se construye a la vez: así se puede llevar la
-          // vista a cualquier campo con problema.
+          // El formulario conserva sus campos montados para poder enfocar
+          // cualquiera que requiera una corrección.
           child: SingleChildScrollView(
             controller: _scroll,
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
@@ -710,16 +727,13 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
                   const SizedBox(height: 16),
                 ],
                 Text(
-                  'Registra un rancho propio. No necesitas pertenecer a una '
-                  'asociación. Tú quedarás como dueño responsable del rancho.',
+                  'Quedarás como dueño responsable del rancho. Puedes '
+                  'crearlo con conexión, sin afiliarte a una asociación.',
                   style: theme.textTheme.bodyLarge,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Para crearlo necesitas conexión a internet.',
-                  style: theme.textTheme.bodyMedium,
-                ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
+                const Divider(height: 1),
+                const SizedBox(height: 16),
                 const SectionHeading('Datos del rancho'),
                 const SizedBox(height: 16),
                 _textField(
@@ -729,6 +743,9 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
                   maxLength: RanchLimits.nameMax,
                   capitalization: TextCapitalization.words,
                 ),
+                const SizedBox(height: 8),
+                const SectionHeading('Ubicación'),
+                const SizedBox(height: 12),
                 // País: México por omisión; otro país se indica con su código.
                 KeyedSubtree(
                   key: _fieldKeys[RanchField.country],
@@ -878,6 +895,8 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
                     keyed: false,
                   ),
                 const SizedBox(height: 8),
+                const Divider(height: 1),
+                const SizedBox(height: 12),
                 const SectionHeading('Datos opcionales'),
                 const SizedBox(height: 8),
                 Text(
@@ -929,23 +948,6 @@ class _CreateRanchPageState extends State<CreateRanchPage> {
                   ),
                   capitalization: TextCapitalization.none,
                   clears: const [RanchField.latitude, RanchField.longitude],
-                ),
-                const SizedBox(height: 8),
-                // Una sola acción principal: crear, o con el contenido
-                // congelado, reintentar el mismo envío.
-                FilledButton.icon(
-                  onPressed: _submitting || _closing ? null : _submit,
-                  icon: _submitting
-                      ? const SizedBox.square(
-                          dimension: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Icon(frozen ? Icons.refresh : Icons.add_home_outlined),
-                  label: Text(
-                    _submitting
-                        ? 'Creando rancho…'
-                        : (frozen ? retrySubmitLabel : 'Crear rancho'),
-                  ),
                 ),
               ],
             ),

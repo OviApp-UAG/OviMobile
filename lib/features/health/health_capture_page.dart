@@ -15,6 +15,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../session/session_models.dart';
+import '../../ui/field_action_bar.dart';
 import '../../ui/status_views.dart';
 import '../animals/animal_fields.dart';
 import '../animals/animal_service.dart';
@@ -499,10 +500,39 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
           ),
         ),
         body: SafeArea(
-          child: ListView(
-            controller: _scroll,
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-            children: review == null ? _formView() : _reviewView(review),
+          bottom: false,
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  controller: _scroll,
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                  children: review == null ? _formView() : _reviewView(review),
+                ),
+              ),
+              FieldActionBar(
+                child: review == null
+                    ? FilledButton(
+                        onPressed: _goToReview,
+                        child: const Text(reviewCaptureLabel),
+                      )
+                    : FilledButton.icon(
+                        onPressed: _submitting ? null : _confirm,
+                        icon: const Icon(Icons.send_outlined),
+                        label: Text(
+                          _submitting ? 'Enviando…' : confirmCaptureLabel,
+                        ),
+                      ),
+                supporting: review == null
+                    ? null
+                    : TextButton(
+                        onPressed: _submitting
+                            ? null
+                            : () => setState(() => _review = null),
+                        child: const Text('Corregir'),
+                      ),
+              ),
+            ],
           ),
         ),
       ),
@@ -514,26 +544,23 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
   List<Widget> _reviewView(HealthCapture capture) {
     final theme = Theme.of(context);
     Widget row(String label, String value) => Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: MergeSemantics(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(label, style: theme.textTheme.titleSmall),
             Text(value, style: theme.textTheme.bodyLarge),
+            const Divider(height: 16),
           ],
         ),
       ),
     );
     return [
       const SectionHeading('Revisa antes de confirmar', large: true),
-      const SizedBox(height: 8),
-      Text(
-        'Esto es exactamente lo que se enviará. Si algo no es correcto, '
-        'toca «Corregir».',
-        style: theme.textTheme.bodyLarge,
-      ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
+      row('Producto', capture.product.name),
+      row('Cantidad', '${capture.quantity.format()} ${capture.unit}'),
       if (capture.kind == HealthCaptureKind.individual)
         row('Animal', 'Folio ${capture.animal!.folio}')
       else ...[
@@ -564,8 +591,7 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
         const SizedBox(height: 16),
       ],
       row('Fecha de la aplicación', capture.effectiveDate.toWire()),
-      row('Producto', '${capture.product.name} (${capture.product.typeLabel})'),
-      row('Cantidad', '${capture.quantity.format()} ${capture.unit}'),
+      row('Tipo de producto', capture.product.typeLabel),
       row('Vía', capture.route),
       row('Motivo', capture.reason),
       row('Aplicó', capture.responsible.label),
@@ -579,17 +605,6 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
       Text(
         'Es una captura: no queda validada por un profesional.',
         style: theme.textTheme.bodyMedium,
-      ),
-      const SizedBox(height: 16),
-      FilledButton.icon(
-        onPressed: _submitting ? null : _confirm,
-        icon: const Icon(Icons.send),
-        label: Text(_submitting ? 'Enviando…' : confirmCaptureLabel),
-      ),
-      const SizedBox(height: 8),
-      OutlinedButton(
-        onPressed: _submitting ? null : () => setState(() => _review = null),
-        child: const Text('Corregir'),
       ),
     ];
   }
@@ -694,9 +709,13 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
         helper: 'De 10 a 1,000 caracteres.',
         lines: 3,
       ),
+      const SizedBox(height: 24),
+      const Divider(height: 1),
       const SizedBox(height: 16),
+      const SectionHeading('Seguimiento'),
+      const SizedBox(height: 12),
       ..._responsibleSection(),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
       _dateField(
         controller: _nextDate,
         field: HealthField.nextDate,
@@ -707,11 +726,6 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
       ),
       const SizedBox(height: 16),
       ..._withdrawalSection(),
-      const SizedBox(height: 24),
-      FilledButton(
-        onPressed: _goToReview,
-        child: const Text(reviewCaptureLabel),
-      ),
     ];
   }
 
