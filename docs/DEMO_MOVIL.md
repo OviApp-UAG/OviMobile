@@ -18,7 +18,9 @@ flutter build apk --debug --no-pub `
 
 El APK de la auditoría quedó en `build/app/outputs/flutter-apk/OviMobile-presentacion-candidato.apk`. Desde el emulador, antes de iniciar sesión, verifica que `http://10.0.2.2:54742/api/v1/health/` responda con la API de demostración activa. La base temporal usada para las pruebas automatizadas se cierra al terminar cada ensayo. Prepara la base y los datos del demo antes de presentarlo.
 
-El aviso y las condiciones deben coincidir con los valores del servidor. Esos textos son exclusivos del ambiente sintético. Para un teléfono físico genera otro APK con la URL HTTPS del despliegue de demo confirmado y sus textos aprobados. No agregues la ruta de salud a la URL base. Comprueba que `GET /api/v1/health/` responde en el entorno elegido. Los valores de compilación quedan accesibles en el binario.
+El aviso y las condiciones deben coincidir con los valores del servidor. Esos textos son exclusivos del ambiente sintético. Para un teléfono físico genera otro APK con la URL HTTPS del despliegue de demo confirmado y sus textos aprobados. No agregues la ruta de salud a la URL base. Comprueba que `GET /api/v1/health/` responde en el entorno elegido.
+
+Para precargar el acceso de una cuenta sintética de rancho, pasa `OVI_DEMO_RANCH_LOGIN` y `OVI_DEMO_RANCH_PASSWORD` en un JSON privado mediante `--dart-define-from-file`. La persona solo toca **Iniciar sesión**. Estos valores quedan accesibles en el APK, así que usa una cuenta exclusiva para la demo y mantén el JSON fuera de Git. El registro y las compilaciones sin esos valores conservan los campos vacíos.
 
 ## Cuentas y datos para el recorrido
 

@@ -10,6 +10,35 @@ import 'package:ovimobile/main.dart' as app;
 import 'package:ovimobile/main_dev.dart' as dev;
 
 void main() {
+  testWidgets('Envía el acceso precargado del rancho sin escribir', (
+    tester,
+  ) async {
+    const login = String.fromEnvironment('OVI_DEMO_RANCH_LOGIN');
+    const password = String.fromEnvironment('OVI_DEMO_RANCH_PASSWORD');
+    final access = _PendingSignIn();
+    await _openForm(tester, register: false, access: access);
+    TextEditingController controller(String label) => tester
+        .widget<EditableText>(
+          find.descendant(of: _field(label), matching: find.byType(EditableText)),
+        )
+        .controller;
+
+    expect(controller('Teléfono o correo electrónico').text, login);
+    expect(controller('Contraseña').text, login.isEmpty ? '' : password);
+    if (login.isNotEmpty && password.isNotEmpty) {
+      await _tap(tester, find.text('Iniciar sesión'));
+      expect(access.calls, 1);
+      expect(access.identifier, login);
+      expect(access.password, password);
+      access.response.complete(AccessResult.preview);
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _openForm(tester, register: true);
+    expect(controller('Correo electrónico').text, isEmpty);
+    expect(controller('Contraseña').text, isEmpty);
+  });
+
   for (final (name, start) in [
     ('normal', app.main),
     ('de desarrollo', dev.main),

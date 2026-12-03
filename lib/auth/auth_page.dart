@@ -34,11 +34,18 @@ class AuthPage extends StatefulWidget {
 }
 
 class _AuthPageState extends State<AuthPage> {
+  static const _demoLogin = String.fromEnvironment('OVI_DEMO_RANCH_LOGIN');
+  static const _demoPassword = String.fromEnvironment('OVI_DEMO_RANCH_PASSWORD');
+
   final _form = GlobalKey<FormState>();
   final _name = TextEditingController();
-  final _identifier = TextEditingController();
+  late final _identifier = TextEditingController(
+    text: widget.register ? '' : _demoLogin,
+  );
   final _phone = TextEditingController();
-  final _password = TextEditingController();
+  late final _password = TextEditingController(
+    text: widget.register || _demoLogin.isEmpty ? '' : _demoPassword,
+  );
   bool _hidePassword = true;
   bool _loading = false;
   String? _message;
