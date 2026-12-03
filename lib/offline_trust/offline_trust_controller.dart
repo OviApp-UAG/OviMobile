@@ -104,6 +104,15 @@ final class OfflineTrustController extends ChangeNotifier {
   /// se conserva), o `null`.
   AccessHold? get hold => _view(_active?.accountId ?? _displayAccount)?.hold;
 
+  /// A live profile cannot override a device or account hold. An unreadable
+  /// revocation ledger must be retried before opening the online workspace.
+  Future<bool> allowsOnlineAccount(String accountId) async {
+    if (!isActive) return true;
+    if (!_accountActive(accountId)) return false;
+    final ledger = await _ledgerOf(accountId);
+    return _accountActive(accountId) && ledger != null && hold == null;
+  }
+
   /// Ranchos retirados de la cuenta **en sesión**. Sin sesión no se informa
   /// nada de ellos: ni cuántos son ni cuántas capturas esperan.
   List<RevocationRecord> get records =>

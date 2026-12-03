@@ -2,6 +2,7 @@
 library;
 
 import '../../api/user_messages.dart';
+import '../animals/animal_fields.dart' show CalendarDate;
 
 enum FinanceType { income, expense }
 
@@ -15,13 +16,12 @@ enum FinanceCategory {
   otherIncome('OTHER_INCOME', 'Otros ingresos', FinanceType.income),
   feed('FEED', 'Alimentación', FinanceType.expense),
   animalPurchase('ANIMAL_PURCHASE', 'Compra de animales', FinanceType.expense),
-  health('HEALTH', 'Medicamentos y sanidad', FinanceType.expense),
+  health('MEDICINE_HEALTH', 'Medicamentos y sanidad', FinanceType.expense),
   labor('LABOR', 'Mano de obra', FinanceType.expense),
   transport('TRANSPORT', 'Transporte', FinanceType.expense),
   maintenance('MAINTENANCE', 'Mantenimiento', FinanceType.expense),
   servicesExpense('SERVICES', 'Servicios', FinanceType.expense),
-  equipment('EQUIPMENT', 'Inversión y equipo', FinanceType.expense),
-  otherExpense('OTHER_EXPENSE', 'Otros egresos', FinanceType.expense);
+  equipment('INVESTMENT_EQUIPMENT', 'Inversión y equipo', FinanceType.expense);
 
   const FinanceCategory(this.code, this.label, this.type);
   final String code;
@@ -53,6 +53,9 @@ final class FinanceEntry {
     this.reference,
     this.receiptId,
     this.originSaleId,
+    this.periodId,
+    this.version,
+    this.isAdjustment = false,
     this.isProposal = false,
     this.allocations = const [],
   });
@@ -71,6 +74,9 @@ final class FinanceEntry {
   final String? reference;
   final String? receiptId;
   final String? originSaleId;
+  final String? periodId;
+  final int? version;
+  final bool isAdjustment;
   final bool isProposal;
   final List<FinanceAllocation> allocations;
 
@@ -133,8 +139,11 @@ final class FinanceEntry {
         if (amount == null) continue;
         allocations.add(
           FinanceAllocation(
-            label:
-                '${member['animal_id'] ?? member['lote_id'] ?? 'Asignación'}',
+            label: member['animal_id'] != null
+                ? 'Asignación por ovino'
+                : member['lote_id'] != null
+                ? 'Asignación por lote'
+                : 'Asignación',
             amountMxn: amount,
           ),
         );
@@ -152,13 +161,27 @@ final class FinanceEntry {
       outstandingAmountMxn: outstanding,
       paymentState: state,
       paymentDate: paymentDate,
-      reference:
-          value['contraparte'] as String? ?? value['referencia'] as String?,
+      reference: switch (value['contraparte']) {
+        {'nombre': final String name} => name,
+        final String legacy => legacy,
+        _ => value['referencia'] as String?,
+      },
       receiptId: value['comprobante_id'] as String?,
       originSaleId:
           value['origin_sale_id'] as String? ?? value['movement_id'] as String?,
+      periodId: switch (value['period_id']) {
+        final String id => id,
+        _ => null,
+      },
+      version: switch (value['version']) {
+        final int version when version > 0 => version,
+        _ => null,
+      },
+      isAdjustment: value['adjusts_entry_id'] != null,
       isProposal:
-          value['source'] == 'SALE_PROPOSAL' || value['es_propuesta'] == true,
+          value['is_proposal'] == true ||
+          value['source'] == 'SALE_PROPOSAL' ||
+          value['es_propuesta'] == true,
       allocations: allocations,
     );
   }
@@ -193,6 +216,9 @@ final class FinanceCashReport {
 
   static FinanceCashReport? tryParse(Object? value) {
     if (value is! Map<String, Object?>) return null;
+    if (value.containsKey('result_type')) {
+      return _parseCashFlow(value);
+    }
     final period = value['periodo'] ?? value['period'];
     final scope = value['alcance'] ?? value['scope'];
     final balance = _number(value['saldo_caja_mxn'] ?? value['saldo_mxn']);
@@ -226,6 +252,43 @@ final class FinanceCashReport {
       pendingCommitmentsMxn: _number(value['compromisos_pendientes_mxn']) ?? 0,
     );
   }
+
+  static FinanceCashReport? _parseCashFlow(Map<String, Object?> value) {
+    final from = CalendarDate.tryParse(value['fecha_desde']);
+    final to = CalendarDate.tryParse(value['fecha_hasta']);
+    final income = _number(value['cobros_confirmados_mxn']);
+    final expenses = _number(value['pagos_confirmados_total_mxn']);
+    final balance = _number(value['saldo_caja_mxn']);
+    final investments = _number(value['pagos_inversion_confirmados_mxn']);
+    final operatingExpenses = _number(
+      value['pagos_operativos_confirmados_mxn'],
+    );
+    final commitments = _number(value['compromisos_por_pagar_mxn']);
+    if (value['result_type'] != 'CASH_FLOW_ONLY' ||
+        value['is_net_profit'] != false ||
+        value['moneda'] != 'MXN' ||
+        from == null ||
+        to == null ||
+        to.isBefore(from) ||
+        income == null ||
+        expenses == null ||
+        balance == null ||
+        investments == null ||
+        operatingExpenses == null ||
+        commitments == null) {
+      return null;
+    }
+    return FinanceCashReport(
+      period: '${from.toWire()} a ${to.toWire()}',
+      scope: 'Rancho',
+      incomeCollectedMxn: income,
+      expensesPaidMxn: expenses,
+      availableBalanceMxn: balance,
+      investmentMxn: investments,
+      operatingExpensesMxn: operatingExpenses,
+      pendingCommitmentsMxn: commitments,
+    );
+  }
 }
 
 final class FinancePeriod {
@@ -239,6 +302,13 @@ final class FinancePeriod {
   final String period;
   final String status;
   final int version;
+  String get statusLabel => switch (status) {
+    'DRAFT' => 'Borrador',
+    'OPEN' => 'Abierto',
+    'PREPARED' => 'Preparado',
+    'CLOSED' => 'Cerrado',
+    _ => 'Estado pendiente de consultar',
+  };
   static FinancePeriod? tryParse(Object? value) {
     if (value is! Map<String, Object?> ||
         value['id'] is! String ||
@@ -300,7 +370,10 @@ final class FinanceCapabilities {
 
 double? _number(Object? value) => switch (value) {
   num n when n.isFinite => n.toDouble(),
-  String s => double.tryParse(s),
+  String s => switch (double.tryParse(s)) {
+    final n? when n.isFinite => n,
+    _ => null,
+  },
   _ => null,
 };
 
@@ -335,6 +408,10 @@ final class FinanceEntryDraft {
     }
     if (description.trim().isEmpty) {
       return 'Escribe una descripción.';
+    }
+    final counterpartyLength = reference?.trim().runes.length ?? 0;
+    if (counterpartyLength == 1 || counterpartyLength > 120) {
+      return 'Escribe una contraparte de 2 a 120 caracteres.';
     }
     if (!amountMxn.isFinite ||
         amountMxn <= 0 ||
@@ -388,6 +465,7 @@ final class FinanceSaveAccepted extends FinanceSaveResult {
 }
 
 final class FinanceSaveFailed extends FinanceSaveResult {
-  const FinanceSaveFailed(this.failure);
+  const FinanceSaveFailed(this.failure, {this.outcomeUnknown = true});
   final FinanceFailed failure;
+  final bool outcomeUnknown;
 }

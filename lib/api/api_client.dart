@@ -181,6 +181,7 @@ class ApiClient {
     String relativePath, {
     required Map<String, String> fields,
     required List<int> bytes,
+    String filename = 'evidencia',
     bool Function()? canSend,
     void Function()? onDispatch,
   }) {
@@ -188,7 +189,7 @@ class ApiClient {
       ..followRedirects = false
       ..fields.addAll(fields)
       ..files.add(
-        http.MultipartFile.fromBytes('file', bytes, filename: 'evidencia'),
+        http.MultipartFile.fromBytes('file', bytes, filename: filename),
       );
     return _send<ApiResult>(
       request,

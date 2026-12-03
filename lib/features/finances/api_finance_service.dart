@@ -118,14 +118,7 @@ final class ApiFinanceService implements FinanceService {
     required FinancePeriod period,
     required String reason,
     required String operationId,
-  }) => _periodAction(
-    ranchId,
-    period,
-    'prepare',
-    reason,
-    operationId,
-    includeVersion: false,
-  );
+  }) => _periodAction(ranchId, period, 'prepare', reason, operationId);
 
   @override
   Future<FinanceOperationResult> closePeriod({
@@ -133,14 +126,7 @@ final class ApiFinanceService implements FinanceService {
     required FinancePeriod period,
     required String reason,
     required String operationId,
-  }) => _periodAction(
-    ranchId,
-    period,
-    'close',
-    reason,
-    operationId,
-    includeVersion: true,
-  );
+  }) => _periodAction(ranchId, period, 'close', reason, operationId);
 
   @override
   Future<FinanceOperationResult> reopenPeriod({
@@ -148,28 +134,20 @@ final class ApiFinanceService implements FinanceService {
     required FinancePeriod period,
     required String reason,
     required String operationId,
-  }) => _periodAction(
-    ranchId,
-    period,
-    'reopen',
-    reason,
-    operationId,
-    includeVersion: true,
-  );
+  }) => _periodAction(ranchId, period, 'reopen', reason, operationId);
 
   Future<FinanceOperationResult> _periodAction(
     String ranchId,
     FinancePeriod period,
     String action,
     String reason,
-    String operationId, {
-    required bool includeVersion,
-  }) async {
+    String operationId,
+  ) async {
     final result = await _client.post(
       '${_periods(ranchId)}${period.id}/$action/',
       body: {
         'operation_id': operationId,
-        if (includeVersion) 'base_version': period.version,
+        'base_version': period.version,
         'motivo': reason.trim(),
       },
     );
@@ -183,32 +161,26 @@ final class ApiFinanceService implements FinanceService {
 
   @override
   Future<FinanceOperationResult> compensatingAdjustment({
-    required String ranchId,
-    required FinancePeriod period,
-    required String entryId,
-    required FinanceEntryDraft draft,
+    required FinanceEntry entry,
+    required double amountMxn,
     required String reason,
     required String operationId,
   }) async {
-    final validation = draft.validate();
-    if (validation != null) {
-      return FinanceOperationResult(succeeded: false, message: validation);
+    final version = entry.version;
+    if (version == null || entry.isAdjustment) {
+      return const FinanceOperationResult(
+        succeeded: false,
+        message:
+            'Actualiza el movimiento original antes de registrar el ajuste.',
+      );
     }
     final result = await _client.post(
-      '${_entries(ranchId)}$entryId/adjustments/',
+      '${_entries(entry.ranchId)}${entry.id}/adjustments/',
       body: {
         'operation_id': operationId,
-        'financial_period_id': period.id,
+        'base_version': version,
         'motivo': reason.trim(),
-        'fecha_hecho': _date(draft.eventDate),
-        'tipo': draft.type == FinanceType.income ? 'INCOME' : 'EXPENSE',
-        'categoria_codigo': draft.category.code,
-        'descripcion': draft.description.trim(),
-        'importe_mxn': draft.amountMxn,
-        'estado_pago': draft.status == FinancePaymentState.paid
-            ? 'PAID'
-            : 'PENDING',
-        if (draft.paymentDate != null) 'fecha_pago': _date(draft.paymentDate!),
+        'importe_mxn': amountMxn,
       },
     );
     return result is ApiSuccess
@@ -234,6 +206,7 @@ final class ApiFinanceService implements FinanceService {
             action: 'Revisa los datos e intenta de nuevo.',
           ),
         ),
+        outcomeUnknown: false,
       );
     }
     final body = <String, Object?>{
@@ -249,7 +222,7 @@ final class ApiFinanceService implements FinanceService {
       if (draft.status == FinancePaymentState.paid)
         'fecha_pago': _date(draft.paymentDate!),
       if (draft.reference?.trim().isNotEmpty == true)
-        'contraparte': draft.reference!.trim(),
+        'contraparte': {'nombre': draft.reference!.trim()},
       if (draft.receiptId?.trim().isNotEmpty == true)
         'comprobante_id': draft.receiptId!.trim(),
       if (draft.originSaleId != null) 'movement_id': draft.originSaleId,
@@ -262,7 +235,6 @@ final class ApiFinanceService implements FinanceService {
     required FinanceEntry entry,
     required DateTime paymentDate,
     required double amountMxn,
-    String? reference,
     String? receiptId,
     required String operationId,
   }) async {
@@ -278,14 +250,13 @@ final class ApiFinanceService implements FinanceService {
             action: 'Revisa el importe antes de continuar.',
           ),
         ),
+        outcomeUnknown: false,
       );
     }
     final body = <String, Object?>{
       'operation_id': operationId,
-      'client_operation_id': operationId,
       'fecha_pago': _date(paymentDate),
       'importe_mxn': amountMxn,
-      if (reference?.trim().isNotEmpty == true) 'referencia': reference!.trim(),
       if (receiptId?.trim().isNotEmpty == true)
         'comprobante_id': receiptId!.trim(),
     };
@@ -333,7 +304,14 @@ final class ApiFinanceService implements FinanceService {
         ),
       );
     }
-    return FinanceSaveFailed(_failed(result));
+    final definitelyRejected =
+        result is ApiNormalizedError &&
+        const {400, 403, 404, 409, 422}.contains(result.statusCode) &&
+        result.code != 'IDEMPOTENCY_CONFLICT';
+    return FinanceSaveFailed(
+      _failed(result),
+      outcomeUnknown: !definitelyRejected,
+    );
   }
 
   @override

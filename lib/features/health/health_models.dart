@@ -122,6 +122,78 @@ final class CaptureAnimal {
   final String folio;
 }
 
+/// Aplicación sanitaria ya registrada por OviAPI y consultada con
+/// `GET A/treatments/`. No conserva identificadores internos para mostrarlos.
+final class HealthTreatmentRecord {
+  const HealthTreatmentRecord({
+    required this.effectiveDate,
+    required this.productName,
+    required this.quantity,
+    required this.unit,
+    required this.route,
+    required this.reason,
+    this.nextDate,
+    this.withdrawalMeatDays,
+    this.withdrawalMilkDays,
+  });
+
+  final CalendarDate effectiveDate;
+  final String productName;
+  final String quantity;
+  final String unit;
+  final String route;
+  final String reason;
+  final CalendarDate? nextDate;
+  final int? withdrawalMeatDays;
+  final int? withdrawalMilkDays;
+
+  static HealthTreatmentRecord? tryParse(Object? value) {
+    if (value is! Map<String, Object?>) return null;
+    final date = CalendarDate.tryParse(value['fecha_efectiva']);
+    final name = value['producto_nombre'];
+    final rawQuantity = value['cantidad'];
+    final quantity = rawQuantity is num
+        ? rawQuantity.toString()
+        : rawQuantity is String
+        ? rawQuantity.trim()
+        : null;
+    final parsedQuantity = quantity == null ? null : double.tryParse(quantity);
+    final unit = value['unidad'];
+    final route = value['via'];
+    final reason = value['motivo'];
+    final nextDate = value['proxima_fecha'];
+    final meat = value['retiro_carne_dias'];
+    final milk = value['retiro_leche_dias'];
+    if (date == null ||
+        name is! String ||
+        name.trim().isEmpty ||
+        quantity == null ||
+        parsedQuantity == null ||
+        !parsedQuantity.isFinite ||
+        parsedQuantity <= 0 ||
+        unit is! String ||
+        unit.isEmpty ||
+        route is! String ||
+        reason is! String ||
+        (nextDate != null && CalendarDate.tryParse(nextDate) == null) ||
+        (meat != null && meat is! int) ||
+        (milk != null && milk is! int)) {
+      return null;
+    }
+    return HealthTreatmentRecord(
+      effectiveDate: date,
+      productName: name.trim(),
+      quantity: quantity,
+      unit: unit,
+      route: route,
+      reason: reason,
+      nextDate: nextDate == null ? null : CalendarDate.tryParse(nextDate),
+      withdrawalMeatDays: meat as int?,
+      withdrawalMilkDays: milk as int?,
+    );
+  }
+}
+
 /// Animal que se dejó fuera de un lote, con su motivo.
 final class CaptureExclusion {
   const CaptureExclusion({required this.animal, required this.reason});

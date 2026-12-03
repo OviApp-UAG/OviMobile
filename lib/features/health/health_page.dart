@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../session/session_controller.dart';
 import '../../session/session_models.dart';
 import '../../ui/status_views.dart';
+import '../animals/animal_models.dart';
 import '../animals/animal_service.dart';
 import 'health_capture_page.dart';
 import 'health_grants.dart';
@@ -38,16 +39,22 @@ const String healthPendingEntryLabel = 'Ver capturas de sanidad pendientes';
 /// sea cual sea su perfil, o si esta cuenta conserva en este rancho capturas
 /// sin resolver: perder la concesión no las esconde (reglas 4.4).
 class HealthEntryButton extends StatelessWidget {
-  const HealthEntryButton({super.key});
+  const HealthEntryButton({super.key, this.animal});
+
+  final AnimalRecord? animal;
 
   @override
   Widget build(BuildContext context) {
+    final captures = PendingHealthCapturesScope.maybeOf(context);
+    if (captures == null && HealthServiceScope.maybeOf(context) == null) {
+      return const SizedBox.shrink();
+    }
     final session = SessionScope.of(context).state;
     if (session is! ActiveSession) return const SizedBox.shrink();
     final membership = session.activeMembership;
     if (membership == null) return const SizedBox.shrink();
-    final captures = PendingHealthCapturesScope.maybeOf(context);
     final canCapture = membership.permissions.contains(healthCapturePermission);
+    final canRead = membership.permissions.contains(healthReadPermission);
     final unresolved =
         captures != null &&
         (captures
@@ -56,25 +63,40 @@ class HealthEntryButton extends StatelessWidget {
             captures
                 .closedFor(session.account.id, membership.ranch.id)
                 .isNotEmpty);
-    if (!canCapture && !unresolved) return const SizedBox.shrink();
+    if (!canCapture && !unresolved && (animal == null || !canRead)) {
+      return const SizedBox.shrink();
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: OutlinedButton.icon(
         onPressed: () => Navigator.of(context).push<void>(
-          MaterialPageRoute<void>(builder: (_) => const HealthPage()),
+          MaterialPageRoute<void>(
+            builder: (_) => HealthPage(
+              initialAnimal: animal == null
+                  ? null
+                  : CaptureAnimal(id: animal!.id, folio: animal!.folio),
+            ),
+          ),
         ),
         icon: const Icon(Icons.vaccines_outlined),
-        label: Text(canCapture ? healthEntryLabel : healthPendingEntryLabel),
+        label: Text(
+          canCapture
+              ? healthEntryLabel
+              : unresolved
+              ? healthPendingEntryLabel
+              : 'Ver historial sanitario',
+        ),
       ),
     );
   }
 }
 
 class HealthPage extends StatelessWidget {
-  const HealthPage({super.key, this.today});
+  const HealthPage({super.key, this.today, this.initialAnimal});
 
   /// Reloj para las pruebas; por omisión, el del teléfono.
   final DateTime Function()? today;
+  final CaptureAnimal? initialAnimal;
 
   @override
   Widget build(BuildContext context) {
@@ -117,6 +139,7 @@ class HealthPage extends StatelessWidget {
             animals: animals,
             captures: captures,
             today: today,
+            initialAnimal: initialAnimal,
           );
         }
     }
@@ -145,6 +168,7 @@ class _HealthView extends StatefulWidget {
     required this.animals,
     required this.captures,
     required this.today,
+    required this.initialAnimal,
   });
 
   final Account account;
@@ -153,6 +177,7 @@ class _HealthView extends StatefulWidget {
   final AnimalService animals;
   final PendingHealthCaptures captures;
   final DateTime Function()? today;
+  final CaptureAnimal? initialAnimal;
 
   @override
   State<_HealthView> createState() => _HealthViewState();
@@ -160,8 +185,34 @@ class _HealthView extends StatefulWidget {
 
 class _HealthViewState extends State<_HealthView> {
   _Notice? _notice;
+  late final bool _canReadAnimalHistory = widget.membership.permissions
+      .contains(healthReadPermission);
+  late bool _loadingHistory =
+      widget.initialAnimal != null && _canReadAnimalHistory;
+  HealthTreatmentsResult? _history;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_loadingHistory) unawaited(_loadAnimalHistory());
+  }
 
   String get _ranchId => widget.membership.ranch.id;
+
+  Future<void> _loadAnimalHistory() async {
+    final animal = widget.initialAnimal;
+    if (animal == null || !_canReadAnimalHistory) return;
+    setState(() => _loadingHistory = true);
+    final result = await widget.service.listTreatments(
+      ranchId: _ranchId,
+      animalId: animal.id,
+    );
+    if (!mounted) return;
+    setState(() {
+      _loadingHistory = false;
+      _history = result;
+    });
+  }
 
   Future<void> _openCapture(HealthCaptureKind kind) async {
     final outcome = await Navigator.of(context).push<HealthCaptureOutcome>(
@@ -174,11 +225,21 @@ class _HealthViewState extends State<_HealthView> {
           animals: widget.animals,
           captures: widget.captures,
           today: widget.today,
+          initialAnimal: kind == HealthCaptureKind.individual
+              ? widget.initialAnimal
+              : null,
         ),
       ),
     );
     if (outcome != null && mounted) {
       setState(() => _notice = _describe(outcome.capture, outcome.result));
+      final initial = widget.initialAnimal;
+      final captured = outcome.capture.animal;
+      if (outcome.result is HealthCaptureAccepted &&
+          initial != null &&
+          captured?.id.toLowerCase() == initial.id.toLowerCase()) {
+        unawaited(_loadAnimalHistory());
+      }
     }
   }
 
@@ -393,7 +454,9 @@ class _HealthViewState extends State<_HealthView> {
               const SizedBox(height: 16),
             ],
             SectionHeading(
-              'Sanidad de ${widget.membership.ranch.name}',
+              widget.initialAnimal == null
+                  ? 'Sanidad de ${widget.membership.ranch.name}'
+                  : 'Sanidad · ${widget.initialAnimal!.folio}',
               large: true,
             ),
             const SizedBox(height: 8),
@@ -429,9 +492,87 @@ class _HealthViewState extends State<_HealthView> {
                 label: const Text('Aplicación por lote'),
               ),
             ],
+            if (widget.initialAnimal != null) ...[
+              const SizedBox(height: 24),
+              ..._animalHistory(),
+            ],
           ],
         );
       },
     );
+  }
+
+  List<Widget> _animalHistory() {
+    if (!_canReadAnimalHistory) {
+      return const [
+        StatusPanel(
+          kind: StatusKind.info,
+          title: 'Historial sanitario no disponible para este vínculo.',
+          message: 'Puedes capturar una aplicación si tienes ese permiso.',
+        ),
+      ];
+    }
+    if (_loadingHistory) {
+      return const [LoadingView(label: 'Consultando el historial sanitario…')];
+    }
+    return switch (_history) {
+      null => const [],
+      HealthTreatmentsLoaded(:final records) when records.isEmpty => const [
+        StatusPanel(
+          kind: StatusKind.empty,
+          title: 'Sin aplicaciones registradas.',
+          message: 'Las aplicaciones de este animal aparecerán aquí.',
+        ),
+      ],
+      HealthTreatmentsLoaded(:final records) => [
+        const SectionHeading('Aplicaciones registradas'),
+        const SizedBox(height: 8),
+        for (final record in records)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              '${record.productName} · ${record.quantity} ${record.unit}',
+            ),
+            subtitle: Text(
+              '${record.effectiveDate.toWire()} · ${record.route}\n'
+              'Motivo: ${record.reason}'
+              '${record.nextDate == null ? '' : '\nPróxima aplicación: ${record.nextDate!.toWire()}'}'
+              '\n${_withdrawalText(record)}',
+            ),
+            isThreeLine: true,
+          ),
+      ],
+      HealthTreatmentsWithheld() => const [
+        StatusPanel(
+          kind: StatusKind.info,
+          title: 'No tienes permiso para consultar este historial.',
+          message:
+              'Si necesitas consultarlo, pide al dueño del rancho que revise '
+              'tu acceso.',
+        ),
+      ],
+      HealthTreatmentsFailed(:final message, :final supportReference) => [
+        StatusPanel(
+          kind: StatusKind.error,
+          title: message.title,
+          message: message.action,
+          supportReference: supportReference,
+          actionLabel: 'Reintentar',
+          actionIcon: Icons.refresh,
+          onAction: _loadAnimalHistory,
+          liveRegion: true,
+        ),
+      ],
+    };
+  }
+
+  static String _withdrawalText(HealthTreatmentRecord record) {
+    if (record.withdrawalMeatDays == null &&
+        record.withdrawalMilkDays == null) {
+      return 'Retiro no verificado.';
+    }
+    return 'Retiro: carne '
+        '${record.withdrawalMeatDays?.toString() ?? 'no verificado'} días; '
+        'leche ${record.withdrawalMilkDays?.toString() ?? 'no verificado'} días.';
   }
 }

@@ -69,11 +69,10 @@ void main() {
       find.descendant(of: tileOf(operationId), matching: find.text(text));
 
   Future<void> scrollTo(WidgetTester tester, Finder finder) async {
-    await tester.scrollUntilVisible(
-      finder,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
+    final scrollable = find.byType(Scrollable).first;
+    tester.state<ScrollableState>(scrollable).position.jumpTo(0);
+    await tester.pump();
+    await tester.scrollUntilVisible(finder, 200, scrollable: scrollable);
     await tester.pumpAndSettle();
   }
 

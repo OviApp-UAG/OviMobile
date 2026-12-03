@@ -59,6 +59,83 @@ void main() {
     ),
   );
 
+  testWidgets('el acceso en línea requiere perfil vigente y desbloqueo local', (
+    tester,
+  ) async {
+    final verification = Completer<bool>();
+    var checks = 0;
+    final gate = MaterialApp(
+      home: SessionProtectionGate.online(
+        controller: controller,
+        policy: OfflineAccessPolicy(clock),
+        identity: _identity,
+        serverUnavailable: false,
+        verifyOnline: () async =>
+            ++checks == 1 ? await verification.future : false,
+        contentBuilder: (_) => const Text('Sanidad en línea'),
+      ),
+    );
+    await tester.pumpWidget(gate);
+    expect(find.text('Desbloquear'), findsNothing);
+    verification.complete(true);
+    await tester.pump();
+    expect(find.text('Sanidad en línea'), findsNothing);
+    await tester.tap(find.text('Desbloquear'));
+    await tester.pump();
+    expect(find.text('Sanidad en línea'), findsOneWidget);
+    clock.elapsed = const Duration(minutes: 1);
+    await tester.pump(clock.elapsed);
+    await tester.pump();
+    expect(find.text('Sanidad en línea', skipOffstage: false), findsNothing);
+    expect(controller.isLocked, isTrue);
+    expect(find.text('Reconectar'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'al volver del selector Android conserva el formulario oculto hasta revalidar y desbloquear',
+    (tester) async {
+      final revalidation = Completer<bool>();
+      var checks = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionProtectionGate.online(
+            controller: controller,
+            policy: OfflineAccessPolicy(clock),
+            identity: _identity,
+            serverUnavailable: false,
+            verifyOnline: () async =>
+                ++checks == 1 || await revalidation.future,
+            contentBuilder: (_) => const Scaffold(body: TextField()),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Desbloquear'));
+      await tester.pump();
+      await tester.enterText(find.byType(TextField), 'observación previa');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(find.text('observación previa'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(find.text('observación previa'), findsNothing);
+      expect(find.text('Desbloquear'), findsNothing);
+      revalidation.complete(true);
+      await tester.pump();
+      expect(find.text('observación previa'), findsNothing);
+      await tester.tap(find.text('Desbloquear'));
+      await tester.pump();
+      expect(find.text('observación previa'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.lock();
+    },
+  );
+
   testWidgets(
     'waits for initial unlock and retains hidden content on later locks',
     (tester) async {
@@ -141,7 +218,7 @@ void main() {
       await tester.pumpWidget(app(metadata: authorization));
       expect(find.text('Sesión bloqueada'), findsOneWidget);
       expect(
-        find.text('El desbloqueo local no está disponible.'),
+        find.textContaining('desbloqueo de pantalla compatible'),
         findsOneWidget,
       );
       expect(find.text('Desbloquear'), findsNothing);

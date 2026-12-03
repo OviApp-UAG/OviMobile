@@ -26,17 +26,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Crea tu cuenta'), findsOneWidget);
       expect(find.textContaining('Modo de prueba'), findsNothing);
-      await _tap(tester, find.text('Continuar'));
-      await tester.pumpAndSettle();
-      expect(find.text('Escribe tu nombre.'), findsOneWidget);
-
-      await _enter(tester, 'Nombre', 'Usuario de prueba');
-      await _enter(tester, 'Correo electrónico', 'cuenta@example.invalid');
-      await _enter(tester, 'Teléfono', '+12025550123');
-      await _enter(tester, 'Contraseña', 'frase de acceso ficticia');
-      await _tap(tester, find.text('Continuar'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Tu cuenta no se ha creado'), findsOneWidget);
+      expect(
+        find.textContaining('El registro necesita una conexión'),
+        findsOneWidget,
+      );
+      expect(find.byType(TextFormField), findsNothing);
       expect(find.byType(VerificationPage), findsNothing);
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
@@ -432,6 +426,7 @@ class _PendingRegistration extends PreviewAuthServices {
     required String email,
     required String phone,
     required String password,
+    String? acceptedNoticeVersion,
   }) async {
     calls++;
     this.password = password;

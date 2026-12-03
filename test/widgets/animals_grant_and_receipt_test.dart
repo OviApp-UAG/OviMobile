@@ -221,10 +221,7 @@ void main() {
       await _pump(tester, service: service);
       await _openRegisterForm(tester);
       expect(find.text(ownerReferenceWithheldTitle), findsOneWidget);
-      expect(
-        find.text('Referencia para soporte: req-ficticia-rancho'),
-        findsOneWidget,
-      );
+      expect(find.text('Copiar referencia para soporte'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
       expect(registerSubmit(), findsNothing);
       expect(service.registerCalls, isEmpty);
@@ -443,10 +440,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('No se envió nada de nuevo'), findsOneWidget);
-      expect(
-        find.text('Referencia para soporte: req-ficticia-acuse'),
-        findsOneWidget,
-      );
+      expect(find.text('Copiar referencia para soporte'), findsOneWidget);
       expect(find.textContaining('no se registró'), findsNothing);
       expect(find.byType(TextField), findsNothing);
       expect(find.text(animalRetrySubmitLabel), findsOneWidget);

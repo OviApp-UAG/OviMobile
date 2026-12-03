@@ -448,7 +448,13 @@ void main() {
       final service = serviceFor(
         (_) => success(
           [
-            invitationData(extra: {'status': 'ACCEPTED'}),
+            invitationData(
+              extra: {'status': 'ACCEPTED', 'ranch_name': 'Las Lomas'},
+            ),
+            {
+              'association_id': _ranchId,
+              'association_name': 'Asociación de prueba',
+            },
           ],
           200,
           meta: pagination(),
@@ -458,6 +464,7 @@ void main() {
           await service.listOwnInvitations()
               as PeopleListLoaded<RanchInvitation>;
       expect(result.items.single.status, InvitationStatus.accepted);
+      expect(result.items.single.ranchName, 'Las Lomas');
       expect(result.hasNext, isFalse);
     });
 

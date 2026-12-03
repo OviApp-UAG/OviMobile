@@ -89,15 +89,21 @@ final class ApiPeopleService implements PeopleService {
   @override
   Future<PeopleListResult<RanchInvitation>> listOwnInvitations({
     int page = 1,
-  }) => _list(ownInvitationsPath, page, RanchInvitation.tryParse);
+  }) => _list(
+    ownInvitationsPath,
+    page,
+    RanchInvitation.tryParse,
+    ranchInbox: true,
+  );
 
   /// Lee una página (ADR-003) con `page` y `page_size` explícitos y sin
   /// filtros: el orden es el predeterminado del contrato.
   Future<PeopleListResult<T>> _list<T>(
     String path,
     int page,
-    T? Function(Object?) parse,
-  ) async {
+    T? Function(Object?) parse, {
+    bool ranchInbox = false,
+  }) async {
     if (page < 1) {
       throw ArgumentError.value(page, 'page', 'Debe ser ≥ 1 (ADR-003).');
     }
@@ -105,12 +111,13 @@ final class ApiPeopleService implements PeopleService {
     switch (result) {
       case ApiSuccess(statusCode: 200, :final data, :final meta):
         final pagination = RanchPagination.tryParse(meta['pagination']);
-        final items = _readList(data, parse);
+        final items = _readList(data, parse, ranchInbox: ranchInbox);
         if (pagination == null ||
             items == null ||
             pagination.page != page ||
             pagination.pageSize != maxPageSize ||
-            items.length > maxPageSize) {
+            data is! List ||
+            data.length > maxPageSize) {
           return PeopleReadFailed(
             message: _unrecognizedResponse,
             supportReference: result.requestId,
@@ -318,10 +325,18 @@ final class ApiPeopleService implements PeopleService {
         supportReference: failure.requestId,
       );
 
-  static List<T>? _readList<T>(Object? data, T? Function(Object?) parse) {
+  static List<T>? _readList<T>(
+    Object? data,
+    T? Function(Object?) parse, {
+    required bool ranchInbox,
+  }) {
     if (data is! List<Object?>) return null;
     final items = <T>[];
     for (final raw in data) {
+      // La bandeja de la API también incluye asignaciones institucionales.
+      if (ranchInbox && raw is Map && raw.containsKey('association_id')) {
+        continue;
+      }
       final item = parse(raw);
       if (item == null) {
         // Un elemento fuera de contrato invalida la página: no se ocultan

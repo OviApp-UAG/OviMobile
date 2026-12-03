@@ -1,6 +1,87 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../session/session_controller.dart';
 import 'auth_services.dart';
+import 'membership_refresh_scope.dart';
+
+class AccountVerificationButton extends StatefulWidget {
+  const AccountVerificationButton({super.key, required this.session});
+
+  final ActiveSession session;
+
+  @override
+  State<AccountVerificationButton> createState() =>
+      _AccountVerificationButtonState();
+}
+
+class _AccountVerificationButtonState extends State<AccountVerificationButton> {
+  bool _busy = false;
+  String? _message;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = MembershipRefreshScope.maybeRead(context);
+    if (scope == null ||
+        scope.loadContacts == null ||
+        scope.refreshContacts == null) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _open(scope),
+          icon: const Icon(Icons.verified_user_outlined),
+          label: const Text('Verificar mis datos de contacto'),
+        ),
+        if (_message case final message?)
+          Semantics(liveRegion: true, child: Text(message)),
+      ],
+    );
+  }
+
+  Future<void> _open(MembershipRefreshScope scope) async {
+    final session = widget.session;
+    final controller = SessionScope.of(context);
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final contacts = await scope.loadContacts!(session);
+      if (!mounted || !identical(controller.state, session)) return;
+      if (contacts == null) {
+        setState(
+          () => _message = 'No pudimos consultar tus datos. Revisa tu conexión e inténtalo de nuevo.',
+        );
+        return;
+      }
+      var verified = false;
+      if (contacts.email != null || contacts.phone != null) {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => VerificationPage(
+              email: contacts.email,
+              phone: contacts.phone,
+              service: contacts.service,
+              onVerified: () => verified = true,
+            ),
+          ),
+        );
+        if (!verified) return;
+      }
+      if (!identical(controller.state, session)) return;
+      final refreshed = await scope.refreshContacts!(session);
+      if (mounted && !refreshed && identical(controller.state, session)) {
+        setState(
+          () => _message = 'No pudimos actualizar tu cuenta. Vuelve a tocar «Verificar mis datos de contacto».',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+}
 
 class VerificationPage extends StatelessWidget {
   const VerificationPage({
@@ -8,11 +89,13 @@ class VerificationPage extends StatelessWidget {
     required this.email,
     required this.phone,
     required this.service,
+    this.onVerified,
   });
 
-  final String email;
-  final String phone;
+  final String? email;
+  final String? phone;
   final ContactVerificationService service;
+  final VoidCallback? onVerified;
 
   @override
   Widget build(BuildContext context) {
@@ -24,21 +107,27 @@ class VerificationPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Solicita un código para verificar tu correo y otro para verificar tu teléfono.',
+              Text(
+                email != null && phone != null
+                    ? 'Solicita un código para verificar tu correo y otro para verificar tu teléfono.'
+                    : 'Solicita un código para confirmar tus datos de contacto.',
               ),
               const SizedBox(height: 16),
-              _ContactForm(
-                channel: ContactChannel.email,
-                contact: email,
-                service: service,
-              ),
-              const SizedBox(height: 24),
-              _ContactForm(
-                channel: ContactChannel.phone,
-                contact: phone,
-                service: service,
-              ),
+              if (email case final email?)
+                _ContactForm(
+                  channel: ContactChannel.email,
+                  contact: email,
+                  service: service,
+                  onVerified: onVerified,
+                ),
+              if (email != null && phone != null) const SizedBox(height: 24),
+              if (phone case final phone?)
+                _ContactForm(
+                  channel: ContactChannel.phone,
+                  contact: phone,
+                  service: service,
+                  onVerified: onVerified,
+                ),
             ],
           ),
         ),
@@ -52,11 +141,13 @@ class _ContactForm extends StatefulWidget {
     required this.channel,
     required this.contact,
     required this.service,
+    required this.onVerified,
   });
 
   final ContactChannel channel;
   final String contact;
   final ContactVerificationService service;
+  final VoidCallback? onVerified;
 
   @override
   State<_ContactForm> createState() => _ContactFormState();
@@ -105,6 +196,7 @@ class _ContactFormState extends State<_ContactForm> {
       unavailable: VerificationResult.unavailable,
     );
     if (!mounted || result == null) return;
+    if (result == VerificationResult.verified) widget.onVerified?.call();
     setState(() {
       _verified = result == VerificationResult.verified;
       if (_verified) _code.clear();

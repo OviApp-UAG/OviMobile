@@ -17,6 +17,40 @@ class _ShareRecorder implements ExportSharePort {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('explica un error de exportación sin mostrar detalles internos', (
+    tester,
+  ) async {
+    final session = SessionController()
+      ..establish(
+        account: const Account(id: 'acct', name: 'Productora'),
+        memberships: [
+          RanchMembership(
+            ranch: const Ranch(id: 'ranch-a', name: 'Rancho A'),
+            profile: 'OWNER',
+            permissions: {'data.export'},
+            status: MembershipStatus.active,
+          ),
+        ],
+      );
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SessionScope(
+          controller: session,
+          child: ExportsPage(
+            createOnline: () async => throw Exception('detalle-interno'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('create-online-export')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Comprueba tu conexión'), findsOneWidget);
+    expect(find.textContaining('detalle-interno'), findsNothing);
+  });
+
   testWidgets(
     'solo comparte tras una acción explícita y el archivo no filtra secretos',
     (tester) async {

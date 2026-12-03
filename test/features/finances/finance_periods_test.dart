@@ -52,9 +52,17 @@ void main() {
     expect(body['operation_id'], '90000000-0000-4000-8000-000000000039');
     expect(body['base_version'], 3);
     expect(body['motivo'], 'Cierre revisado por la persona propietaria');
+    await service.preparePeriod(
+      ranchId: 'ranch-a',
+      period: period,
+      reason: 'Preparación del cierre mensual',
+      operationId: '90000000-0000-4000-8000-000000000041',
+    );
+    expect(requests.last.url.path, endsWith('/prepare/'));
+    expect(jsonDecode(requests.last.body)['base_version'], 3);
   });
 
-  test('compensating adjustment is linked, dated and idempotent', () async {
+  test('compensating adjustment uses the original entry version', () async {
     final requests = <http.Request>[];
     final client = ApiClient(
       config: testConfig,
@@ -75,26 +83,23 @@ void main() {
       }),
     );
     final service = ApiFinanceService(client);
-    const period = FinancePeriod(
-      id: 'period-2026-11',
-      period: '2026-11',
-      status: 'CLOSED',
-      version: 3,
-    );
-    final draft = FinanceEntryDraft(
+    final entry = FinanceEntry(
+      id: 'entry-1',
+      ranchId: 'ranch-a',
       type: FinanceType.expense,
-      category: FinanceCategory.maintenance,
-      description: 'Corrección de mantenimiento',
+      categoryCode: 'MAINTENANCE',
+      description: 'Mantenimiento',
       eventDate: DateTime(2026, 11, 20),
       amountMxn: 125.50,
-      status: FinancePaymentState.pending,
+      paidAmountMxn: 0,
+      outstandingAmountMxn: 125.50,
+      paymentState: FinancePaymentState.pending,
+      version: 8,
     );
     final operationId = '90000000-0000-4000-8000-000000000040';
     final result = await service.compensatingAdjustment(
-      ranchId: 'ranch-a',
-      period: period,
-      entryId: 'entry-1',
-      draft: draft,
+      entry: entry,
+      amountMxn: 125.50,
       reason: 'Corrección documentada del pago del periodo',
       operationId: operationId,
     );
@@ -104,10 +109,11 @@ void main() {
       '/api/v1/ranches/ranch-a/financial-entries/entry-1/adjustments/',
     );
     final body = jsonDecode(requests.single.body) as Map<String, Object?>;
-    expect(body['operation_id'], operationId);
-    expect(body['financial_period_id'], 'period-2026-11');
-    expect(body['motivo'], 'Corrección documentada del pago del periodo');
-    expect(body['fecha_hecho'], '2026-11-20');
-    expect(body['importe_mxn'], 125.50);
+    expect(body, {
+      'operation_id': operationId,
+      'base_version': 8,
+      'motivo': 'Corrección documentada del pago del periodo',
+      'importe_mxn': 125.50,
+    });
   });
 }

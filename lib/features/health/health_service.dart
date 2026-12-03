@@ -22,6 +22,12 @@ const int healthPageSize = 100;
 /// Captura de sanidad en nombre de la cuenta en sesión. Nunca lanza por
 /// fallos de comunicación ni reintenta por su cuenta.
 abstract interface class HealthService {
+  /// Cartilla sanitaria visible con `health.read` (`GET A/treatments/`).
+  Future<HealthTreatmentsResult> listTreatments({
+    required String ranchId,
+    required String animalId,
+  });
+
   /// Productos activos del catálogo (`GET health-products/`). Con [name]
   /// filtra por nombre en el servidor.
   Future<HealthProductsResult> listProducts({String? name});
@@ -46,6 +52,30 @@ abstract interface class HealthService {
   /// (`GET sync/operations/{operation_id}/`, ADR-005). Una captura en duda
   /// nunca se reenvía sin consultarlo antes.
   Future<ReceiptLookupResult> lookupCapture(String operationId);
+}
+
+/// Resultado de consultar aplicaciones registradas del animal.
+sealed class HealthTreatmentsResult {
+  const HealthTreatmentsResult();
+}
+
+final class HealthTreatmentsLoaded extends HealthTreatmentsResult {
+  const HealthTreatmentsLoaded(this.records);
+
+  final List<HealthTreatmentRecord> records;
+}
+
+final class HealthTreatmentsWithheld extends HealthTreatmentsResult {
+  const HealthTreatmentsWithheld({this.supportReference});
+
+  final String? supportReference;
+}
+
+final class HealthTreatmentsFailed extends HealthTreatmentsResult {
+  const HealthTreatmentsFailed({required this.message, this.supportReference});
+
+  final UserMessage message;
+  final String? supportReference;
 }
 
 /// Resultado de pedir el catálogo de productos.

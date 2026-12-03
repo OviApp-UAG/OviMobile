@@ -131,6 +131,7 @@ class _AnimalsView extends StatefulWidget {
 
 class _AnimalsViewState extends State<_AnimalsView> {
   final _search = TextEditingController();
+  final _scrollController = ScrollController();
   String? _searchError;
 
   /// Filtro de folio vigente, o `null` para todo el inventario.
@@ -180,6 +181,7 @@ class _AnimalsViewState extends State<_AnimalsView> {
   @override
   void dispose() {
     _search.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -319,7 +321,15 @@ class _AnimalsViewState extends State<_AnimalsView> {
     } finally {
       _routeOpen = false;
     }
-    if (!mounted || result == null) return;
+    if (!mounted) return;
+    if (registrations.pendingFor(widget.account.id, _ranchId).isNotEmpty &&
+        _scrollController.hasClients) {
+      // El aviso de un alta conservada aparece al principio de la lista. Al
+      // volver del formulario, deja visible ese estado para que no quede
+      // oculto por el desplazamiento que se usó para alcanzar el botón.
+      _scrollController.jumpTo(_scrollController.position.minScrollExtent);
+    }
+    if (result == null) return;
     setState(() {
       _notice = switch (result) {
         AnimalRegistered(:final animal) => _registeredNotice(animal),
@@ -445,6 +455,7 @@ class _AnimalsViewState extends State<_AnimalsView> {
     );
 
     return ListView(
+      controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(0, 20, 0, 24),
       children: [
         for (final item in pending) ...[
@@ -493,10 +504,6 @@ class _AnimalsViewState extends State<_AnimalsView> {
           ),
         ),
         const SizedBox(height: 16),
-        // Acceso a la captura de sanidad (MOB-025); solo se dibuja con la
-        // concesión de captura sanitaria.
-        padded(const HealthEntryButton()),
-        padded(const ProducerRanchTools()),
         if (_fromDevice)
           padded(
             const StatusPanel(
@@ -505,20 +512,7 @@ class _AnimalsViewState extends State<_AnimalsView> {
               message: 'Se muestran los últimos datos consultados.',
             ),
           ),
-        // Perfiles y dietas (MOB-033); solo con concesiones de nutrición.
-        padded(const DietsEntryButton()),
-        // Transferencias entre ranchos (MOB-037); solo con una concesión de
-        // movimientos o una operación de transferencia sin resultado.
-        padded(const TransfersEntryButton()),
-        if (_canRegister)
-          padded(
-            FilledButton.icon(
-              onPressed: () => _openRegister(),
-              icon: const Icon(Icons.add),
-              label: const Text(registerAnimalLabel),
-            ),
-          ),
-        if (_canRegister) const SizedBox(height: 16),
+        const SizedBox(height: 8),
         padded(
           TextField(
             controller: _search,
@@ -558,6 +552,16 @@ class _AnimalsViewState extends State<_AnimalsView> {
           ),
         ),
         const SizedBox(height: 16),
+        if (_canRegister) ...[
+          padded(
+            FilledButton.icon(
+              onPressed: () => _openRegister(),
+              icon: const Icon(Icons.add),
+              label: const Text(registerAnimalLabel),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (_loading)
           padded(const LoadingView(label: 'Consultando los animales…'))
         else if (_failure case final failure?)
@@ -638,6 +642,15 @@ class _AnimalsViewState extends State<_AnimalsView> {
             ),
           ],
         ],
+        const SizedBox(height: 24),
+        const SectionHeading('Otras tareas del rancho'),
+        const SizedBox(height: 8),
+        // Estas acciones quedan después de buscar o recorrer la lista para
+        // que encontrar un animal sea lo primero en la pantalla.
+        padded(const HealthEntryButton()),
+        padded(const ProducerRanchTools()),
+        padded(const DietsEntryButton()),
+        padded(const TransfersEntryButton()),
       ],
     );
   }

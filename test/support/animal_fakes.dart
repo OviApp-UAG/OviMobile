@@ -420,7 +420,9 @@ AnimalRecord registeredFrom(
             'fecha_estimacion': draft.estimationDate.trim(),
           }
         : null,
-    quality: draft.missing.isEmpty ? 'EVIDENCE_PENDING' : 'PROVISIONAL',
+    quality: draft.missing.every((item) => item.field == 'evidence_ids')
+        ? 'EVIDENCE_PENDING'
+        : 'PROVISIONAL',
     stage: null,
     evidence: const [],
     missing: [for (final item in draft.missing) missingJson(item.field)],

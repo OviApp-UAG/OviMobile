@@ -1,9 +1,8 @@
 // ApiDietService contra DOC-002 §1.6.8 con respuestas simuladas (ADR-001,
-// ADR-002, ADR-003 y ADR-005). No es una prueba de integración con OviAPI:
-// la validación y las asignaciones todavía no existen en el servidor
-// (API-042). Datos ficticios.
+// ADR-002, ADR-003 y ADR-005). Datos ficticios.
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -11,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:ovimobile/api/api_client.dart';
 import 'package:ovimobile/config/api_config.dart';
 import 'package:ovimobile/features/diets/api_diet_service.dart';
+import 'package:ovimobile/features/diets/diet_evidence.dart';
 import 'package:ovimobile/features/diets/diet_service.dart';
 
 import '../../support/diet_fakes.dart';
@@ -103,6 +103,58 @@ void main() {
       'ranches/$_ranch/animals/$animalIdOne/diet-assignments/',
     );
   });
+
+  test(
+    'remite el PDF a la versión exacta y exige un acuse coincidente',
+    () async {
+      final pdf = DietReviewPdf.tryRead(
+        Uint8List.fromList('%PDF-1.7\n'.codeUnits),
+      )!;
+      var receiptFile = pdf.fileId;
+      final api = service((request) {
+        expect(request.url.path, '/api/v1/files/');
+        expect(request.headers['Authorization'], 'Bearer token-de-prueba');
+        expect(request.body, contains('name="resource_id"'));
+        expect(request.body, contains(profileIdQa));
+        expect(request.body, contains('NUTRITION_PROFILE_REVIEW'));
+        expect(request.body, contains(pdf.sha256Hash));
+        expect(request.body, contains('filename="informe.pdf"'));
+        return _success(
+          {
+            'id': pdf.fileId,
+            'status': 'AVAILABLE',
+            'content_type': 'application/pdf',
+            'version': 1,
+          },
+          201,
+          meta: {
+            'receipt': {
+              'operation_id': pdf.operationId,
+              'status': 'CONFIRMED',
+              'received_at': '2026-12-01T16:00:00Z',
+              'resource_id': receiptFile,
+              'resource_version': 1,
+            },
+          },
+        );
+      });
+      final document = (
+        resourceId: profileIdQa,
+        purpose: DietReviewPurpose.profile,
+        accountId: dietAccount.id,
+        ranchId: _ranch,
+      );
+      expect(
+        await api.uploadReviewPdf(document, pdf, canSend: () => true),
+        isTrue,
+      );
+      receiptFile = formulaIdAb;
+      expect(
+        await api.uploadReviewPdf(document, pdf, canSend: () => true),
+        isFalse,
+      );
+    },
+  );
 
   group('listas', () {
     test('perfiles: primera página de 100', () async {

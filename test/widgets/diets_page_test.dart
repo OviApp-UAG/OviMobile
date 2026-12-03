@@ -103,6 +103,9 @@ void main() {
       find.widgetWithText(TextField, 'Motivo de la validación'),
       'Revisé la fuente sintética del ensayo',
     );
+    await tapVisible(tester, find.text('Adjuntar informe PDF'));
+    expect(service.reviewPdfs, isEmpty);
+    await tapVisible(tester, find.text('Enviar informe PDF'));
     await tapVisible(
       tester,
       find.widgetWithText(FilledButton, 'Validar esta versión'),
@@ -118,7 +121,7 @@ void main() {
     );
     expect(call.body['base_version'], 1);
     expect(call.body['motivo'], 'Revisé la fuente sintética del ensayo');
-    expect(call.body['evidence_ids'], isEmpty);
+    expect(call.body['evidence_ids'], [service.reviewPdfs.single.fileId]);
     expect(call.body['operation_id'], call.operationId);
     expect(find.text('El servidor registró la validación.'), findsOneWidget);
   });
@@ -153,6 +156,8 @@ void main() {
       find.widgetWithText(TextField, 'Motivo de la validación'),
       'Motivo ficticio suficiente',
     );
+    await tapVisible(tester, find.text('Adjuntar informe PDF'));
+    await tapVisible(tester, find.text('Enviar informe PDF'));
     await tapVisible(
       tester,
       find.widgetWithText(FilledButton, 'Validar esta versión'),
@@ -251,12 +256,12 @@ void main() {
       )) {
         expect(tile.value, isFalse);
       }
-      final kg = tester.widget<TextField>(
-        find.widgetWithText(
-          TextField,
-          'Cantidad diaria por animal (kg tal como se ofrece)',
-        ),
+      final quantity = find.widgetWithText(
+        TextField,
+        'Cantidad diaria por animal (kg tal como se ofrece)',
       );
+      await scrollIntoView(tester, quantity);
+      final kg = tester.widget<TextField>(quantity);
       expect(kg.controller!.text, isEmpty);
     });
 

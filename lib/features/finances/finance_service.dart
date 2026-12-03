@@ -14,7 +14,6 @@ abstract interface class FinanceService {
     required FinanceEntry entry,
     required DateTime paymentDate,
     required double amountMxn,
-    String? reference,
     String? receiptId,
     required String operationId,
   });
@@ -48,10 +47,8 @@ abstract interface class FinanceService {
     required String operationId,
   });
   Future<FinanceOperationResult> compensatingAdjustment({
-    required String ranchId,
-    required FinancePeriod period,
-    required String entryId,
-    required FinanceEntryDraft draft,
+    required FinanceEntry entry,
+    required double amountMxn,
     required String reason,
     required String operationId,
   });

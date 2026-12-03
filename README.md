@@ -21,7 +21,7 @@ Consulta Animales con conexión para descargar las fichas que usarás en campo. 
 - Contexto de cuenta y rancho (`SessionController`): solo se puede activar un rancho de los vínculos activos de la cuenta y los permisos efectivos son siempre los del vínculo activo; al cambiar de rancho no se arrastran los anteriores (reglas de negocio 2.1 y ADR-004).
 - Cliente de OviAPI con lector común del contrato (ADR-001 y ADR-002). Distingue éxito, error normalizado, error de transporte (sin red o tiempo agotado) y respuesta fuera de contrato (HTML, JSON no reconocido, cuerpo ausente, o encabezado `X-Request-ID` ausente o distinto de `meta.request_id`). Conserva `request_id`, tolera campos nuevos y nunca decide por el texto de `message`.
 - En Inicio, estado de conexión con el servidor mediante `GET /api/v1/health/`: comprobando, disponible, sin configurar o con fallo, con botón «Reintentar». La comprobación se hace una vez al abrir y luego solo a petición; no reintenta por su cuenta.
-- Mensajes en español de México que dicen qué ocurrió y qué hacer, sin códigos técnicos. Si hay `request_id`, aparece solo como «Referencia para soporte», en texto secundario.
+- Mensajes en español de México que dicen qué ocurrió y qué hacer. Cuando existe una referencia de soporte, la persona puede copiarla con «Copiar referencia para soporte».
 - Interfaz fija en español de México (`es-MX`), incluidas las etiquetas propias de Material que leen los lectores de pantalla.
 - Tema Material 3 con el verde de marca `0xFF395C4B`, botones de al menos 48 px lógicos y avisos con texto e icono, no solo color.
 - Android 10 como mínimo (API 29), conforme al SRS, y permiso de internet.
@@ -30,17 +30,14 @@ Consulta Animales con conexión para descargar las fichas que usarás en campo. 
 - Consulta y alta de animales comprados, donados o por regularización (RF-05, RF-15; MOB-010): inventario en línea del rancho activo, búsqueda por folio exacto, ficha con folio, identidad de campo, edad con su precisión y calidad del registro, y alta con faltantes declarados para quien tenga la concesión `animals.create`, sea dueño o trabajador. Ver «Animales (MOB-010)»: no hay integración probada con OviAPI.
 - Consulta del acuse de una operación (`GET /api/v1/sync/operations/{operation_id}/`, ADR-005) en `lib/api/operation_receipts.dart`. Es un puerto común para las escrituras en línea con `operation_id`; hoy lo usan el alta de ranchos y el alta de animales antes de reenviar un alta en duda.
 
-Las entradas `lib/main.dart` y `lib/main_dev.dart` abren la pantalla de acceso, que incluye **Registrarme**. Los formularios validan los datos y muestran el aviso de indisponibilidad al intentar continuar mientras se integra OviAPI. El registro con cuentas reales requiere el aviso de privacidad versionado y la verificación del correo y teléfono.
+La entrada `lib/main.dart` abre la pantalla de acceso. Con OviAPI configurada permite iniciar sesión y cargar los vínculos de `auth/me/`. **Registrarme** se habilita con el aviso de privacidad oficial para Mobile. La verificación inicial usa los códigos que envía OviAPI al contacto propio. El entorno de demo puede usar la entrega sintética documentada en [DEMO_MOVIL.md](docs/DEMO_MOVIL.md).
 
 ## Qué sigue sin implementarse
 
-- Integración de inicio de sesión, renovación y cierre de sesión con OviAPI. El cliente tiene un punto de extensión para el encabezado `Authorization` (`AccessTokenProvider`).
-- Consulta de `auth/me/` y `ranches/` para llenar el contexto de cuenta y rancho con datos reales.
-- La sincronización ADR-005 requiere que el anfitrión entregue una sesión y un token reales. Con esa integración, una comprobación de conexión envía cada captura y recupera su acuse por UUID si se perdió la respuesta. Las fotos declaradas conservan su propia identidad y acuse.
-- Descarga real de paquetes de consulta (ADR-007): existe dónde guardarlos y cómo activarlos, pero no se descargan.
-- El proveedor de API-028 comprueba la identidad, los permisos y el vencimiento con el reloj monotónico suministrado por el anfitrión. Conserva la concesión en SQLCipher y descuenta los ámbitos retirados al reabrirla. Queda pendiente conectar los adaptadores nativos de reloj y desbloqueo en el arranque de producción.
-- Bloqueo local con PIN o biometría y recuperación de borradores en pantalla.
-- Captura de partos, pesos y demás eventos. Del alta y la consulta de animales (MOB-010) siguen sin implementarse: el alta sin conexión por la cola local, la consulta de la copia offline, la fotografía de la ficha, los progenitores externos o presuntos, los identificadores físicos, la genealogía, el historial y completar faltantes (ver «Límites de esta entrega» de MOB-010).
+- Entrega real de SMS y correo en el despliegue. Recuperación de cuenta y cambios de credenciales quedan fuera del demo.
+- Conectar el flujo completo de descarga de paquetes de consulta de ADR-007. Su almacenamiento local ya tiene soporte.
+- Completar la entrada de captura de partos, la evaluación reproductiva, la consulta de genealogía y la gestión de identificadores físicos desde la ficha.
+- Completar la publicación de ofertas con selección de ovino y fotos, y validar las operaciones de finanzas y transferencias con reautenticación.
 
 ## Ranchos
 
@@ -54,7 +51,7 @@ Elegir otro rancho y agregar el rancho recién creado cambian la sesión. Por la
 
 ### La primera vez: una cuenta sin ranchos
 
-RF-02 permite que una cuenta activa cree un rancho independiente aunque todavía no participe en ninguno. Por eso una sesión **sin ningún vínculo activo** no pasa por la puerta de protección de sesión de MOB-006 (que exige una autorización offline ligada a un rancho) y ve el área de cuenta (`AccountOnlyShell`): la barra de contexto con «Sin rancho activo» y «Cuenta y rancho» con «Crear rancho» y, si lo hay, el aviso de su alta pendiente.
+RF-02 permite que una cuenta activa cree un rancho independiente aunque todavía no participe en ninguno. Una cuenta **sin ningún vínculo activo** ve el área de incorporación (`AccountOnlyShell`), con su bandeja de invitaciones, los pasos para crear un rancho y el cierre de sesión. Si ya confirmó un alta, la aplicación conserva su referencia hasta consultar el vínculo en OviAPI.
 
 - Esa área no concede acceso a datos de ranchos: no tiene «Inicio» ni otros destinos, no monta `SessionNavigationScope` (toda comprobación de permiso responde que no), `SessionNavigationCoordinator.shellPermission` y `localStoreAccess` siguen en `null` y el almacenamiento local no se abre. Una autorización offline guardada en el teléfono para algún rancho no cambia nada de esto, porque la cuenta no tiene un vínculo que la respalde.
 - La regla es `SessionNavigationCoordinator.isAccountOnly`: sesión activa y lista de vínculos activos vacía. Los vínculos revocados no cuentan (`SessionController` solo conserva los activos).
@@ -124,10 +121,10 @@ El repositorio tiene dos lugares protegidos (MOB-002) y cada uno sirve para una 
 
 ### Límites de esta entrega
 
-- El candidato inicia sesión con OviAPI y carga los vínculos desde `auth/me/`. El registro de cuentas y la verificación de contactos siguen pendientes en la app.
+- El candidato inicia sesión, verifica el contacto inicial y carga los vínculos desde `auth/me/` con OviAPI.
 - **Huecos del contrato** (`CONTRATOS_API.md`) que impiden completar la integración y que no se resolvieron inventando campos:
-  - No define cómo viaja la advertencia de coincidencia en la respuesta de `POST ranches/`. `ApiRanchService` siempre entrega «sin coincidencia»; el aviso solo se comprueba en las pruebas de widgets.
-  - `POST ranches/` devuelve el rancho, pero no el vínculo ni las concesiones de quien lo creó. La app agrega el vínculo como dueño con permisos vacíos hasta que exista una consulta que los entregue.
+  - `ApiRanchService` interpreta la advertencia `POSSIBLE_RANCH_MATCH` del alta en OviAPI consolidada. La interfaz muestra el aviso sin mostrar datos del otro rancho.
+  - Tras confirmar `POST ranches/`, Mobile consulta `auth/me/` para seleccionar el rancho y cargar las concesiones del vínculo creado. Si esa consulta falla, la cuenta puede reintentar la actualización sin registrar otro rancho.
   - El catálogo de países no existe; por eso solo se ofrece México u otro código escrito a mano.
 - **No implementado en esta entrega** (el contrato sí lo permite):
   - Cargar el vínculo propio con cada rancho. `GET R/members/` permite a cada persona leer su propio vínculo «por `me`» (`CONTRATOS_API.md`, tabla de miembros), pero la app no lo usa; además, el contrato no detalla la forma exacta de ese filtro. Por eso todavía no se carga «mis ranchos con mi perfil en cada uno» desde el servidor.
@@ -380,7 +377,9 @@ flutter run --dart-define=OVIAPI_BASE_URL=http://10.0.2.2:8000
 - `http` sin cifrar solo se acepta hacia `localhost`, `127.0.0.1` y `10.0.2.2`. **Cualquier otro host requiere `https`**; por ejemplo, un teléfono físico en la red local debe usar una dirección https.
 - No se aceptan usuario/contraseña, parámetros de consulta ni fragmentos en la URL.
 
-**`--dart-define` no es lugar para secretos.** El valor queda dentro del binario de la aplicación y cualquiera que tenga el APK puede leerlo. Úsalo solo para la dirección pública del servidor; nunca para tokens, claves ni credenciales.
+**Usa `--dart-define` solo para valores públicos.** Las personas que reciben el APK pueden leer los valores incluidos en el binario.
+
+Para habilitar **Registrarme**, configura `OVI_PRIVACY_NOTICE_VERSION` con la versión que acepta OviAPI y `OVI_PRIVACY_NOTICE_TEXT` con el texto oficial aprobado para Mobile. La app muestra ese texto y exige la aceptación antes de enviar el registro. Consulta el [reporte de la experiencia de campo](docs/REVISION_UX_CAMPO.md) para ver el alcance y los pendientes.
 
 La versión vigente de las condiciones de afiliación también se indica al compilar, con `--dart-define=OVIAPP_AFFILIATION_TERMS_VERSION=<versión>` (1 a 32 caracteres; debe ser la que el servidor tiene en `AFFILIATION_TERMS_VERSION`). No es un secreto. Sin ella, «Solicitar afiliación» lo avisa y no envía nada; el resto de la aplicación funciona igual (ver «Afiliación»).
 

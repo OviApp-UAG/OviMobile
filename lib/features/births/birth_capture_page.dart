@@ -31,6 +31,9 @@ class BirthCapturePage extends StatefulWidget {
     this.reservation,
     this.reservationAccess,
     this.submission,
+    this.submissionForDraft,
+    this.fixedMother,
+    this.onQueued,
     this.evidenceSource,
   }) : assert(reservation == null || reservationAccess != null);
 
@@ -46,6 +49,9 @@ class BirthCapturePage extends StatefulWidget {
   final ValueListenable<bool>? reservationAccess;
   final RanchToday? ranchToday;
   final BirthSubmission? submission;
+  final BirthSubmission? Function(String draftId)? submissionForDraft;
+  final BirthMother? fixedMother;
+  final VoidCallback? onQueued;
   final EvidenceSource? evidenceSource;
 
   @override
@@ -57,6 +63,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
   late var _draft = BirthDraft(
     scope: widget.scope,
     responsibleId: widget.scope.accountId,
+    suggestionIsPresumed: widget.fixedMother != null,
   );
   late final BirthScope _originalScope;
   SessionController? _session;
@@ -90,6 +97,10 @@ class _BirthCapturePageState extends State<BirthCapturePage>
   bool _sealed = false;
   bool _submitted = false;
   String? _submissionNotice;
+  BirthSubmission? _activeSubmission;
+
+  bool get _canSubmit =>
+      widget.submission != null || widget.submissionForDraft != null;
 
   @override
   void initState() {
@@ -139,7 +150,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
         state.account.id == _originalScope.accountId &&
         state.activeRanch?.id == _originalScope.ranchId &&
         (state.effectivePermissions.contains('birth.capture') ||
-            (widget.submission == null &&
+            (!_canSubmit &&
                 state.effectivePermissions.contains('reproduction.capture')));
   }
 
@@ -214,6 +225,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
     _draft = BirthDraft(
       scope: _originalScope,
       responsibleId: _originalScope.accountId,
+      suggestionIsPresumed: widget.fixedMother != null,
     );
     _dismissDialog();
     _photos.clear();
@@ -304,7 +316,12 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       if (!_isCurrent) return;
       setState(() {
         _saved = drafts
-            .where((draft) => draft.ranchId == _originalScope.ranchId)
+            .where(
+              (draft) =>
+                  draft.ranchId == _originalScope.ranchId &&
+                  (widget.fixedMother == null ||
+                      draft.payload['mother'] == widget.fixedMother!.id),
+            )
             .toList();
         _recoveryMessage = null;
       });
@@ -355,6 +372,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
         data: latest.payload,
         mothers: widget.mothers,
         pregnancies: widget.pregnancies,
+        suggestionIsPresumed: widget.fixedMother != null,
       );
       final quantity = latest.payload['quantityInput'] as String? ?? '';
       if (restored.offspring.any(
@@ -584,21 +602,35 @@ class _BirthCapturePageState extends State<BirthCapturePage>
   }
 
   Future<void> _confirmCapture() async {
-    final submission = widget.submission;
-    if (submission == null || _working || !_inScope) return;
+    final submission = _activeSubmission ??=
+        widget.submission ?? widget.submissionForDraft?.call(_draftId);
+    if (submission == null ||
+        _working ||
+        !_inScope ||
+        _reservation?.status == MotherReservationStatus.conflict) {
+      return;
+    }
     setState(() => _working = true);
     try {
       final today = widget.ranchToday?.call(_originalScope.ranchId);
       _draft.capturePayload(today);
+      await _writes;
+      if (!_isCurrent) return;
       _sealed = true;
       final result = await submission.confirm(_draft, today, _photos);
       if (!mounted || _invalidated || !_inScope) return;
-      if (result.status == CaptureConfirmationStatus.confirmed ||
-          result.status ==
-              CaptureConfirmationStatus.committedVerificationUnavailable) {
+      if (result.status == CaptureConfirmationStatus.confirmed) {
         _submitted = true;
+        _reservationClosed = true;
+        unawaited(_reservation?.stop(release: true));
         _photos.clear();
-        _submissionNotice = 'Parto guardado en el dispositivo.';
+        _submissionNotice = 'Parto guardado en el dispositivo. Consulta su resultado en Sincronización.';
+        widget.onQueued?.call();
+        try {
+          await _storage?.discard(_originalScope.ranchId, _draftId);
+        } on Exception {
+          // La intención promovida conserva el vínculo con el envío.
+        }
       } else {
         _submissionNotice = 'No se pudo verificar el guardado. Puedes consultar de nuevo la misma captura.';
       }
@@ -647,7 +679,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       child: Scaffold(
         appBar: AppBar(
           title: Text(
-            widget.submission == null
+            !_canSubmit && _storage == null
                 ? 'Registrar parto · Demostración'
                 : 'Registrar parto',
           ),
@@ -674,13 +706,13 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                       _review ? 'Vista previa' : 'Borrador local',
                       style: Theme.of(context).textTheme.headlineSmall,
                     ),
-                    if (widget.submission == null && _storage == null)
+                    if (!_canSubmit && _storage == null)
                       const Text(
                         'Datos de ejemplo. La captura permanece en esta pantalla.',
                       ),
-                    if (_storage != null)
+                    if (_storage != null && !_submitted)
                       const Text(
-                        'Borrador en este dispositivo. Sin envío al servidor.',
+                        'Borrador en este dispositivo. Al confirmar pasará a la cola de sincronización.',
                       ),
                     if (_motherLock != null &&
                         _reservation?.status != MotherReservationStatus.held)
@@ -712,7 +744,7 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                     ] else ...[
                       if (_review) ..._summary(validation) else ..._capture(),
                       if (!_sealed && !_working) ..._fiches(validation),
-                      if (_review && widget.submission != null) ...[
+                      if (_review && _canSubmit) ...[
                         if (widget.evidenceSource != null && !_sealed)
                           OutlinedButton(
                             onPressed: _working || _photos.length >= 20
@@ -722,7 +754,12 @@ class _BirthCapturePageState extends State<BirthCapturePage>
                           ),
                         if (!_submitted)
                           FilledButton(
-                            onPressed: _working ? null : _confirmCapture,
+                            onPressed:
+                                _working ||
+                                    _reservation?.status ==
+                                        MotherReservationStatus.conflict
+                                ? null
+                                : _confirmCapture,
                             child: Text(
                               _sealed
                                   ? 'Verificar guardado'
@@ -826,10 +863,15 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       FilledButton(
         onPressed: _loadingDrafts || _recoveryMessage != null && _saved.isEmpty
             ? null
-            : () => setState(() {
-                _choosing = false;
-                _recoveryMessage = null;
-              }),
+            : () {
+                setState(() {
+                  _choosing = false;
+                  _recoveryMessage = null;
+                });
+                if (widget.fixedMother case final mother?) {
+                  unawaited(_changeOrigin(mother, null));
+                }
+              },
         child: const Text('Nuevo borrador'),
       ),
     ],
@@ -855,19 +897,22 @@ class _BirthCapturePageState extends State<BirthCapturePage>
       (item) => BirthDraft.allowsPregnancy(_draft.mother, item),
     );
     return [
-      DropdownButtonFormField<BirthMother>(
-        key: ValueKey((_draft.mother, _originRevision, 'mother')),
-        initialValue: _draft.mother,
-        decoration: const InputDecoration(labelText: 'Madre'),
-        items: [
-          for (final mother in mothers)
-            DropdownMenuItem(value: mother, child: Text(mother.label)),
-        ],
-        onChanged: (mother) async {
-          if (mother != _draft.mother) await _changeOrigin(mother, null);
-          if (mounted) setState(() => _originRevision++);
-        },
-      ),
+      if (widget.fixedMother case final mother?)
+        Text('Madre: ${mother.label}')
+      else
+        DropdownButtonFormField<BirthMother>(
+          key: ValueKey((_draft.mother, _originRevision, 'mother')),
+          initialValue: _draft.mother,
+          decoration: const InputDecoration(labelText: 'Madre'),
+          items: [
+            for (final mother in mothers)
+              DropdownMenuItem(value: mother, child: Text(mother.label)),
+          ],
+          onChanged: (mother) async {
+            if (mother != _draft.mother) await _changeOrigin(mother, null);
+            if (mounted) setState(() => _originRevision++);
+          },
+        ),
       if (_draft.mother != null)
         DropdownButtonFormField<String>(
           key: ValueKey((_draft.mother, _originRevision)),

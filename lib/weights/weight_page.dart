@@ -192,6 +192,12 @@ class _WeightPageState extends State<WeightPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (widget.canCapture) ...[
+            const SectionHeading('Registrar peso'),
+            const SizedBox(height: 8),
+            _buildForm(),
+            const SizedBox(height: 24),
+          ],
           const SectionHeading('Hitos'),
           const SizedBox(height: 8),
           for (final m in WeightMilestone.values)
@@ -199,12 +205,6 @@ class _WeightPageState extends State<WeightPage> {
               selectMilestone(_records, m, birthDate: widget.birthDate),
             ),
           const SizedBox(height: 24),
-          if (widget.canCapture) ...[
-            const SectionHeading('Registrar peso'),
-            const SizedBox(height: 8),
-            _buildForm(),
-            const SizedBox(height: 24),
-          ],
           const SectionHeading('Historial'),
           const SizedBox(height: 8),
           if (sorted.isEmpty)

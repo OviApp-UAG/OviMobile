@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -64,6 +65,18 @@ void main() {
       expect(find.text('Rancho activo: Rancho Ficticio Uno'), findsOneWidget);
     });
 
+    testWidgets('el contexto abre el selector de ranchos', (tester) async {
+      final session = twoRanchSession()..selectRanch(ranchOne.id);
+      addTearDown(session.dispose);
+      await pumpOviApp(tester, session: session);
+
+      await tester.tap(find.text('Cambiar de rancho'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Rancho Ficticio Dos'), findsOneWidget);
+      expect(find.text('Cambiar de rancho'), findsNothing);
+    });
+
     testWidgets('cambiar de rancho desde la interfaz actualiza la barra', (
       tester,
     ) async {
@@ -84,6 +97,7 @@ void main() {
 
       expect(find.text('Rancho activo: Rancho Ficticio Dos'), findsOneWidget);
       expect(find.text('Perfil: Trabajador · Rancho activo'), findsOneWidget);
+      expect(find.text('Animales'), findsNothing);
       expect((session.state as ActiveSession).effectivePermissions, {
         'PERMISO_PRUEBA_B',
       });
@@ -132,9 +146,10 @@ void main() {
 
       await openAccountTab(tester);
       expect(
-        find.text('Esta cuenta no tiene ranchos disponibles.'),
+        find.textContaining('Para trabajar con tus ovinos'),
         findsOneWidget,
       );
+      expect(find.text('Exportación'), findsNothing);
     });
 
     testWidgets('la interfaz no muestra identificadores internos', (
@@ -234,9 +249,18 @@ void main() {
       expect(find.text(ConnectionStatusView.retryLabel), findsOneWidget);
     });
 
-    testWidgets('error normalizado muestra referencia secundaria', (
+    testWidgets('error normalizado permite copiar una referencia oculta', (
       tester,
     ) async {
+      Object? copied;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments;
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
       final client = MockClient(
         (_) async => http.Response(
           jsonEncode({
@@ -257,11 +281,12 @@ void main() {
         find.text('El servidor de OviApp no está disponible por el momento.'),
         findsOneWidget,
       );
-      expect(
-        find.text('Referencia para soporte: req-prueba-503'),
-        findsOneWidget,
-      );
+      expect(find.text('Copiar referencia para soporte'), findsOneWidget);
       expect(find.textContaining('SERVICE_UNAVAILABLE'), findsNothing);
+      expect(find.textContaining('req-prueba-503'), findsNothing);
+      await tester.tap(find.text('Copiar referencia para soporte'));
+      await tester.pump();
+      expect(copied, {'text': 'req-prueba-503'});
     });
 
     testWidgets('éxito muestra conexión disponible', (tester) async {

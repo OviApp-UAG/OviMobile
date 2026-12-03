@@ -1,14 +1,23 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../affiliations/affiliation_models.dart';
+import '../../affiliations/affiliation_scope.dart';
+import '../../affiliations/affiliation_service.dart';
 import '../../api/connection_status.dart';
+import '../../api/operation_id.dart';
 import '../../session/session_controller.dart';
 import '../../ui/status_views.dart';
+import '../animals/animal_models.dart';
+import '../animals/animal_service.dart';
+import '../evidence/evidence_models.dart';
+import '../pending_reviews/pending_review_scope.dart';
 import 'commercial_models.dart';
 import 'commercial_scope.dart';
 import 'commercial_service.dart';
 
-const String commercialPermissionPrepare = 'commercial.prepare';
-const String commercialPermissionPublish = 'commercial.publish';
+const String commercialPermissionRead = 'movement.read';
+const String commercialPermissionPrepare = 'movement.draft';
+const String commercialPermissionPublish = 'movement.confirm';
 
 /// Entrada compartida por Inicio y Cuenta y rancho.
 class CommercialEntryButton extends StatelessWidget {
@@ -27,7 +36,12 @@ class CommercialEntryButton extends StatelessWidget {
     final prepare = membership.permissions.contains(
       commercialPermissionPrepare,
     );
-    if (!owner && !prepare) return const SizedBox.shrink();
+    if (!owner &&
+        !prepare &&
+        !membership.permissions.contains(commercialPermissionRead) &&
+        !membership.permissions.contains(commercialPermissionPublish)) {
+      return const SizedBox.shrink();
+    }
     return OutlinedButton.icon(
       onPressed: () => Navigator.of(context).push<void>(
         MaterialPageRoute<void>(builder: (_) => const CommercialPage()),
@@ -46,23 +60,39 @@ class CommercialPage extends StatefulWidget {
 }
 
 class _CommercialPageState extends State<CommercialPage> {
-  final _animal = TextEditingController();
+  final _folio = TextEditingController();
+  AnimalRecord? _animal;
   final _description = TextEditingController();
-  final _photos = TextEditingController();
+  final _photos = <String>[];
+  ({ProcessedEvidenceImage image, String fileId, String operationId})?
+  _pendingPhoto;
+  bool _photoAttempted = false;
   final _price = TextEditingController();
   final _municipality = TextEditingController();
   final _contact = TextEditingController();
-  final _movement = TextEditingController();
   final _fields = <PublicOfferField>{PublicOfferField.description};
-  OfferVisibility _visibility = OfferVisibility.association;
   bool _askingPrice = true;
-  bool _externalConfirmed = false;
   bool _contactConsent = false;
   String _contactChannel = 'PHONE';
   bool _busy = false;
   String? _notice;
   List<CommercialOffer> _offers = const [];
   CommercialOffer? _createdDraft;
+  CommercialOfferDraft? _pendingDraft;
+  final _operationIds = <(String, int, String), String>{};
+  final _confirmedFields = <(String, int), List<PublicOfferField>>{};
+
+  String _operation(CommercialOffer offer, String action) => _operationIds
+      .putIfAbsent((offer.id, offer.version, action), newOperationId);
+
+  void _settle(CommercialOffer offer, String action, CommercialResult result) {
+    if (result is! CommercialFailed || !result.unknownOutcome) {
+      _operationIds.remove((offer.id, offer.version, action));
+      if (action == 'publish') {
+        _confirmedFields.remove((offer.id, offer.version));
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -72,13 +102,11 @@ class _CommercialPageState extends State<CommercialPage> {
 
   @override
   void dispose() {
-    _animal.dispose();
+    _folio.dispose();
     _description.dispose();
-    _photos.dispose();
     _price.dispose();
     _municipality.dispose();
     _contact.dispose();
-    _movement.dispose();
     super.dispose();
   }
 
@@ -101,6 +129,19 @@ class _CommercialPageState extends State<CommercialPage> {
       (_session?.effectivePermissions.contains(commercialPermissionPublish) ??
           false);
 
+  bool get _canManage =>
+      _owner ||
+      (_session?.effectivePermissions.contains(commercialPermissionPublish) ??
+          false);
+
+  bool get _canRead =>
+      _session?.effectivePermissions.contains(commercialPermissionRead) ??
+      false;
+
+  bool get _canUploadPhotos =>
+      _session?.effectivePermissions.contains(commercialPermissionPrepare) ??
+      false;
+
   CommercialService? get _service => CommercialServiceScope.maybeOf(context);
 
   String? get _ranchId => _session?.activeRanch?.id;
@@ -108,10 +149,13 @@ class _CommercialPageState extends State<CommercialPage> {
   Future<void> _load() async {
     final service = _service;
     final ranchId = _ranchId;
-    if (service == null || ranchId == null || !_online) return;
+    if (service == null || ranchId == null || !_online || !_canRead || _busy) {
+      return;
+    }
+    final before = _session;
     setState(() => _busy = true);
     final result = await service.listOffers(ranchId: ranchId);
-    if (!mounted) return;
+    if (!mounted || !identical(_session, before)) return;
     setState(() {
       _busy = false;
       if (result is CommercialListLoaded) _offers = result.offers;
@@ -119,23 +163,144 @@ class _CommercialPageState extends State<CommercialPage> {
     });
   }
 
+  Future<void> _findAnimal() async {
+    final animalService = AnimalServiceScope.maybeOf(context);
+    final ranchId = _ranchId;
+    final folio = _folio.text.trim().toUpperCase();
+    if (animalService == null ||
+        ranchId == null ||
+        !_online ||
+        _busy ||
+        folio.isEmpty) {
+      return;
+    }
+    final before = _session;
+    setState(() {
+      _busy = true;
+      _animal = null;
+      _photos.clear();
+      _pendingPhoto = null;
+      _photoAttempted = false;
+      _notice = null;
+    });
+    final found = await animalService.listAnimals(
+      ranchId: ranchId,
+      folio: folio,
+    );
+    if (!mounted || !identical(_session, before)) return;
+    final matches = found is AnimalListLoaded && !found.fromDevice
+        ? found.animals
+              .where(
+                (animal) =>
+                    animal.folio.toUpperCase() == folio &&
+                    animal.inventory == InventoryState.active,
+              )
+              .toList()
+        : const <AnimalRecord>[];
+    setState(() {
+      _busy = false;
+      _animal = matches.length == 1 ? matches.single : null;
+      if (_animal == null) {
+        _notice =
+            'No se encontró un ovino activo con ese folio en este rancho.';
+      }
+    });
+  }
+
+  Future<void> _uploadPhoto() async {
+    final animal = _animal;
+    final controller = SessionScope.of(context);
+    final before = controller.state;
+    final service = _service;
+    final platform = PendingReviewScope.maybeOf(context);
+    final source = platform?.evidenceSource;
+    if (animal == null ||
+        before is! ActiveSession ||
+        before.activeRanch == null ||
+        service is! CommercialPhotoUploader ||
+        platform == null ||
+        source == null ||
+        !_canUploadPhotos ||
+        !_online ||
+        _busy ||
+        _photos.length >= 10) {
+      return;
+    }
+    final uploader = service as CommercialPhotoUploader;
+    bool canSend() =>
+        mounted && identical(controller.state, before) && _animal == animal;
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    try {
+      if (_pendingPhoto == null) {
+        final bytes = await source.select((
+          accountId: before.account.id,
+          ranchId: before.activeRanch!.id,
+          resourceId: animal.id,
+        ));
+        if (bytes == null || !canSend()) return;
+        final image = await platform.imageProcessor.process(bytes);
+        if (!canSend()) return;
+        _pendingPhoto = (
+          image: image,
+          fileId: newOperationId(),
+          operationId: newOperationId(),
+        );
+        // La selección puede exigir volver a desbloquear la app. El
+        // usuario confirma el envío en un gesto separado.
+        return;
+      }
+      final pending = _pendingPhoto!;
+      _photoAttempted = true;
+      final accepted = await uploader.uploadCommercialPhoto(
+        animalId: animal.id,
+        fileId: pending.fileId,
+        operationId: pending.operationId,
+        image: pending.image,
+        canSend: canSend,
+      );
+      if (!canSend()) return;
+      setState(() {
+        if (accepted) {
+          _photos.add(pending.fileId);
+          _pendingPhoto = null;
+          _photoAttempted = false;
+        } else {
+          _notice =
+              'No se confirmó la foto. Comprueba la conexión y reintenta.';
+        }
+      });
+    } on Exception {
+      if (canSend()) setState(() => _notice = 'No se pudo adjuntar la foto.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   CommercialOfferDraft? _readDraft() {
-    final rawPrice = int.tryParse(_price.text.trim());
+    final animal = _animal;
+    if (animal == null) {
+      setState(() => _notice = 'Busca un ovino activo por su folio.');
+      return null;
+    }
+    final priceText = _price.text.trim().replaceAll(',', '.');
+    final rawPrice = RegExp(r'^\d{1,10}(\.\d{1,2})?$').hasMatch(priceText)
+        ? num.parse(priceText)
+        : null;
     final offer = CommercialOfferDraft(
-      animalId: _animal.text,
+      animalId: animal.id,
       description: _description.text,
-      photoIds: _photos.text
-          .split(',')
-          .map((value) => value.trim())
-          .where((value) => value.isNotEmpty),
+      photoIds: _photos,
       publicFields: _fields,
-      visibility: _visibility,
+      visibility: OfferVisibility.association,
       askingPrice: _askingPrice,
       priceMxn: _askingPrice ? null : rawPrice,
       municipality: _municipality.text.trim().isEmpty
           ? null
           : _municipality.text,
-      externalPublicationConfirmed: _externalConfirmed,
+      externalPublicationConfirmed: false,
       contactChannel: _contactChannel,
       contactValue: _contact.text.trim().isEmpty ? null : _contact.text,
       contactConsent: _contactConsent,
@@ -145,21 +310,22 @@ class _CommercialPageState extends State<CommercialPage> {
       return null;
     }
     if (!_askingPrice && rawPrice == null) {
-      setState(() => _notice = 'El precio debe ser un importe entero en MXN.');
+      setState(() => _notice = 'El precio admite hasta dos decimales en MXN.');
       return null;
     }
     return offer;
   }
 
-  Future<void> _createAndPublish() async {
+  Future<void> _createDraft() async {
     if (!_online) {
       setState(
         () => _notice = 'Conéctate a OviAPI para crear o publicar una oferta.',
       );
       return;
     }
-    if (!_canPrepare) return;
-    final draft = _readDraft();
+    if (!_canPrepare || _busy) return;
+    final before = _session;
+    final draft = _pendingDraft ?? _readDraft();
     if (draft == null) return;
     setState(() {
       _busy = true;
@@ -172,37 +338,20 @@ class _CommercialPageState extends State<CommercialPage> {
       draft: draft,
       online: _online,
     );
-    if (!mounted) return;
+    if (!mounted || !identical(_session, before)) return;
     if (created is! CommercialSucceeded) {
       setState(() {
         _busy = false;
-        _notice = (created as CommercialFailed).message;
+        final failure = created as CommercialFailed;
+        _pendingDraft = failure.unknownOutcome ? draft : null;
+        _notice = failure.message;
       });
       return;
     }
-    var finalOffer = created.offer;
-    if (_canPublish && _owner) {
-      final published = await service.publish(
-        ranchId: ranchId,
-        offerId: finalOffer.id,
-        confirmedFields: draft.publicFields,
-        confirmedAudience: draft.visibility,
-        ownerConfirmed: true,
-        online: _online,
-      );
-      if (published is CommercialSucceeded) {
-        finalOffer = published.offer;
-      } else {
-        setState(() {
-          _busy = false;
-          _createdDraft = finalOffer;
-          _notice = (published as CommercialFailed).message;
-        });
-        return;
-      }
-    }
+    final finalOffer = created.offer;
     setState(() {
       _busy = false;
+      _pendingDraft = null;
       _createdDraft = finalOffer.status == OfferStatus.draft
           ? finalOffer
           : null;
@@ -217,25 +366,90 @@ class _CommercialPageState extends State<CommercialPage> {
   }
 
   Future<void> _publishDraft(CommercialOffer offer) async {
-    if (!_online || !_owner) return;
-    final fields = _fields.toList();
-    if (fields.isEmpty) {
-      setState(() => _notice = 'Elige los campos públicos antes de publicar.');
+    final ranchId = _ranchId;
+    final affiliations = AffiliationScope.maybeOf(context)?.service;
+    if (!_online || !_canPublish || _busy || ranchId == null) return;
+    if (offer.photoIds.isEmpty) {
+      setState(
+        () => _notice = 'La oferta necesita una foto comercial confirmada antes de publicar.',
+      );
       return;
     }
+    if (affiliations == null) {
+      setState(
+        () => _notice = 'No se pudo consultar la afiliación del rancho.',
+      );
+      return;
+    }
+    final before = _session;
+    final key = (offer.id, offer.version);
+    final fields = _confirmedFields[key] ?? _fields.toList(growable: false);
     setState(() {
       _busy = true;
       _notice = null;
     });
+    String? associationId;
+    var page = 1;
+    while (mounted && identical(_session, before)) {
+      final result = await affiliations.listAffiliations(ranchId, page: page);
+      if (result is! AffiliationListLoaded) break;
+      for (final a in result.affiliations) {
+        if (a.status == AffiliationStatus.active) {
+          associationId = a.associationId;
+          break;
+        }
+      }
+      if (associationId != null || !result.hasNext || page >= 100) break;
+      page++;
+    }
+    if (!mounted || !identical(_session, before)) return;
+    if (associationId == null) {
+      setState(() {
+        _busy = false;
+        _notice =
+            'Confirma que el rancho tiene una afiliación activa para publicar.';
+      });
+      return;
+    }
+    setState(() => _busy = false);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Confirmar publicación'),
+        content: Text(
+          'Alcance: ${offer.visibility.label}.\n\n'
+          'Se mostrarán la descripción, las fotos, el municipio y el '
+          'contacto autorizado. ${fields.where((field) => field != PublicOfferField.description).map((field) => field.label).join(', ')}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Publicar oferta'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || !identical(_session, before)) return;
+    if (confirmed != true || !_canPublish || !_online) return;
+    setState(() => _busy = true);
+    _confirmedFields[key] = fields;
     final result = await _service!.publish(
-      ranchId: _ranchId!,
+      ranchId: ranchId,
       offerId: offer.id,
+      baseVersion: offer.version,
+      associationId: associationId,
+      operationId: _operation(offer, 'publish'),
       confirmedFields: fields,
-      confirmedAudience: _visibility,
+      confirmedAudience: offer.visibility,
       ownerConfirmed: true,
       online: _online,
     );
-    if (!mounted) return;
+    if (!mounted || !identical(_session, before)) return;
+    _settle(offer, 'publish', result);
     setState(() {
       _busy = false;
       if (result is CommercialSucceeded) {
@@ -252,7 +466,8 @@ class _CommercialPageState extends State<CommercialPage> {
   }
 
   Future<void> _reserve(CommercialOffer offer) async {
-    if (!_online) return;
+    if (!_online || !_canManage || _busy) return;
+    final before = _session;
     setState(() {
       _busy = true;
       _notice = null;
@@ -260,13 +475,18 @@ class _CommercialPageState extends State<CommercialPage> {
     final result = await _service!.reserve(
       ranchId: _ranchId!,
       offerId: offer.id,
+      baseVersion: offer.version,
+      operationId: _operation(offer, 'reserve'),
       online: _online,
     );
+    if (!mounted || !identical(_session, before)) return;
+    _settle(offer, 'reserve', result);
     _applyAction(result, offer);
   }
 
   Future<void> _pause(CommercialOffer offer) async {
-    if (!_online) return;
+    if (!_online || !_canManage || _busy) return;
+    final before = _session;
     setState(() {
       _busy = true;
       _notice = null;
@@ -274,26 +494,33 @@ class _CommercialPageState extends State<CommercialPage> {
     final result = await _service!.pause(
       ranchId: _ranchId!,
       offerId: offer.id,
+      baseVersion: offer.version,
+      operationId: _operation(offer, 'pause'),
       reason: 'Pausa solicitada por el dueño',
       online: _online,
     );
+    if (!mounted || !identical(_session, before)) return;
+    _settle(offer, 'pause', result);
     _applyAction(result, offer);
   }
 
   Future<void> _close(CommercialOffer offer) async {
-    if (!_online) return;
+    if (!_online || !_canManage || _busy) return;
+    final before = _session;
     setState(() {
       _busy = true;
       _notice = null;
     });
-    final movementId = _movement.text.trim();
     final result = await _service!.close(
       ranchId: _ranchId!,
       offerId: offer.id,
-      reason: movementId.isEmpty ? 'Retirada por el dueño' : 'Venta confirmada',
-      movementId: movementId.isEmpty ? null : movementId,
+      baseVersion: offer.version,
+      operationId: _operation(offer, 'close'),
+      reason: 'Retiro de la oferta comercial',
       online: _online,
     );
+    if (!mounted || !identical(_session, before)) return;
+    _settle(offer, 'close', result);
     _applyAction(result, offer);
   }
 
@@ -328,7 +555,7 @@ class _CommercialPageState extends State<CommercialPage> {
         ),
       );
     }
-    if (service == null || !_canPrepare) {
+    if (service == null || (!_canPrepare && !_canRead && !_canManage)) {
       return const Scaffold(
         body: StatusPanel(
           kind: StatusKind.warning,
@@ -364,156 +591,160 @@ class _CommercialPageState extends State<CommercialPage> {
               liveRegion: true,
             ),
           ],
-          const SizedBox(height: 16),
-          const SectionHeading('Preparar oferta', large: true),
-          const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('animal-id'),
-            controller: _animal,
-            decoration: const InputDecoration(
-              labelText: 'ID del animal activo',
-              helperText: 'Selecciona el animal de este rancho; OviAPI vuelve a validar que siga disponible.',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('description'),
-            controller: _description,
-            maxLines: 3,
-            decoration: const InputDecoration(
-              labelText: 'Descripción visible',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('photo-ids'),
-            controller: _photos,
-            decoration: const InputDecoration(
-              labelText: 'IDs de fotos autorizadas',
-              helperText: 'Separa los IDs de archivos autorizados con comas.',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('municipality'),
-            controller: _municipality,
-            decoration: const InputDecoration(
-              labelText: 'Municipio aproximado',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text('Campos públicos que confirmas'),
-          for (final field in PublicOfferField.values)
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _fields.contains(field),
-              title: Text(field.label),
-              onChanged: (value) => setState(
-                () =>
-                    value == true ? _fields.add(field) : _fields.remove(field),
-              ),
-            ),
-          const Divider(),
-          const Text('Visibilidad'),
-          DropdownButtonFormField<OfferVisibility>(
-            initialValue: _visibility,
-            decoration: const InputDecoration(labelText: 'Alcance visible'),
-            items: [
-              for (final visibility in OfferVisibility.values)
-                DropdownMenuItem(
-                  value: visibility,
-                  child: Text(visibility.label),
-                ),
-            ],
-            onChanged: (value) => setState(() {
-              _visibility = value ?? OfferVisibility.association;
-              if (_visibility == OfferVisibility.association) {
-                _externalConfirmed = false;
-              }
-            }),
-          ),
-          if (_visibility == OfferVisibility.external)
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _externalConfirmed,
-              title: const Text(
-                'Confirmo expresamente, como dueño, la publicación fuera de la asociación y los campos anteriores.',
-              ),
-              onChanged: (value) =>
-                  setState(() => _externalConfirmed = value ?? false),
-            ),
-          const Divider(),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Precio a consultar'),
-            value: _askingPrice,
-            onChanged: (value) => setState(() => _askingPrice = value),
-          ),
-          if (!_askingPrice)
+          if (_canPrepare && _pendingDraft == null) ...[
+            const SizedBox(height: 16),
+            const SectionHeading('Preparar oferta', large: true),
+            const SizedBox(height: 12),
             TextField(
-              controller: _price,
-              keyboardType: TextInputType.number,
+              key: const ValueKey('offer-folio'),
+              controller: _folio,
+              enabled: !_busy,
+              onChanged: (_) => setState(() {
+                _animal = null;
+                _photos.clear();
+                _pendingPhoto = null;
+                _photoAttempted = false;
+              }),
               decoration: const InputDecoration(
-                labelText: 'Precio en MXN',
-                prefixText: r'$ ',
+                labelText: 'Folio del ovino',
                 border: OutlineInputBorder(),
               ),
             ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('contact-value'),
-            controller: _contact,
-            onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(
-              labelText: 'Contacto propio autorizado',
-              helperText:
-                  'No publiques teléfonos de trabajadores u otras personas.',
-              border: OutlineInputBorder(),
+            OutlinedButton.icon(
+              onPressed: _busy || !_online ? null : _findAnimal,
+              icon: const Icon(Icons.search),
+              label: const Text('Buscar ovino'),
             ),
-          ),
-          if (_contact.text.trim().isNotEmpty) ...[
-            DropdownButtonFormField<String>(
-              initialValue: _contactChannel,
-              decoration: const InputDecoration(labelText: 'Canal de contacto'),
-              items: const [
-                DropdownMenuItem(
-                  value: 'PHONE',
-                  child: Text('Teléfono propio'),
+            if (_animal case final selected?)
+              Text('Ovino seleccionado: ${selected.folio}'),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('description'),
+              controller: _description,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Descripción visible',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (_canUploadPhotos &&
+                PendingReviewScope.maybeOf(context)?.evidenceSource != null)
+              OutlinedButton.icon(
+                onPressed:
+                    _busy || !_online || _animal == null || _photos.length >= 10
+                    ? null
+                    : _uploadPhoto,
+                icon: const Icon(Icons.add_a_photo_outlined),
+                label: Text(
+                  _pendingPhoto == null
+                      ? 'Adjuntar foto'
+                      : _photoAttempted
+                      ? 'Reintentar foto'
+                      : 'Enviar foto',
                 ),
-                DropdownMenuItem(value: 'EMAIL', child: Text('Correo propio')),
-              ],
-              onChanged: (value) =>
-                  setState(() => _contactChannel = value ?? 'PHONE'),
+              )
+            else
+              const Text(
+                'Para publicar, adjunta una foto desde una cuenta y un dispositivo autorizados.',
+              ),
+            if (_photos.isNotEmpty) Text('${_photos.length} fotos confirmadas'),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('municipality'),
+              controller: _municipality,
+              decoration: const InputDecoration(
+                labelText: 'Municipio aproximado',
+                border: OutlineInputBorder(),
+              ),
             ),
-            CheckboxListTile(
+            const SizedBox(height: 12),
+            const Text('Campos públicos que confirmas'),
+            for (final field in PublicOfferField.values.where(
+              (field) => field != PublicOfferField.description,
+            ))
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _fields.contains(field),
+                title: Text(field.label),
+                onChanged: (value) => setState(
+                  () => value == true
+                      ? _fields.add(field)
+                      : _fields.remove(field),
+                ),
+              ),
+            const Divider(),
+            const Text('Visible para la asociación'),
+            const Divider(),
+            SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              value: _contactConsent,
-              title: const Text('Autorizo publicar este contacto propio.'),
-              onChanged: (value) =>
-                  setState(() => _contactConsent = value ?? false),
+              title: const Text('Precio a consultar'),
+              value: _askingPrice,
+              onChanged: (value) => setState(() => _askingPrice = value),
+            ),
+            if (!_askingPrice)
+              TextField(
+                controller: _price,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Precio en MXN',
+                  prefixText: r'$ ',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('contact-value'),
+              controller: _contact,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Contacto propio autorizado',
+                helperText:
+                    'No publiques teléfonos de trabajadores u otras personas.',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            if (_contact.text.trim().isNotEmpty) ...[
+              DropdownButtonFormField<String>(
+                initialValue: _contactChannel,
+                decoration: const InputDecoration(
+                  labelText: 'Canal de contacto',
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'PHONE',
+                    child: Text('Teléfono propio'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'EMAIL',
+                    child: Text('Correo propio'),
+                  ),
+                ],
+                onChanged: (value) =>
+                    setState(() => _contactChannel = value ?? 'PHONE'),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _contactConsent,
+                title: const Text('Autorizo publicar este contacto propio.'),
+                onChanged: (value) =>
+                    setState(() => _contactConsent = value ?? false),
+              ),
+            ],
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: _busy || !_online ? null : _createDraft,
+              icon: const Icon(Icons.publish),
+              label: const Text('Guardar borrador'),
             ),
           ],
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: _busy || !_online ? null : _createAndPublish,
-            icon: const Icon(Icons.publish),
-            label: Text(
-              _canPublish
-                  ? 'Crear borrador y publicar'
-                  : 'Crear borrador para el dueño',
-            ),
-          ),
-          if (_createdDraft != null && _canPublish) ...[
+          if (_pendingDraft != null) ...[
             const SizedBox(height: 8),
             OutlinedButton(
-              onPressed: _busy || !_online
-                  ? null
-                  : () => _publishDraft(_createdDraft!),
-              child: const Text('Confirmar y publicar borrador'),
+              onPressed: _busy || !_online ? null : _createDraft,
+              child: const Text('Reintentar el mismo borrador'),
             ),
           ],
           const SizedBox(height: 24),
@@ -523,7 +754,7 @@ class _CommercialPageState extends State<CommercialPage> {
                 child: SectionHeading('Ofertas del ámbito', large: true),
               ),
               IconButton(
-                onPressed: _busy || !_online ? null : _load,
+                onPressed: _busy || !_online || !_canRead ? null : _load,
                 tooltip: 'Actualizar ofertas',
                 icon: const Icon(Icons.refresh),
               ),
@@ -545,46 +776,62 @@ class _CommercialPageState extends State<CommercialPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Animal ${offer.animalId}',
+            offer.publicFolio == null
+                ? (offer.description.isEmpty
+                      ? 'Oferta de ovino'
+                      : offer.description)
+                : 'Ovino ${offer.publicFolio}',
             style: Theme.of(context).textTheme.titleMedium,
           ),
           Text('${offer.status.label} · ${offer.visibility.label}'),
+          if (!offer.available &&
+              (offer.status == OfferStatus.published ||
+                  offer.status == OfferStatus.reserved))
+            const Text('Esta oferta ya no está disponible.'),
           Text(
             offer.priceOnRequest
                 ? 'Precio a consultar'
                 : 'Precio: \$${offer.priceMxn} MXN',
           ),
-          if (offer.status == OfferStatus.published)
+          if (offer.publicFolio != null && offer.description.isNotEmpty)
+            Text(offer.description),
+          if (_canPublish &&
+              (offer.ranchId == _ranchId || offer.id == _createdDraft?.id) &&
+              (offer.status == OfferStatus.draft ||
+                  offer.status == OfferStatus.paused))
+            OutlinedButton(
+              onPressed: _busy || !_online || offer.photoIds.isEmpty
+                  ? null
+                  : () => _publishDraft(offer),
+              child: const Text('Confirmar y publicar borrador'),
+            ),
+          if (_canManage &&
+              offer.ranchId == _ranchId &&
+              (offer.status == OfferStatus.published ||
+                  offer.status == OfferStatus.reserved ||
+                  offer.status == OfferStatus.paused))
             Wrap(
               spacing: 8,
               children: [
-                TextButton(
-                  onPressed: _busy || !_online ? null : () => _reserve(offer),
-                  child: const Text('Reservar'),
-                ),
-                TextButton(
-                  onPressed: _busy || !_online ? null : () => _pause(offer),
-                  child: const Text('Pausar'),
-                ),
+                if (offer.status == OfferStatus.published && offer.available)
+                  TextButton(
+                    onPressed: _busy || !_online ? null : () => _reserve(offer),
+                    child: const Text('Reservar'),
+                  ),
+                if (offer.status != OfferStatus.paused)
+                  TextButton(
+                    onPressed: _busy || !_online ? null : () => _pause(offer),
+                    child: const Text('Pausar'),
+                  ),
                 TextButton(
                   onPressed: _busy || !_online ? null : () => _close(offer),
-                  child: const Text('Cerrar'),
+                  child: const Text('Retirar oferta'),
                 ),
               ],
             ),
           if (offer.status == OfferStatus.reserved)
             const Text(
               'La reserva no transfiere la propiedad ni cobra dinero.',
-            ),
-          if (offer.status == OfferStatus.published ||
-              offer.status == OfferStatus.reserved)
-            TextField(
-              controller: _movement,
-              decoration: const InputDecoration(
-                labelText:
-                    'ID de movimiento MOB-037 (solo al cerrar por venta)',
-                helperText: 'La venta requiere el movimiento formal confirmado. Vacío cierra por retiro, no por venta.',
-              ),
             ),
         ],
       ),

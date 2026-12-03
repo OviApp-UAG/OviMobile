@@ -29,7 +29,7 @@ class PeopleEntry extends StatelessWidget {
         PeopleServiceScope.maybeOf(context) == null) {
       return const SizedBox.shrink();
     }
-    final manages = canManagePeople(state.activeMembership);
+    final canInvite = invitableProfiles(state.activeMembership).isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -37,7 +37,7 @@ class PeopleEntry extends StatelessWidget {
         const SectionHeading('Personas', large: true),
         const SizedBox(height: 4),
         Text(
-          manages
+          canInvite
               ? 'Invita personas al rancho activo, ajusta sus permisos y '
                     'revisa las invitaciones que te hayan hecho.'
               : 'Revisa las invitaciones que te hayan hecho y tu acceso en '

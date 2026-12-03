@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:http/http.dart' as http;
 
 import '../api/api_client.dart';
@@ -25,17 +26,26 @@ abstract interface class MobileSessionStorage {
   Future<void> delete(String entry);
 }
 
+enum OperationalProfileStatus { current, updated, denied, unavailable }
+
 /// Conecta el acceso móvil con las sesiones revocables de OviAPI.
 /// El token de acceso vive en memoria. El refresh y el último contexto
 /// confirmado se guardan juntos en el almacén seguro del dispositivo.
 final class MobileAccessSession
-    implements AccessService, SessionCredentialPort {
+    implements
+        AccessService,
+        RegistrationNoticeProvider,
+        SessionCredentialPort {
   MobileAccessSession({
     required this._config,
     required http.Client httpClient,
     required this._session,
     MobileSessionStorage? storage,
     SessionExitStore? exitStore,
+    this.noticeVersion = const String.fromEnvironment(
+      'OVI_PRIVACY_NOTICE_VERSION',
+    ),
+    this.noticeText = const String.fromEnvironment('OVI_PRIVACY_NOTICE_TEXT'),
   }) : _http = httpClient,
        _exitStore = exitStore ?? const SecureSessionExitStore(),
        _storage =
@@ -50,6 +60,10 @@ final class MobileAccessSession
   final SessionController _session;
   final MobileSessionStorage _storage;
   final SessionExitStore _exitStore;
+  @override
+  final String noticeVersion;
+  @override
+  final String noticeText;
   Future<String>? _deviceId;
   Future<void>? _restoring;
   Future<String?>? _refreshing;
@@ -107,6 +121,7 @@ final class MobileAccessSession
     _Credentials? issued;
     try {
       await _restoring;
+      await _profileWrite;
       if (_session.state is ActiveSession) return AccessResult.authenticated;
       final device = await deviceId();
       final reply = await _api().post(
@@ -154,7 +169,39 @@ final class MobileAccessSession
     required String email,
     required String phone,
     required String password,
-  }) async => AccessResult.unavailable;
+    String? acceptedNoticeVersion,
+  }) async {
+    if (acceptedNoticeVersion != noticeVersion ||
+        noticeText.trim().isEmpty ||
+        noticeVersion.trim().isEmpty ||
+        noticeVersion.length > 32) {
+      return AccessResult.unavailable;
+    }
+    // El registro no emite sesión y no admite reintentos automáticos.
+    final reply = await _api().post(
+      'auth/register/',
+      body: {
+        'nombre': name,
+        'telefono': phone,
+        'email': email,
+        'password': password,
+        'privacy_notice_version': acceptedNoticeVersion,
+        'privacy_accepted': true,
+      },
+    );
+    if (reply case ApiSuccess(statusCode: 201, data: {'id': final String id})
+        when _uuid.hasMatch(id)) {
+      return AccessResult.registered;
+    }
+    if (reply is ApiNormalizedError && reply.statusCode == 400) {
+      return AccessResult.registrationRejected;
+    }
+    if (reply is ApiNormalizedError &&
+        (reply.statusCode == 429 || reply.statusCode == 503)) {
+      return AccessResult.unavailable;
+    }
+    return AccessResult.registrationUnknown;
+  }
 
   /// Se invoca una vez al entrar a la aplicación. El almacenamiento cifrado
   /// de un rancho sigue protegido por su propia concesión offline verificada.
@@ -197,7 +244,11 @@ final class MobileAccessSession
       final profileReply = await _api(renewed.accessToken).get('auth/me/');
       final profile = profileReply is ApiTransportError
           ? previous.profile
-          : _readProfile(profileReply, renewed, device);
+          : _readProfile(
+              profileReply,
+              renewed,
+              device,
+            )?.withPreferredRanch(previous.profile.activeRanch);
       if (profile == null || profile.institutionalOnly) {
         await _storage.delete(_sessionKey);
         await _revoke(renewed.refreshToken);
@@ -214,6 +265,7 @@ final class MobileAccessSession
 
   Future<String?> accessToken() async {
     if (_ending != null) return null;
+    await _profileWrite;
     final active = _session.state;
     final saved = _saved;
     if (active is! ActiveSession ||
@@ -232,13 +284,140 @@ final class MobileAccessSession
         .whenComplete(() => _refreshing = null);
   }
 
+  Future<void>? _profileWrite;
+  Future<bool>? _membershipRefresh;
+
+  String _pendingMembershipKey(String accountId) =>
+      'membership:${_config.baseUri}:$accountId';
+
+  Future<void> rememberMembership(String accountId, String ranchId) =>
+      _storage.write(_pendingMembershipKey(accountId), ranchId);
+
+  Future<String?> pendingMembership(String accountId) async {
+    final current = _session.state;
+    if (current is! ActiveSession || current.account.id != accountId) {
+      return null;
+    }
+    return _storage.read(_pendingMembershipKey(accountId));
+  }
+
+  /// Guarda la selección en el mismo contexto protegido que su credencial.
+  /// La autorización offline del rancho sigue evaluándose por separado.
+  Future<bool> selectRanch(ActiveSession expected, String ranchId) async {
+    try {
+      while (_profileWrite != null) {
+        await _profileWrite;
+      }
+      final current = _saved;
+      if (!_isCurrent(expected) ||
+          _membershipRefresh != null ||
+          current == null ||
+          current.profile.account.id != expected.account.id ||
+          expected.account.needsContactVerification ||
+          !expected.memberships.any((link) => link.ranch.id == ranchId)) {
+        return false;
+      }
+      final profile = current.profile.withPreferredRanch(ranchId);
+      if (profile.activeRanch != ranchId) return false;
+      var selected = false;
+      await _saveWithProfileLock(
+        _SavedSession(current.refreshToken, profile),
+        onSaved: () =>
+            selected = _isCurrent(expected) && _session.selectRanch(ranchId),
+      );
+      return selected;
+    } on Exception {
+      return false;
+    }
+  }
+
+  /// Selecciona el vínculo confirmado por el servidor y conserva sus permisos
+  /// en el mismo registro seguro que la credencial de esta cuenta.
+  Future<bool> refreshMembership(String accountId, String ranchId) async {
+    if (_membershipRefresh != null) return false;
+    final updating = _refreshMembership(accountId, ranchId);
+    _membershipRefresh = updating;
+    try {
+      return await updating;
+    } finally {
+      _membershipRefresh = null;
+    }
+  }
+
+  Future<bool> _refreshMembership(String accountId, String ranchId) async {
+    final initial = _session.state;
+    if (initial is! ActiveSession || initial.account.id != accountId) {
+      return false;
+    }
+    try {
+      if (!_uuid.hasMatch(ranchId)) return false;
+      await rememberMembership(accountId, ranchId);
+      final token = await accessToken();
+      final credentials = _credentials;
+      if (token == null || credentials == null) return false;
+      final profile = await _loadProfile(credentials, await deviceId());
+      if (profile == null) return false;
+      await _refreshing;
+      while (_profileWrite != null) {
+        await _profileWrite;
+      }
+      final current = _saved;
+      if (current == null ||
+          current.profile.account.id != accountId ||
+          _ending != null ||
+          !identical(initial, _session.state)) {
+        return false;
+      }
+      if (profile.institutionalOnly) {
+        await _clearLocal();
+        return false;
+      }
+      final hasRanch =
+          !profile.account.needsContactVerification &&
+          profile.memberships.any((link) => link.ranch.id == ranchId);
+      if (!hasRanch &&
+          initial.memberships.isEmpty &&
+          profile.memberships.isEmpty) {
+        await _storage.delete(_pendingMembershipKey(accountId));
+        return false;
+      }
+      final selected = _Profile(
+        profile.account,
+        profile.deviceId,
+        profile.memberships,
+        hasRanch ? ranchId : profile.activeRanch,
+        false,
+      );
+      await _saveWithProfileLock(_SavedSession(current.refreshToken, selected));
+      if (_ending != null || !identical(initial, _session.state)) return false;
+      await _storage.delete(_pendingMembershipKey(accountId));
+      if (_ending != null || !identical(initial, _session.state)) return false;
+      _establish(selected);
+      return hasRanch;
+    } on Exception {
+      return false;
+    }
+  }
+
   Future<String?> _refresh(_SavedSession current) async {
     try {
       final reply = await _renew(current.refreshToken);
       final renewed = _Credentials.fromReply(reply);
       if (renewed != null && renewed.accountId == current.profile.account.id) {
         try {
-          await _save(_SavedSession(renewed.refreshToken, current.profile));
+          while (_profileWrite != null) {
+            await _profileWrite;
+          }
+          final latest = _saved;
+          if (latest == null ||
+              latest.refreshToken != current.refreshToken ||
+              latest.profile.account.id != renewed.accountId) {
+            await _revoke(renewed.refreshToken);
+            return null;
+          }
+          await _saveWithProfileLock(
+            _SavedSession(renewed.refreshToken, latest.profile),
+          );
         } on Exception {
           await _revoke(renewed.refreshToken);
           await _clearLocal();
@@ -248,10 +427,11 @@ final class MobileAccessSession
         return _ending == null ? renewed.accessToken : null;
       }
       if (renewed != null) await _revoke(renewed.refreshToken);
-      if (renewed != null ||
-          (reply is ApiNormalizedError &&
-              (reply.statusCode == 401 || reply.statusCode == 403))) {
-        await _clearLocal();
+      if (renewed != null || _isAuthenticationDenied(reply)) {
+        while (_profileWrite != null) {
+          await _profileWrite;
+        }
+        if (_saved?.refreshToken == current.refreshToken) await _clearLocal();
       }
     } on Exception {
       return null;
@@ -282,11 +462,13 @@ final class MobileAccessSession
     await _signingIn;
     await _restoring;
     await _refreshing;
+    await _profileWrite;
     final active = _session.state;
     if (active is ActiveSession && active.account.id == accountId) return null;
     final raw = await _storage.read(_sessionKey);
     final stored = raw == null ? null : _SavedSession.read(raw);
     if (stored?.profile.account.id != accountId) return null;
+    await _storage.delete(_pendingMembershipKey(accountId));
     await _storage.delete(_sessionKey);
     if (_saved?.profile.account.id == accountId) {
       _credentials = null;
@@ -298,13 +480,32 @@ final class MobileAccessSession
   Future<void> _clearLocal() async {
     _credentials = null;
     _saved = null;
+    final clearing = _storage.delete(_sessionKey);
+    _profileWrite = clearing;
     _session.clear();
-    await _storage.delete(_sessionKey);
+    try {
+      await clearing;
+    } finally {
+      if (identical(_profileWrite, clearing)) _profileWrite = null;
+    }
   }
 
   Future<void> _save(_SavedSession value) async {
     await _storage.write(_sessionKey, value.encode());
     _saved = value;
+  }
+
+  Future<void> _saveWithProfileLock(
+    _SavedSession value, {
+    void Function()? onSaved,
+  }) async {
+    final write = _save(value).then((_) => onSaved?.call());
+    _profileWrite = write;
+    try {
+      await write;
+    } finally {
+      if (identical(_profileWrite, write)) _profileWrite = null;
+    }
   }
 
   Future<ApiResult> _renew(String token) =>
@@ -335,11 +536,331 @@ final class MobileAccessSession
         : null;
   }
 
+  static bool _isAuthenticationDenied(ApiResult result) => switch (result) {
+    ApiNormalizedError(:final statusCode) ||
+    ApiOutOfContract(
+      :final statusCode,
+    ) => statusCode == 401 || statusCode == 403,
+    _ => false,
+  };
+
   void _establish(_Profile profile) => _session.establish(
     account: profile.account,
-    memberships: profile.memberships,
+    memberships: profile.account.needsContactVerification
+        ? const []
+        : profile.memberships,
     activeRanchId: profile.activeRanch,
   );
+
+  bool _isCurrent(ActiveSession expected) =>
+      _ending == null && identical(_session.state, expected);
+
+  Future<({ApiClient api, String device})?> _verifiedClient(
+    ActiveSession expected,
+  ) async {
+    if (!_isCurrent(expected)) return null;
+    final token = await accessToken();
+    final device = await deviceId();
+    if (token == null ||
+        _credentials?.accountId != expected.account.id ||
+        !_isCurrent(expected)) {
+      return null;
+    }
+    return (api: _api(token), device: device);
+  }
+
+  /// Revalida los vínculos en el servidor al recuperar conexión.
+  /// Una respuesta de transporte conserva la sesión protegida del teléfono.
+  Future<OperationalProfileStatus> revalidateOperationalProfile(
+    ActiveSession expected,
+  ) async {
+    try {
+      final client = await _verifiedClient(expected);
+      if (client == null) {
+        return _session.state is NoSession
+            ? OperationalProfileStatus.denied
+            : OperationalProfileStatus.unavailable;
+      }
+      final response = await client.api.get('auth/me/');
+      await _refreshing;
+      while (_profileWrite != null) {
+        await _profileWrite;
+      }
+      if (!_isCurrent(expected)) return OperationalProfileStatus.unavailable;
+
+      if (_isAuthenticationDenied(response)) {
+        await _clearLocal();
+        return OperationalProfileStatus.denied;
+      }
+      final profile = response is ApiSuccess
+          ? _Profile.read(response.data)
+          : null;
+      if (profile == null) {
+        return OperationalProfileStatus.unavailable;
+      }
+      if (profile.account.id != expected.account.id ||
+          profile.deviceId != client.device ||
+          profile.institutionalOnly) {
+        await _clearLocal();
+        return OperationalProfileStatus.denied;
+      }
+      if (profile.account.contactVerificationRequired == null) {
+        return OperationalProfileStatus.unavailable;
+      }
+      final saved = _saved;
+      if (saved == null || saved.profile.account.id != expected.account.id) {
+        return OperationalProfileStatus.unavailable;
+      }
+      final account = profile.account;
+      if (account.name == expected.account.name &&
+          account.phoneVerified == expected.account.phoneVerified &&
+          account.emailVerified == expected.account.emailVerified &&
+          account.contactVerificationRequired ==
+              expected.account.contactVerificationRequired &&
+          _sameMemberships(expected.memberships, profile.memberships)) {
+        return OperationalProfileStatus.current;
+      }
+      if (_membershipRefresh != null) {
+        return OperationalProfileStatus.unavailable;
+      }
+      final updated = profile.withPreferredRanch(expected.activeRanch?.id);
+      var applied = false;
+      try {
+        await _saveWithProfileLock(
+          _SavedSession(saved.refreshToken, updated),
+          onSaved: () {
+            if (!_isCurrent(expected)) return;
+            _establish(updated);
+            applied = true;
+          },
+        );
+      } on Exception {
+        if (_isCurrent(expected)) await _clearLocal();
+        return OperationalProfileStatus.denied;
+      }
+      return applied
+          ? OperationalProfileStatus.updated
+          : OperationalProfileStatus.unavailable;
+    } on Exception {
+      return OperationalProfileStatus.unavailable;
+    }
+  }
+
+  static bool _sameMemberships(
+    List<RanchMembership> expected,
+    List<RanchMembership> actual,
+  ) =>
+      actual.length == expected.length &&
+      expected.every(
+        (current) => actual.any(
+          (link) =>
+              link.isActive &&
+              current.isActive &&
+              link.ranch.id == current.ranch.id &&
+              link.profile == current.profile &&
+              setEquals(link.permissions, current.permissions),
+        ),
+      );
+
+  Future<bool> verifyOnlineProfile(ActiveSession expected) async {
+    try {
+      final client = await _verifiedClient(expected);
+      if (client == null) return false;
+      final response = await client.api.get('auth/me/');
+      final profile = response is ApiSuccess
+          ? _Profile.read(response.data)
+          : null;
+      if (!_isCurrent(expected) ||
+          profile == null ||
+          profile.account.id != expected.account.id ||
+          profile.deviceId != client.device ||
+          profile.institutionalOnly ||
+          profile.account.contactVerificationRequired == null ||
+          profile.account.needsContactVerification) {
+        return false;
+      }
+      return _sameMemberships(expected.memberships, profile.memberships);
+    } on Exception {
+      return false;
+    }
+  }
+
+  Future<bool> reauthenticate(ActiveSession expected, String password) async {
+    if (password.isEmpty) return false;
+    try {
+      final client = await _verifiedClient(expected);
+      if (client == null) return false;
+      final result = await client.api.post(
+        'auth/reauthenticate/',
+        body: {'password': password},
+      );
+      if (result
+          case ApiSuccess(
+            statusCode: 200,
+            data: {'valid_until': final String expiry},
+          )
+          when _isCurrent(expected)) {
+        return DateTime.tryParse(expiry)?.isAfter(DateTime.now()) ?? false;
+      }
+      return false;
+    } on Exception {
+      return false;
+    }
+  }
+
+  Future<PendingContacts?> loadPendingContacts(ActiveSession expected) async {
+    try {
+      final client = await _verifiedClient(expected);
+      if (client == null) return null;
+      final response = await client.api.get('auth/me/');
+      if (!_isCurrent(expected) ||
+          response is! ApiSuccess ||
+          response.data is! Map<String, Object?>) {
+        return null;
+      }
+      final data = response.data! as Map<String, Object?>;
+      if (data['id'] != expected.account.id ||
+          data['device_id'] != client.device) {
+        return null;
+      }
+      final email = switch ((data['email_verified'], data['email'])) {
+        (false, final String value) when value.isNotEmpty => value,
+        _ => null,
+      };
+      final phone = switch ((data['phone_verified'], data['telefono'])) {
+        (false, final String value) when value.isNotEmpty => value,
+        _ => null,
+      };
+      return PendingContacts(
+        email: email,
+        phone: phone,
+        service: _BoundContactVerification(
+          contacts: {
+            ContactChannel.email: ?email,
+            ContactChannel.phone: ?phone,
+          },
+          isCurrent: () => _isCurrent(expected),
+          client: () async => (await _verifiedClient(expected))?.api,
+        ),
+      );
+    } on Exception {
+      return null;
+    }
+  }
+
+  Future<bool> refreshVerifiedProfile(ActiveSession expected) async {
+    try {
+      final client = await _verifiedClient(expected);
+      if (client == null) return false;
+      final response = await client.api.get('auth/me/');
+      final profile = response is ApiSuccess
+          ? _Profile.read(response.data)
+          : null;
+      await _refreshing;
+      while (_profileWrite != null) {
+        await _profileWrite;
+      }
+      final current = _saved;
+      if (!_isCurrent(expected) ||
+          profile == null ||
+          profile.deviceId != client.device ||
+          profile.account.id != expected.account.id ||
+          profile.institutionalOnly ||
+          current == null ||
+          current.profile.account.id != expected.account.id) {
+        return false;
+      }
+      final activeRanch = expected.activeRanch?.id;
+      final updated = _Profile(
+        profile.account,
+        profile.deviceId,
+        profile.memberships,
+        profile.memberships.any((link) => link.ranch.id == activeRanch)
+            ? activeRanch
+            : profile.activeRanch,
+        false,
+      );
+      await _saveWithProfileLock(_SavedSession(current.refreshToken, updated));
+      if (!_isCurrent(expected)) return false;
+      _establish(updated);
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+}
+
+final class _BoundContactVerification implements ContactVerificationService {
+  _BoundContactVerification({
+    required this.contacts,
+    required this.isCurrent,
+    required this.client,
+  });
+
+  final Map<ContactChannel, String> contacts;
+  final bool Function() isCurrent;
+  final Future<ApiClient?> Function() client;
+  final _challenges = <ContactChannel, String>{};
+
+  @override
+  Future<VerificationSendResult> sendCode(
+    ContactChannel channel,
+    String contact,
+  ) async {
+    if (contacts[channel] != contact) return VerificationSendResult.unavailable;
+    final api = await client();
+    if (api == null) return VerificationSendResult.unavailable;
+    final (route, field) = switch (channel) {
+      ContactChannel.email => ('email-verifications', 'email'),
+      ContactChannel.phone => ('phone-verifications', 'telefono'),
+    };
+    final result = await api.post('auth/$route/', body: {field: contact});
+    if (result
+        case ApiSuccess(
+          statusCode: 202,
+          data: {'challenge_id': final String challenge, 'status': 'PENDING'},
+        )
+        when isCurrent() && _uuid.hasMatch(challenge)) {
+      _challenges[channel] = challenge;
+      return VerificationSendResult.sent;
+    }
+    return VerificationSendResult.unavailable;
+  }
+
+  @override
+  Future<VerificationResult> verifyCode(
+    ContactChannel channel,
+    String contact,
+    String code,
+  ) async {
+    final challenge = _challenges[channel];
+    if (contacts[channel] != contact || challenge == null) {
+      return VerificationResult.unavailable;
+    }
+    final api = await client();
+    if (api == null) return VerificationResult.unavailable;
+    final result = await api.post(
+      'auth/verifications/$challenge/confirm/',
+      body: {'code': code},
+    );
+    if (!isCurrent()) return VerificationResult.unavailable;
+    if (result
+        case ApiSuccess(
+          statusCode: 200,
+          data: {
+            'challenge_id': final String id,
+            'status': 'VERIFIED',
+            'channel': final String verifiedChannel,
+          },
+        )
+        when id == challenge && verifiedChannel == channel.name.toUpperCase()) {
+      _challenges.remove(channel);
+      return VerificationResult.verified;
+    }
+    return result is ApiNormalizedError && result.statusCode == 400
+        ? VerificationResult.invalidCode
+        : VerificationResult.unavailable;
+  }
 }
 
 final class _SecureSessionStorage implements MobileSessionStorage {
@@ -445,9 +966,20 @@ final class _Profile {
   final String? activeRanch;
   final bool institutionalOnly;
 
+  _Profile withPreferredRanch(String? ranchId) =>
+      ranchId != null &&
+          ranchId != activeRanch &&
+          !account.needsContactVerification &&
+          memberships.any((link) => link.ranch.id == ranchId)
+      ? _Profile(account, deviceId, memberships, ranchId, institutionalOnly)
+      : this;
+
   Map<String, Object?> toJson() => {
     'id': account.id,
     'nombre': account.name,
+    'phone_verified': account.phoneVerified,
+    'email_verified': account.emailVerified,
+    'contact_verification_required': account.contactVerificationRequired,
     'device_id': deviceId,
     'memberships': [
       for (final link in memberships)
@@ -463,6 +995,14 @@ final class _Profile {
   };
 
   static _Profile? read(Object? value) {
+    if (value is! Map<String, Object?>) return null;
+    for (final key in [
+      'phone_verified',
+      'email_verified',
+      'contact_verification_required',
+    ]) {
+      if (value[key] != null && value[key] is! bool) return null;
+    }
     if (value
         case {
           'id': final String id,
@@ -511,7 +1051,14 @@ final class _Profile {
         }
       }
       return _Profile(
-        Account(id: id, name: name),
+        Account(
+          id: id,
+          name: name,
+          phoneVerified: value['phone_verified'] as bool?,
+          emailVerified: value['email_verified'] as bool?,
+          contactVerificationRequired:
+              value['contact_verification_required'] as bool?,
+        ),
         device,
         memberships,
         preferred ?? (memberships.isEmpty ? null : memberships.first.ranch.id),

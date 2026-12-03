@@ -157,6 +157,20 @@ void main() {
         await expectReachable(tester, find.text('Buscar madre'));
         await expectReachable(tester, registerSubmit());
         expect(tester.takeException(), isNull);
+        final ownerConfirmation = find.widgetWithText(
+          CheckboxListTile,
+          'Soy el propietario de este animal',
+        );
+        await tester.scrollUntilVisible(
+          ownerConfirmation,
+          -120,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(ownerConfirmation).height,
+          greaterThanOrEqualTo(48),
+        );
         await expectAccessibilityGuidelines(tester);
         handle.dispose();
       });

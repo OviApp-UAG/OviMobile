@@ -149,16 +149,17 @@ class _OffspringFormState extends State<OffspringForm> {
           initialValue: child.paternity,
           decoration: const InputDecoration(labelText: 'Filiación paterna'),
           items: [
-            if (pregnancy?.fatherId != null) ...const [
-              DropdownMenuItem(
+            if (pregnancy?.fatherId != null &&
+                !widget.draft.suggestionIsPresumed)
+              const DropdownMenuItem(
                 value: PaternityType.internal,
                 child: Text('Padre de la gestación'),
               ),
-              DropdownMenuItem(
+            if (pregnancy?.fatherId != null)
+              const DropdownMenuItem(
                 value: PaternityType.presumed,
                 child: Text('Presunta'),
               ),
-            ],
             const DropdownMenuItem(
               value: PaternityType.unknown,
               child: Text('Desconocida'),

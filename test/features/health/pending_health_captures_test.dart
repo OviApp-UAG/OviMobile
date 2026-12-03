@@ -677,6 +677,12 @@ class _ThrowingService implements HealthService {
   int submits = 0;
 
   @override
+  Future<HealthTreatmentsResult> listTreatments({
+    required String ranchId,
+    required String animalId,
+  }) => throw UnimplementedError();
+
+  @override
   Future<HealthProductsResult> listProducts({String? name}) =>
       throw UnimplementedError();
 

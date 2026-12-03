@@ -59,9 +59,8 @@ final class RanchCreated extends RanchCreationResult {
   /// Es deliberadamente un booleano: la advertencia no puede traer datos
   /// del otro rancho ni de terceros, y los ranchos nunca se fusionan.
   ///
-  /// `CONTRATOS_API.md` todavía no define cómo viaja esta advertencia en la
-  /// respuesta de `POST ranches/`; hasta que lo haga, la implementación
-  /// contra OviAPI siempre entrega `false`.
+  /// La API consolidada informa la posible coincidencia sin datos de terceros
+  /// mediante la advertencia `POSSIBLE_RANCH_MATCH`.
   final bool possibleCoincidence;
 }
 

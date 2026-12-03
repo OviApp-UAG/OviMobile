@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../pages/account_ranch_page.dart';
-import 'context_bar.dart';
 
 /// Área de cuenta en línea para una sesión sin ningún vínculo activo.
 ///
@@ -21,19 +20,13 @@ class AccountOnlyShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('OviApp')),
+      appBar: AppBar(title: const Text('Mi cuenta')),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ContextBar(),
-                Expanded(child: AccountRanchPage()),
-              ],
-            ),
+            child: const AccountRanchPage(),
           ),
         ),
       ),

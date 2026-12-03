@@ -10,6 +10,7 @@ import 'package:ovimobile/ranches/ranch_models.dart';
 import 'package:ovimobile/ranches/ranch_service.dart';
 
 import '../support/ranch_fakes.dart';
+import '../support/pending_intent_fakes.dart';
 
 const _accountA = 'cuenta-ficticia-a';
 const _accountB = 'cuenta-ficticia-b';
@@ -77,6 +78,38 @@ void main() {
 
   setUp(() => creations = PendingRanchCreations(now: () => firstSent));
   tearDown(() => creations.dispose());
+
+  test('un alta confirmada conserva su operación si no se pudo guardar el rancho para revalidación', () async {
+    final store = MemoryPendingIntentStore();
+    final service = FakeRanchService();
+    final pending = PendingRanchCreations(
+      store: store,
+      rememberMembership: (account, ranch) async {
+        expect(account, _accountA);
+        expect(ranch, serverRanchId);
+        expect(store.entries, isNotEmpty);
+        throw Exception('Almacenamiento de sesión no disponible');
+      },
+    );
+    addTearDown(pending.dispose);
+    await pending.restore(_accountA);
+    expect(
+      await pending.create(
+        service,
+        accountId: _accountA,
+        draft: draftNamed(newRanchName),
+      ),
+      isA<RanchCreated>(),
+    );
+    final operationId = service.calls.single.operationId;
+    expect(pending.pendingFor(_accountA)?.operationId, operationId);
+    final reopened = PendingRanchCreations(store: store);
+    addTearDown(reopened.dispose);
+    await reopened.restore(_accountA);
+    expect(reopened.pendingFor(_accountA)?.operationId, operationId);
+    expect(reopened.pendingFor(_accountA)?.inDoubt, isTrue);
+    expect(service.calls, hasLength(1));
+  });
 
   test('registra el alta antes de enviar, con su instante', () async {
     final service = FakeRanchService()

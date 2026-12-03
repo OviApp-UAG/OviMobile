@@ -6,13 +6,27 @@ library;
 
 /// Cuenta de la persona que usa la aplicación (tipo Usuario del contrato).
 final class Account {
-  const Account({required this.id, required this.name});
+  const Account({
+    required this.id,
+    required this.name,
+    this.phoneVerified,
+    this.emailVerified,
+    this.contactVerificationRequired,
+  });
 
   /// Identificador interno; no se muestra en la interfaz.
   final String id;
 
   /// Nombre visible (`nombre`).
   final String name;
+  final bool? phoneVerified;
+  final bool? emailVerified;
+  final bool? contactVerificationRequired;
+
+  bool get needsContactVerification =>
+      contactVerificationRequired == true &&
+      phoneVerified != true &&
+      emailVerified != true;
 }
 
 /// Rancho al que la cuenta tiene acceso (tipo Rancho del contrato).

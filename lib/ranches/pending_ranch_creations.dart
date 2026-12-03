@@ -111,8 +111,11 @@ typedef _Step = ({RanchCreationResult result, _Effect? effect});
 /// Sin [PendingIntentStore] (pruebas de pantallas) las altas viven solo en
 /// memoria; la aplicación siempre proporciona uno.
 class PendingRanchCreations extends ChangeNotifier {
-  PendingRanchCreations({this._store, DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  PendingRanchCreations({
+    this._store,
+    DateTime Function()? now,
+    this.rememberMembership,
+  }) : _now = now ?? DateTime.now;
 
   /// Tipo de intención en [PendingIntentStore].
   static const String intentKind = 'ranch_create';
@@ -121,6 +124,8 @@ class PendingRanchCreations extends ChangeNotifier {
   static const int _formatVersion = 1;
 
   final PendingIntentStore? _store;
+  final Future<void> Function(String accountId, String ranchId)?
+  rememberMembership;
   final DateTime Function() _now;
   final Map<String, PendingRanchCreation> _pending = {};
   final Map<String, Future<RanchCreationResult>> _inFlight = {};
@@ -344,6 +349,17 @@ class PendingRanchCreations extends ChangeNotifier {
     } finally {
       // Siempre, aunque el servicio lance un [Error]: el alta nunca se queda
       // «enviando» para siempre y conserva su identificador y contenido.
+      final remember = rememberMembership;
+      if (step.result case RanchCreated(:final ranch)
+          when remember != null && !_disposed) {
+        try {
+          // Primero persiste el vínculo, después retira la intención del alta.
+          // Un cierre entre ambas escrituras deja el mismo acuse recuperable.
+          await remember(accountId, ranch.id);
+        } on Exception {
+          step = (result: step.result, effect: _Effect.keepInDoubt);
+        }
+      }
       final effect = _record(accountId, pending, step);
       // Lo guardado se pone al día antes de liberar la cuenta: una alta
       // nueva no puede cruzarse con el retiro de la anterior.

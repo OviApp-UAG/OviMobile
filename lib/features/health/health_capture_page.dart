@@ -44,6 +44,7 @@ class HealthCapturePage extends StatefulWidget {
     required this.service,
     required this.animals,
     required this.captures,
+    this.initialAnimal,
     this.today,
   });
 
@@ -59,6 +60,7 @@ class HealthCapturePage extends StatefulWidget {
   /// Consulta de animales del rancho (MOB-010), para elegirlos por folio.
   final AnimalService animals;
   final PendingHealthCaptures captures;
+  final CaptureAnimal? initialAnimal;
 
   /// Reloj para las pruebas; por omisión, el del teléfono.
   final DateTime Function()? today;
@@ -99,6 +101,8 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
   int _animalsPage = 0;
   bool _animalsHaveMore = false;
   bool _loadingAnimals = false;
+  bool _loadingInitialAnimal = false;
+  String? _initialAnimalMessage;
   String? _animalsProblem;
   bool _searching = false;
   String? _folioMessage;
@@ -148,6 +152,11 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
     _loadingProducts = true;
     unawaited(_fetchProducts());
     unawaited(_loadApplicators());
+    final initial = widget.initialAnimal;
+    if (!_isBatch && initial != null) {
+      _loadingInitialAnimal = true;
+      unawaited(_resolveInitialAnimal(initial));
+    }
     if (_isBatch) {
       _loadingAnimals = true;
       unawaited(_fetchAnimals());
@@ -237,6 +246,33 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
           }
         case AnimalListFailed(:final message):
           _animalsProblem = '${message.title} ${message.action}';
+      }
+    });
+  }
+
+  Future<void> _resolveInitialAnimal(CaptureAnimal initial) async {
+    final result = await widget.animals.listAnimals(
+      ranchId: _ranchId,
+      folio: initial.folio,
+    );
+    if (!mounted) return;
+    setState(() {
+      _loadingInitialAnimal = false;
+      switch (result) {
+        case AnimalListLoaded(:final animals):
+          final matching = animals
+              .where(
+                (item) => item.id.toLowerCase() == initial.id.toLowerCase(),
+              )
+              .firstOrNull;
+          if (matching == null) {
+            _initialAnimalMessage =
+                'No encontramos este ovino en el rancho. Búscalo por folio.';
+          } else {
+            _animal = CaptureAnimal(id: matching.id, folio: matching.folio);
+          }
+        case AnimalListFailed():
+          _initialAnimalMessage = 'No se pudo comprobar el ovino. Búscalo por folio para continuar.';
       }
     });
   }
@@ -778,7 +814,15 @@ class _HealthCapturePageState extends State<HealthCapturePage> {
               child: const Text('Cambiar de animal'),
             ),
           ),
+        ] else if (_loadingInitialAnimal) ...[
+          const LoadingView(label: 'Comprobando el ovino…'),
         ] else ...[
+          if (_initialAnimalMessage case final message?)
+            StatusPanel(
+              kind: StatusKind.warning,
+              title: message,
+              message: 'Comprueba el folio antes de registrar la aplicación.',
+            ),
           ..._folioSearch('Folio del animal'),
           if (_errors[HealthField.animal] case final error?) ...[
             const SizedBox(height: 8),

@@ -3,6 +3,9 @@ enum ContactChannel { email, phone }
 enum AccessResult {
   preview,
   authenticated,
+  registered,
+  registrationRejected,
+  registrationUnknown,
   additionalAuthentication,
   institutionalAccount,
   invalidCredentials,
@@ -24,7 +27,13 @@ abstract interface class AccessService {
     required String email,
     required String phone,
     required String password,
+    String? acceptedNoticeVersion,
   });
+}
+
+abstract interface class RegistrationNoticeProvider {
+  String get noticeVersion;
+  String get noticeText;
 }
 
 abstract interface class ContactVerificationService {
@@ -38,4 +47,12 @@ abstract interface class ContactVerificationService {
     String contact,
     String code,
   );
+}
+
+final class PendingContacts {
+  const PendingContacts({required this.service, this.email, this.phone});
+
+  final ContactVerificationService service;
+  final String? email;
+  final String? phone;
 }

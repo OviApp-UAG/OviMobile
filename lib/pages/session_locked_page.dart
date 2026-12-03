@@ -26,9 +26,11 @@ class SessionLockedPage extends StatelessWidget {
     final message = switch (unlockResult) {
       LocalUnlockResult.failed => 'No se pudo desbloquear la aplicación.',
       LocalUnlockResult.cancelled => 'Desbloqueo cancelado.',
-      LocalUnlockResult.unavailable =>
-        'El desbloqueo local no está disponible.',
-      _ => onUnlock == null ? 'El desbloqueo local no está disponible.' : null,
+      LocalUnlockResult.unavailable => 'Configura un PIN, un patrón o una contraseña de pantalla en los ajustes de seguridad del teléfono. Después vuelve a OviApp y toca Desbloquear.',
+      _ =>
+        onUnlock == null
+            ? 'Este dispositivo no ofrece desbloqueo de pantalla compatible.'
+            : null,
     };
     return _AccessNotice(
       title: 'Sesión bloqueada',
@@ -37,7 +39,13 @@ class SessionLockedPage extends StatelessWidget {
       onRecoverAccount: onRecoverAccount,
       onSupport: onSupport,
       children: [
-        if (message != null) Semantics(liveRegion: true, child: Text(message)),
+        if (message != null) ...[
+          Semantics(
+            liveRegion: true,
+            child: Text(message, style: Theme.of(context).textTheme.bodyLarge),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (unlocking)
           const LinearProgressIndicator(semanticsLabel: 'Desbloqueando'),
         if (onUnlock != null)

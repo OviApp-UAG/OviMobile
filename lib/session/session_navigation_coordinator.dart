@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import 'api_offline_authorization.dart';
 import 'offline_access_policy.dart';
 import 'session_controller.dart';
 import 'session_models.dart';
@@ -45,6 +46,7 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     this.loadGrant,
     this.saveGrant,
     this.withdrawGrant,
+    this.verifyOnlineProfile,
   }) : policy = OfflineAccessPolicy(
          _dependencies?.clock ?? const _UnavailableClock(),
        ),
@@ -59,6 +61,7 @@ final class SessionNavigationCoordinator extends ChangeNotifier
 
   final SessionController _session;
   final SessionNavigationDependencies? _dependencies;
+  final Future<bool> Function(ActiveSession)? verifyOnlineProfile;
   final Future<Set<String>> Function(OfflineIdentity, String)? withdrawnRanches;
   final Future<OfflineAuthorizationMetadata?> Function(OfflineIdentity)?
   loadGrant;
@@ -137,6 +140,29 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     return session is ActiveSession && session.memberships.isEmpty;
   }
 
+  /// A producer membership with API permissions but no locally consultable
+  /// section. The stored profile only selects the gate; it cannot admit it.
+  ActiveSession? get onlineOnlySession {
+    final state = _session.state;
+    if (verifyOnlineProfile == null ||
+        identity == null ||
+        state is! ActiveSession ||
+        state.account.needsContactVerification) {
+      return null;
+    }
+    final selected = state.activeMembership;
+    final links = selected == null ? state.memberships : [selected];
+    if (links.isEmpty ||
+        links.any(
+          (link) =>
+              link.permissions.isEmpty ||
+              link.permissions.any(ApiOfflineAuthorization.grantsLocalConsult),
+        )) {
+      return null;
+    }
+    return state;
+  }
+
   OfflineIdentity? get identity {
     final session = _session.state;
     final deviceId = _dependencies?.deviceId;
@@ -151,7 +177,11 @@ final class SessionNavigationCoordinator extends ChangeNotifier
   OfflinePermission? get shellPermission {
     final session = _session.state;
     final grant = _metadata?.authorization;
-    if (session is! ActiveSession || grant == null) return null;
+    if (session is! ActiveSession ||
+        grant == null ||
+        onlineOnlySession != null) {
+      return null;
+    }
     final selected = session.activeMembership;
     final memberships = selected == null ? session.memberships : [selected];
     for (final permission in grant.permissions) {
@@ -200,6 +230,7 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     required int lockGeneration,
   }) {
     if (_disposed ||
+        onlineOnlySession != null ||
         generation != _generation ||
         lockGeneration != protection.lockGeneration ||
         protection.isLocked) {
@@ -235,7 +266,7 @@ final class SessionNavigationCoordinator extends ChangeNotifier
     if (!retained) _metadata = null;
     protection.lock();
     notifyListeners();
-    if (retained) return;
+    if (retained || onlineOnlySession != null) return;
     final currentIdentity = identity;
     final read = _dependencies?.readAuthorization;
     if (currentIdentity != null &&

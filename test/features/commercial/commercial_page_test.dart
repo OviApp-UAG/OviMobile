@@ -4,32 +4,43 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/affiliations/affiliation_scope.dart';
+import 'package:ovimobile/affiliations/pending_affiliation_writes.dart';
 import 'package:ovimobile/api/api_client.dart';
 import 'package:ovimobile/api/connection_status.dart';
 import 'package:ovimobile/config/api_config.dart';
+import 'package:ovimobile/features/animals/animal_service.dart';
 import 'package:ovimobile/features/commercial/commercial_models.dart';
 import 'package:ovimobile/features/commercial/commercial_page.dart';
 import 'package:ovimobile/features/commercial/commercial_scope.dart';
 import 'package:ovimobile/features/commercial/commercial_service.dart';
+import 'package:ovimobile/features/evidence/evidence_models.dart';
+import 'package:ovimobile/features/pending_reviews/pending_review_operations.dart';
+import 'package:ovimobile/features/pending_reviews/pending_review_scope.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 
+import '../../support/affiliation_fakes.dart';
+import '../../support/animal_fakes.dart';
+import '../../support/pending_review_fakes.dart';
+
 const _offerId = 'offer-fixture-1';
-const _animalId = 'animal-fixture-1';
+const _animalId = animalIdOne;
 const _ranchId = 'ranch-fixture-1';
 const _photoIds = ['photo-fixture-1'];
 
 CommercialOffer _offer(OfferStatus status) => CommercialOffer(
   id: _offerId,
   animalId: _animalId,
+  ranchId: _ranchId,
   status: status,
-  visibility: OfferVisibility.external,
+  visibility: OfferVisibility.association,
   photoIds: _photoIds,
   priceMxn: null,
   priceOnRequest: true,
 );
 
-class _CommercialFake implements CommercialService {
+class _CommercialFake implements CommercialService, CommercialPhotoUploader {
   CommercialOfferDraft? created;
   Iterable<PublicOfferField>? fields;
   OfferVisibility? audience;
@@ -40,6 +51,21 @@ class _CommercialFake implements CommercialService {
   int createCalls = 0;
   int publishCalls = 0;
   int reserveCalls = 0;
+  final uploaded = <String>[];
+
+  @override
+  Future<bool> uploadCommercialPhoto({
+    required String animalId,
+    required String fileId,
+    required String operationId,
+    required ProcessedEvidenceImage image,
+    required bool Function() canSend,
+  }) async {
+    expect(animalId, _animalId);
+    if (!canSend()) return false;
+    uploaded.add(fileId);
+    return true;
+  }
 
   @override
   Future<CommercialResult> listOffers({required String ranchId}) async =>
@@ -61,6 +87,9 @@ class _CommercialFake implements CommercialService {
   Future<CommercialResult> publish({
     required String ranchId,
     required String offerId,
+    required int baseVersion,
+    required String associationId,
+    String? operationId,
     required Iterable<PublicOfferField> confirmedFields,
     required OfferVisibility confirmedAudience,
     required bool ownerConfirmed,
@@ -71,6 +100,7 @@ class _CommercialFake implements CommercialService {
     audience = confirmedAudience;
     this.ownerConfirmed = ownerConfirmed;
     this.online = online;
+    expect(associationId, associationOneId);
     status = OfferStatus.published;
     return CommercialSucceeded(_offer(status));
   }
@@ -79,6 +109,8 @@ class _CommercialFake implements CommercialService {
   Future<CommercialResult> pause({
     required String ranchId,
     required String offerId,
+    required int baseVersion,
+    String? operationId,
     required String reason,
     required bool online,
   }) async => CommercialSucceeded(_offer(OfferStatus.paused));
@@ -87,6 +119,8 @@ class _CommercialFake implements CommercialService {
   Future<CommercialResult> reserve({
     required String ranchId,
     required String offerId,
+    required int baseVersion,
+    String? operationId,
     String? note,
     required bool online,
   }) async {
@@ -99,6 +133,8 @@ class _CommercialFake implements CommercialService {
   Future<CommercialResult> close({
     required String ranchId,
     required String offerId,
+    required int baseVersion,
+    String? operationId,
     required String reason,
     String? movementId,
     required bool online,
@@ -112,7 +148,11 @@ SessionController _ownerSession() => SessionController()
       RanchMembership(
         ranch: const Ranch(id: _ranchId, name: 'Rancho de prueba'),
         profile: 'OWNER',
-        permissions: const {'commercial.prepare', 'commercial.publish'},
+        permissions: const {
+          'movement.read',
+          'movement.draft',
+          'movement.confirm',
+        },
         status: MembershipStatus.active,
       ),
     ],
@@ -150,7 +190,23 @@ Widget _subject(
     controller: connection,
     child: CommercialServiceScope(
       service: service,
-      child: const MaterialApp(home: CommercialPage()),
+      child: AnimalServiceScope(
+        service: FakeAnimalService()
+          ..animals[_ranchId] = [animalRecord(id: _animalId, folio: 'OV-01')],
+        child: AffiliationScope(
+          service: FakeAffiliationService()
+            ..affiliations[_ranchId] = [affiliationRecord()],
+          writes: PendingAffiliationWrites(),
+          termsVersion: testTermsVersion,
+          child: PendingReviewScope(
+            service: null,
+            operations: PendingReviewOperations(),
+            evidenceSource: FakeEvidenceSource(),
+            imageProcessor: FakeImageProcessor(),
+            child: const MaterialApp(home: CommercialPage()),
+          ),
+        ),
+      ),
     ),
   ),
 );
@@ -164,7 +220,7 @@ void _setTallViewport(WidgetTester tester) {
 
 void main() {
   testWidgets(
-    'dueño en línea confirma fotos, campos, visibilidad externa y A consultar',
+    'dueño en línea confirma fotos, campos, asociación y A consultar',
     (tester) async {
       final service = _CommercialFake();
       final session = _ownerSession();
@@ -173,24 +229,25 @@ void main() {
       await tester.pumpWidget(_subject(service, session, connection));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.byKey(const ValueKey('animal-id')));
+      await tester.ensureVisible(find.byKey(const ValueKey('offer-folio')));
       await tester.pumpAndSettle();
       await tester.enterText(
-        find.byKey(const ValueKey('animal-id')),
-        _animalId,
+        find.byKey(const ValueKey('offer-folio')),
+        'OV-01',
       );
+      await tester.tap(find.text('Buscar ovino'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const ValueKey('description')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('description')),
         'Descripción pública autorizada',
       );
-      await tester.ensureVisible(find.byKey(const ValueKey('photo-ids')));
+      await tester.tap(find.text('Adjuntar foto'));
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('photo-ids')),
-        _photoIds.join(','),
-      );
+      expect(service.uploaded, isEmpty);
+      await tester.tap(find.text('Enviar foto'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const ValueKey('municipality')));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -210,30 +267,24 @@ void main() {
       await tester.ensureVisible(find.text('Sexo'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sexo'));
-      await tester.ensureVisible(
-        find.byType(DropdownButtonFormField<OfferVisibility>),
-      );
+      expect(find.text('Fuera de la asociación'), findsNothing);
+      await scrollIntoView(tester, find.text('Guardar borrador'));
+      await tester.tap(find.text('Guardar borrador'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byType(DropdownButtonFormField<OfferVisibility>));
+      expect(service.publishCalls, 0);
+      await scrollIntoView(tester, find.text('Confirmar y publicar borrador'));
+      await tester.tap(find.text('Confirmar y publicar borrador'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Fuera de la asociación'));
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.text(
-          'Confirmo expresamente, como dueño, la publicación fuera de la asociación y los campos anteriores.',
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Crear borrador y publicar'));
+      await tester.tap(find.text('Publicar oferta'));
       await tester.pumpAndSettle();
 
       expect(service.createCalls, 1);
       expect(service.publishCalls, 1);
-      expect(service.created?.photoIds, _photoIds);
+      expect(service.created?.photoIds, service.uploaded);
       expect(service.created?.askingPrice, isTrue);
       expect(service.created?.priceMxn, isNull);
       expect(service.created?.publicFields, contains(PublicOfferField.sex));
-      expect(service.audience, OfferVisibility.external);
+      expect(service.audience, OfferVisibility.association);
       expect(service.ownerConfirmed, isTrue);
       expect(service.online, isTrue);
       expect(find.textContaining('Oferta publicada.'), findsOneWidget);

@@ -9,6 +9,9 @@ library;
 
 enum ParentCertainty {
   confirmed('CONFIRMED', 'Confirmado'),
+  declared('DECLARED', 'Declarado'),
+  documented('DOCUMENTED', 'Documentado'),
+  geneticallyVerified('GENETICALLY_VERIFIED', 'Verificado genéticamente'),
   presumed('PRESUMED', 'Presunto'),
   external('EXTERNAL', 'Externo conocido'),
   unknown('UNKNOWN', 'Desconocido');
@@ -77,21 +80,25 @@ final class Pedigree {
 
 /// Arma el árbol a partir de `GET A/genealogy/`.
 ///
-/// La respuesta trae `nodos` (`id`, `folio?`, `nombre?`, `accesible`,
-/// `externo?` con `emisor`/`folio`) y `vinculos` (`hijo_id`, `rol`:
-/// MADRE/PADRE, `progenitor_id?`, `certeza`). Lo que falta queda Desconocido.
+/// El servidor devuelve la raíz canónica, nodos con el folio que se puede
+/// consultar y vínculos con rol, tipo y certeza independientes.
 Pedigree buildPedigree(String rootId, Map<String, Object?> json) {
+  final root = _text(json['animal_id']) ?? rootId;
   final nodes = <String, Map<String, Object?>>{
-    for (final raw in (json['nodos'] as List? ?? const []))
+    for (final raw in _list(json['nodos']))
       if (raw is Map<String, Object?> && raw['id'] is String)
         raw['id']! as String: raw,
   };
   final links = <String, Map<String, Object?>>{};
-  for (final raw in (json['vinculos'] as List? ?? const [])) {
+  for (final raw in _list(json['vinculos'])) {
     if (raw is! Map<String, Object?>) continue;
     final child = raw['hijo_id'];
-    final role = raw['rol'];
-    if (child is String && (role == 'MADRE' || role == 'PADRE')) {
+    final role = switch (raw['rol']) {
+      'MOTHER' || 'MADRE' => 'M',
+      'FATHER' || 'PADRE' => 'P',
+      _ => null,
+    };
+    if (child is String && role != null) {
       links['$child:$role'] = raw;
     }
   }
@@ -99,31 +106,36 @@ Pedigree buildPedigree(String rootId, Map<String, Object?> json) {
   final result = <AncestorNode>[];
 
   void visit(String? childId, String path, Set<String> lineage) {
-    for (final (role, letter) in [('MADRE', 'M'), ('PADRE', 'P')]) {
+    for (final letter in ['M', 'P']) {
       final here = '$path$letter';
-      final link = childId == null ? null : links['$childId:$role'];
-      final parentId = link?['progenitor_id'] as String?;
-      final certainty = parentId == null
-          ? (link?['certeza'] == 'EXTERNAL'
-                ? ParentCertainty.external
-                : ParentCertainty.unknown)
-          : ParentCertainty.fromCode(link?['certeza'] as String?);
+      final link = childId == null ? null : links['$childId:$letter'];
+      final parentId = _text(link?['progenitor_id']);
+      final certainty = switch (link?['tipo']) {
+        'EXTERNAL' => ParentCertainty.external,
+        'UNKNOWN' => ParentCertainty.unknown,
+        'PRESUMED' => ParentCertainty.presumed,
+        _ =>
+          parentId == null && link?['certeza'] != 'EXTERNAL'
+              ? ParentCertainty.unknown
+              : ParentCertainty.fromCode(_text(link?['certeza'])),
+      };
 
       final isCycle = parentId != null && lineage.contains(parentId);
       final data = parentId == null ? null : nodes[parentId];
-      final external = data?['externo'];
+      final external = link?['referencia_externa'] ?? data?['externo'];
+      final reference = external is Map<String, Object?> ? external : null;
       result.add(
         AncestorNode(
           path: here,
           certainty: isCycle ? ParentCertainty.unknown : certainty,
           animalId: isCycle ? null : parentId,
-          folio: isCycle ? null : data?['folio'] as String?,
-          name: isCycle ? null : data?['nombre'] as String?,
+          folio: isCycle ? null : _text(data?['folio']),
+          name: isCycle
+              ? null
+              : _text(data?['nombre'] ?? reference?['nombre_o_identificador']),
           accessible: !isCycle && data?['accesible'] == true,
-          externalIssuer: external is Map
-              ? external['emisor'] as String?
-              : null,
-          externalFolio: external is Map ? external['folio'] as String? : null,
+          externalIssuer: _text(reference?['emisor']),
+          externalFolio: _text(reference?['folio']),
           cycle: isCycle,
         ),
       );
@@ -133,13 +145,17 @@ Pedigree buildPedigree(String rootId, Map<String, Object?> json) {
     }
   }
 
-  visit(rootId, '', {rootId});
+  visit(root, '', {root});
   result.sort((a, b) {
     final byGen = a.generation.compareTo(b.generation);
     return byGen != 0 ? byGen : a.path.compareTo(b.path);
   });
-  return Pedigree(rootId, result);
+  return Pedigree(root, result);
 }
+
+List<Object?> _list(Object? value) => value is List ? value : const [];
+String? _text(Object? value) =>
+    value is String && value.isNotEmpty ? value : null;
 
 /// Nombre del parentesco para [path]: «Madre», «Abuelo paterno», etc.
 String relationLabel(String path) {

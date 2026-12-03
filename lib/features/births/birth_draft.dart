@@ -35,8 +35,12 @@ enum FolioKind { ordinary, auxiliary }
 enum OffspringSex { male, female, undetermined }
 
 final class OffspringDraft {
-  OffspringDraft(this.clientRef, BirthPregnancy? pregnancy) {
-    suggestFather(pregnancy);
+  OffspringDraft(
+    this.clientRef,
+    BirthPregnancy? pregnancy, {
+    bool presumed = false,
+  }) {
+    suggestFather(pregnancy, presumed: presumed);
   }
 
   final String clientRef;
@@ -95,10 +99,12 @@ final class OffspringDraft {
   late PaternityType paternity;
   String unknownReason = '';
 
-  void suggestFather(BirthPregnancy? pregnancy) {
-    paternity = pregnancy?.fatherId == null
-        ? PaternityType.unknown
-        : PaternityType.internal;
+  void suggestFather(BirthPregnancy? pregnancy, {bool presumed = false}) {
+    paternity = switch ((pregnancy?.fatherId, presumed)) {
+      (null, _) => PaternityType.unknown,
+      (_, true) => PaternityType.presumed,
+      _ => PaternityType.internal,
+    };
     unknownReason = '';
   }
 
@@ -123,6 +129,7 @@ final class BirthDraft {
   BirthDraft({
     required this.scope,
     required this.responsibleId,
+    this.suggestionIsPresumed = false,
     String Function()? newReference,
   }) : _newReference = newReference ?? _uuid;
 
@@ -167,6 +174,7 @@ final class BirthDraft {
     required Map<String, Object?> data,
     required List<BirthMother> mothers,
     required List<BirthPregnancy> pregnancies,
+    bool suggestionIsPresumed = false,
   }) {
     if (data['schema'] != 1) throw const FormatException('Versión de borrador');
     final motherId = data['mother'] as String?;
@@ -187,14 +195,19 @@ final class BirthDraft {
         data['certainty'] != pregnancy?.certainty?.name) {
       throw const FormatException('Cambió la filiación sugerida de origen');
     }
-    final draft = BirthDraft(scope: scope, responsibleId: scope.accountId)
-      ..changeOrigin(mother, pregnancy)
-      ..date = data['date'] as String
-      ..time = data['time'] as String
-      ..historicalReason = data['historicalReason'] as String
-      ..noPregnancyReason = data['noPregnancyReason'] as String
-      ..extraConfirmed = data['extraConfirmed'] as bool
-      ..extraReason = data['extraReason'] as String;
+    final draft =
+        BirthDraft(
+            scope: scope,
+            responsibleId: scope.accountId,
+            suggestionIsPresumed: suggestionIsPresumed,
+          )
+          ..changeOrigin(mother, pregnancy)
+          ..date = data['date'] as String
+          ..time = data['time'] as String
+          ..historicalReason = data['historicalReason'] as String
+          ..noPregnancyReason = data['noPregnancyReason'] as String
+          ..extraConfirmed = data['extraConfirmed'] as bool
+          ..extraReason = data['extraReason'] as String;
     for (final ref in (data['issued'] as List).cast<String>()) {
       if (!_uuidPattern.hasMatch(ref) || !draft._issued.add(ref)) {
         throw const FormatException('Referencia de borrador inválida');
@@ -227,6 +240,9 @@ final class BirthDraft {
           child.paternity != PaternityType.unknown) {
         throw const FormatException('La ficha no tiene padre de origen');
       }
+      if (suggestionIsPresumed && child.paternity == PaternityType.internal) {
+        throw const FormatException('La filiación sugerida es presunta');
+      }
       draft._offspring.add(child);
     }
     return draft;
@@ -237,6 +253,7 @@ final class BirthDraft {
 
   final BirthScope scope;
   final String responsibleId;
+  final bool suggestionIsPresumed;
   final String Function() _newReference;
   final _issued = <String>{};
   final _offspring = <OffspringDraft>[];
@@ -277,7 +294,9 @@ final class BirthDraft {
       if (!_uuidPattern.hasMatch(reference) || !_issued.add(reference)) {
         throw StateError('No se pudo generar una referencia nueva.');
       }
-      added.add(OffspringDraft(reference, pregnancy));
+      added.add(
+        OffspringDraft(reference, pregnancy, presumed: suggestionIsPresumed),
+      );
     }
     _offspring.addAll(added);
   }
@@ -300,7 +319,7 @@ final class BirthDraft {
     noPregnancyReason = '';
     historicalReason = '';
     for (final child in _offspring) {
-      child.suggestFather(pregnancy);
+      child.suggestFather(pregnancy, presumed: suggestionIsPresumed);
     }
   }
 

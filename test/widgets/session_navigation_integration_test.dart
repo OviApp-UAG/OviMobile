@@ -58,9 +58,11 @@ void main() {
     Widget? actions,
     bool configureProtection = true,
     LocalStoreOpenFn? openLocalStore,
+    Future<bool> Function(ActiveSession)? verifyOnlineProfile,
   }) => OviApp(
     apiConfig: const ApiNotConfigured(),
     sessionController: session,
+    verifyOnlineProfile: verifyOnlineProfile,
     openLocalStore: openLocalStore ?? neverOpensLocalStore,
     destinations: actions == null
         ? null
@@ -142,6 +144,46 @@ void main() {
     await tester.pump();
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'el perfil sanitario en línea llega a inicio sin abrir la base local',
+    (tester) async {
+      session.establish(
+        account: fakeAccount,
+        memberships: [
+          membership(
+            ranchOne,
+            profile: 'PRIVATE_VETERINARIAN',
+            permissions: {'health.read'},
+          ),
+        ],
+      );
+      var grantReads = 0;
+      var dbOpens = 0;
+      await tester.pumpWidget(
+        app(
+          actions: const Text('Operación sanitaria'),
+          verifyOnlineProfile: (expected) async =>
+              identical(expected, session.state),
+          read: (_) async {
+            grantReads++;
+            return null;
+          },
+          openLocalStore: (id) {
+            dbOpens++;
+            return neverOpensLocalStore(id);
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Sesión bloqueada'), findsOneWidget);
+      await unlockTestSession(tester);
+      expect(find.text('Operación sanitaria'), findsOneWidget);
+      expect(grantReads, 0);
+      expect(dbOpens, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('sign-in is available and a session alone stays blocked', (
     tester,

@@ -6,10 +6,7 @@
 /// perfil, concesión efectiva»). Son nombres técnicos; ninguno se muestra en
 /// pantalla.
 ///
-/// Se usan los nombres de DOC-002 §1.6.1 (`nutrition.view/manage/validate`).
-/// El catálogo de OviAPI (API-009) usa `nutrition.read` y
-/// `nutrition.manage_draft` para las dos primeras: es una duda declarada en
-/// `docs/MOB-033.md`, no se traduce aquí.
+/// Acepta los códigos del catálogo de OviAPI al recibir el vínculo activo.
 library;
 
 import '../../session/session_models.dart';
@@ -36,18 +33,18 @@ final class DietGrants {
 
   factory DietGrants.of(RanchMembership membership) {
     final granted = membership.permissions;
+    final canRead =
+        granted.contains('nutrition.read') ||
+        granted.contains(nutritionViewPermission);
+    final canManageDraft =
+        granted.contains('nutrition.manage_draft') ||
+        granted.contains(nutritionManagePermission);
     return DietGrants(
-      canView: granted.contains(nutritionViewPermission),
+      canView: canRead,
       canValidate: granted.contains(nutritionValidatePermission),
-      // DOC-002 §1.6.8 dice «Perfil autorizado para esa asignación» sin
-      // nombrar una concesión. Los actores de CU-08 que asignan son el dueño
-      // o encargado habilitado (`nutrition.manage`) y el veterinario
-      // competente (`nutrition.validate`); además hace falta consultar.
-      // Duda declarada en `docs/MOB-033.md`.
       canAssign:
-          granted.contains(nutritionViewPermission) &&
-          (granted.contains(nutritionManagePermission) ||
-              granted.contains(nutritionValidatePermission)),
+          canRead &&
+          (canManageDraft || granted.contains(nutritionValidatePermission)),
     );
   }
 

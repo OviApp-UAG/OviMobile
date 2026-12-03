@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../auth/membership_refresh_scope.dart';
+import '../auth/verification_page.dart';
 import '../features/corrections/correction_entry.dart';
 
 import '../affiliations/affiliation_page.dart';
@@ -7,6 +9,8 @@ import '../affiliations/affiliation_scope.dart';
 import '../affiliations/affiliation_texts.dart';
 import '../conflicts/conflict_scope.dart';
 import '../people/people_entry.dart';
+import '../people/pending_people_operations.dart';
+import '../people/people_page.dart';
 import '../ranches/create_ranch_page.dart';
 import '../ranches/pending_ranch_creations.dart';
 import '../ranches/ranch_change_notices.dart';
@@ -114,12 +118,60 @@ class _SessionView extends StatefulWidget {
 }
 
 class _SessionViewState extends State<_SessionView> {
+  RanchCreated? _createdAwaitingAccess;
+  bool _checkingAccess = false;
+  bool _readingConfirmed = false;
+  bool _couldNotReadConfirmed = false;
+  bool _selectingRanch = false;
+  String? _savedRanchId;
+
+  Future<void> _resumeConfirmedAccess() async {
+    final scope = MembershipRefreshScope.maybeRead(context);
+    final read = scope?.pending;
+    if (read == null || scope == null) return;
+    final account = widget.session.account.id;
+    setState(() {
+      _readingConfirmed = true;
+      _couldNotReadConfirmed = false;
+    });
+    try {
+      final ranch = await read(account);
+      if (!mounted || ranch == null) return;
+      setState(() => _savedRanchId = ranch);
+      await _confirmSavedRanch(ranch, scope.refresh);
+    } on Exception {
+      if (mounted) setState(() => _couldNotReadConfirmed = true);
+    } finally {
+      if (mounted) setState(() => _readingConfirmed = false);
+    }
+  }
+
+  Future<void> _confirmSavedRanch(
+    String ranchId,
+    MembershipRefresh refresh,
+  ) async {
+    setState(() => _checkingAccess = true);
+    final joined = await refresh(widget.session.account.id, ranchId);
+    if (mounted) {
+      setState(() {
+        _checkingAccess = false;
+        if (joined) _savedRanchId = null;
+      });
+    }
+  }
+
   /// Avisos que sobreviven al bloqueo que sigue a todo cambio de sesión.
   RanchChangeNotices? get _notices => RanchChangeNoticesScope.maybeOf(context);
 
   @override
   void initState() {
     super.initState();
+    if (MembershipRefreshScope.maybeRead(context)?.pending != null) {
+      _readingConfirmed = true;
+      Future<void>.microtask(() async {
+        if (mounted) await _resumeConfirmedAccess();
+      });
+    }
     // El alta guardada de esta cuenta (si la hay) se lee antes de ofrecer
     // «Crear rancho». Fuera de la construcción: la lectura notifica.
     final creations = widget.creations;
@@ -156,24 +208,27 @@ class _SessionViewState extends State<_SessionView> {
     // intención ya salió del teléfono y nada más volvería a traerlo.
     final controller = widget.controller;
     final notices = _notices;
+    final refresh = MembershipRefreshScope.read(context);
     Future<void>.microtask(() async {
       final created = await creations.checkOnReturn(
         service,
         accountId: accountId,
       );
       if (created != null) {
-        _applyCreated(
+        await _applyCreated(
           created,
           accountId,
           controller: controller,
           notices: notices,
+          refresh: refresh,
         );
       }
     });
   }
 
-  void _select(RanchMembership membership) {
-    if (identical(membership, widget.session.activeMembership)) {
+  Future<void> _select(RanchMembership membership) async {
+    if (_selectingRanch ||
+        identical(membership, widget.session.activeMembership)) {
       return;
     }
     // Cambiar de rancho bloquea la sesión y regresa al inicio (MOB-006): la
@@ -188,8 +243,23 @@ class _SessionViewState extends State<_SessionView> {
           'cuando quieras en «Cuenta y rancho».',
     );
     final notices = _notices?..post(notice);
-    if (!widget.controller.selectRanch(membership.ranch.id)) {
+    final saveSelection = MembershipRefreshScope.maybeRead(context)
+        ?.selectRanch;
+    if (saveSelection != null) setState(() => _selectingRanch = true);
+    final selected = saveSelection == null
+        ? widget.controller.selectRanch(membership.ranch.id)
+        : await saveSelection(widget.session, membership.ranch.id);
+    if (!selected) {
       notices?.withdraw(notice);
+    }
+    if (!mounted || saveSelection == null) return;
+    setState(() => _selectingRanch = false);
+    if (!selected) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No se pudo elegir el rancho. Inténtalo de nuevo.'),
+        ),
+      );
     }
   }
 
@@ -230,11 +300,12 @@ class _SessionViewState extends State<_SessionView> {
       ),
     );
     if (result != null && mounted) {
-      _applyCreated(
+      await _applyCreated(
         result,
         accountId,
         controller: widget.controller,
         notices: _notices,
+        refresh: MembershipRefreshScope.read(context),
       );
     }
   }
@@ -244,12 +315,13 @@ class _SessionViewState extends State<_SessionView> {
   ///
   /// [controller] y [notices] llegan como argumentos porque la consulta al
   /// volver puede terminar con esta vista ya desmontada.
-  void _applyCreated(
+  Future<void> _applyCreated(
     RanchCreated result,
     String accountId, {
     required SessionController controller,
     required RanchChangeNotices? notices,
-  }) {
+    required MembershipRefresh? refresh,
+  }) async {
     final current = controller.state;
     if (current is! ActiveSession ||
         current.account.id != accountId ||
@@ -277,10 +349,21 @@ class _SessionViewState extends State<_SessionView> {
     );
     notices?.post(notice);
 
-    // Permisos vacíos a propósito: el contrato de `POST ranches/` no
-    // devuelve concesiones, y nunca se copian las del rancho anterior
-    // (REGLAS_DE_NEGOCIO 2.1). Las concesiones reales llegarán del servidor
-    // cuando exista la consulta de vínculos.
+    if (refresh != null) {
+      if (mounted) setState(() => _checkingAccess = true);
+      final joined = await refresh(accountId, result.ranch.id);
+      if (!joined) notices?.withdraw(notice);
+      if (mounted) {
+        setState(() {
+          _checkingAccess = false;
+          _createdAwaitingAccess = joined ? null : result;
+        });
+      }
+      return;
+    }
+
+    // Un cliente sin integración de sesión solo conoce al dueño confirmado
+    // por el alta. No puede inferir permisos a partir de ese perfil.
     final added = controller.addMembership(
       RanchMembership(
         ranch: result.ranch.toSessionRanch(),
@@ -323,7 +406,10 @@ class _SessionViewState extends State<_SessionView> {
     final canCreate =
         service != null &&
         creations != null &&
-        restore == PendingRestoreState.ready;
+        restore == PendingRestoreState.ready &&
+        !session.account.needsContactVerification &&
+        !_readingConfirmed &&
+        !_couldNotReadConfirmed;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
@@ -363,31 +449,50 @@ class _SessionViewState extends State<_SessionView> {
           ),
           const SizedBox(height: 20),
         ],
-        const Align(
-          alignment: Alignment.centerLeft,
-          child: ExportEntryButton(),
+        SectionHeading(
+          memberships.isEmpty ? 'Bienvenido a OviApp' : 'Tu cuenta',
+          large: true,
         ),
-        const SizedBox(height: 12),
-        const SectionHeading('Tu cuenta', large: true),
         const SizedBox(height: 4),
         Text(session.account.name, style: theme.textTheme.bodyLarge),
         const SizedBox(height: 20),
-        const SectionHeading('Tus ranchos', large: true),
+        if (session.account.phoneVerified == false ||
+            session.account.emailVerified == false)
+          AccountVerificationButton(session: session),
+        if (memberships.isNotEmpty)
+          const SectionHeading('Tus ranchos', large: true),
         const SizedBox(height: 12),
-        if (memberships.isEmpty)
-          StatusPanel(
-            kind: StatusKind.empty,
-            title: 'Esta cuenta no tiene ranchos disponibles.',
-            message: service == null
-                ? 'Cuando aceptes una invitación a un rancho, aparecerá '
-                      'aquí para que lo elijas.'
-                : !canCreate
-                ? 'Si te invitan a un rancho y aceptas, aparecerá aquí.'
-                : 'Puedes crear tu propio rancho con el botón «Crear '
-                      'rancho». Si te invitan a otro rancho y aceptas, '
-                      'también aparecerá aquí.',
-          )
-        else ...[
+        if (memberships.isEmpty &&
+            session.account.needsContactVerification) ...[
+          const StatusPanel(
+            kind: StatusKind.info,
+            title: 'Falta verificar tu cuenta',
+            message: 'Verifica tu teléfono o correo para crear un rancho. Para recibir invitaciones, verifica tu teléfono.',
+          ),
+        ] else if (memberships.isEmpty) ...[
+          Text(
+            session.account.phoneVerified == false
+                ? 'Para trabajar con tus ovinos, registra tu rancho.'
+                : 'Para trabajar con tus ovinos, acepta una invitación o registra tu rancho.',
+            style: theme.textTheme.bodyLarge,
+          ),
+          if (session.account.phoneVerified == false)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text('Verifica tu teléfono para recibir invitaciones.'),
+            ),
+          if (session.account.phoneVerified != false &&
+              PeopleServiceScope.maybeOf(context) != null) ...[
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(builder: (_) => const PeoplePage()),
+              ),
+              icon: const Icon(Icons.mail_outline),
+              label: const Text('Ver mis invitaciones'),
+            ),
+          ],
+        ] else ...[
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: Text(
@@ -412,7 +517,7 @@ class _SessionViewState extends State<_SessionView> {
                   _RanchTile(
                     membership: membership,
                     isActive: identical(membership, session.activeMembership),
-                    onTap: () => _select(membership),
+                    onTap: _selectingRanch ? null : () => _select(membership),
                   ),
                 ],
               ],
@@ -421,7 +526,13 @@ class _SessionViewState extends State<_SessionView> {
           // Pendientes del rancho activo (MOB-018).
           const PendingReviewsEntry(),
           const CorrectionEntry(),
-          if (activeRanch != null) ...[
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: ExportEntryButton(),
+          ),
+          if (activeRanch != null &&
+              (session.effectivePermissions.contains('animal.read') ||
+                  session.effectivePermissions.contains('animals.view'))) ...[
             const SizedBox(height: 12),
             OutlinedButton.icon(
               onPressed: () => Navigator.of(context).push<void>(
@@ -439,7 +550,46 @@ class _SessionViewState extends State<_SessionView> {
           const SizedBox(height: 12),
           const CommercialEntryButton(),
         ],
-        if (canCreate) ...[
+        if (_couldNotReadConfirmed) ...[
+          StatusPanel(
+            kind: StatusKind.warning,
+            title: 'No se pudo revisar tu acceso guardado',
+            message: 'Vuelve a comprobarlo antes de registrar otro rancho.',
+            actionLabel: 'Volver a comprobar',
+            onAction: _resumeConfirmedAccess,
+          ),
+        ] else if (_savedRanchId case final ranch?) ...[
+          StatusPanel(
+            kind: StatusKind.info,
+            title: 'Cambio de acceso registrado',
+            message:
+                'Conéctate para consultar tus ranchos antes de registrar otro.',
+            actionLabel: _checkingAccess ? null : 'Comprobar mi acceso',
+            onAction: _checkingAccess
+                ? null
+                : () => _confirmSavedRanch(
+                    ranch,
+                    MembershipRefreshScope.read(context)!,
+                  ),
+          ),
+        ] else if (_createdAwaitingAccess case final created?) ...[
+          const SizedBox(height: 12),
+          StatusPanel(
+            kind: StatusKind.info,
+            title: ranchCreatedWithoutAccessTitle(created.ranch.name),
+            message: 'Conéctate para comprobar tu acceso. Tu rancho ya está registrado.',
+            actionLabel: _checkingAccess ? null : 'Comprobar mi acceso',
+            onAction: _checkingAccess
+                ? null
+                : () => _applyCreated(
+                    created,
+                    session.account.id,
+                    controller: widget.controller,
+                    notices: _notices,
+                    refresh: MembershipRefreshScope.read(context),
+                  ),
+          ),
+        ] else if (canCreate && !_checkingAccess) ...[
           const SizedBox(height: 16),
           OutlinedButton.icon(
             onPressed: () => _createRanch(service, creations),
@@ -458,8 +608,10 @@ class _SessionViewState extends State<_SessionView> {
             label: const Text(openAffiliationAction),
           ),
         ],
-        const PeopleEntry(),
-        const ConflictsEntry(),
+        if (memberships.isNotEmpty) ...[
+          const PeopleEntry(),
+          const ConflictsEntry(),
+        ],
         const SignOutEntry(),
       ],
     );
@@ -475,7 +627,7 @@ class _RanchTile extends StatelessWidget {
 
   final RanchMembership membership;
   final bool isActive;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

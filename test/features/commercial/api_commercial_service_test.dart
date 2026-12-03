@@ -9,23 +9,36 @@ import 'package:ovimobile/features/commercial/api_commercial_service.dart';
 import 'package:ovimobile/features/commercial/commercial_models.dart';
 
 const _ranchId = 'ranch-123';
-const _offerId = 'offer-123';
+const _offerId = '10000000-0000-4000-8000-000000000011';
 const _requestId = 'req-commercial-fixture';
 final _config = ApiConfig.parse('https://api-test.example') as ApiConfigured;
 
-http.Response _success(Object? data, int status) => http.Response(
-  jsonEncode({
-    'success': true,
-    'data': data,
-    'meta': {'request_id': _requestId},
-  }),
-  status,
-  headers: {'content-type': 'application/json', 'x-request-id': _requestId},
-);
+http.Response _success(Object? data, int status, {http.Request? command}) =>
+    http.Response(
+      jsonEncode({
+        'success': true,
+        'data': data,
+        'meta': {
+          'request_id': _requestId,
+          if (command != null)
+            'receipt': {
+              'operation_id': (jsonDecode(command.body) as Map)['operation_id'],
+              'resource_id': _offerId,
+              'resource_version': 2,
+              'status': 'CONFIRMED',
+              'received_at': '2026-12-02T18:00:00Z',
+            },
+        },
+      }),
+      status,
+      headers: {'content-type': 'application/json', 'x-request-id': _requestId},
+    );
 
 Map<String, Object?> _offer({String status = 'DRAFT'}) => {
   'id': _offerId,
   'animal_id': 'animal-123',
+  'ranch_id': _ranchId,
+  'version': 2,
   'status': status,
   'visibilidad': 'ASSOCIATION',
   'photo_ids': ['file-1'],
@@ -56,7 +69,7 @@ void main() {
           config: _config,
           httpClient: MockClient((request) async {
             sent = request;
-            return _success(_offer(), 201);
+            return _success(_offer(), 201, command: request);
           }),
         ),
       );
@@ -101,13 +114,15 @@ void main() {
         config: _config,
         httpClient: MockClient((request) async {
           sent = request;
-          return _success(_offer(status: 'PUBLISHED'), 200);
+          return _success(_offer(status: 'PUBLISHED'), 200, command: request);
         }),
       ),
     );
     final denied = await service.publish(
       ranchId: _ranchId,
       offerId: _offerId,
+      baseVersion: 2,
+      associationId: 'association-fixture',
       confirmedFields: const [PublicOfferField.description],
       confirmedAudience: OfferVisibility.external,
       ownerConfirmed: false,
@@ -119,6 +134,8 @@ void main() {
     final published = await service.publish(
       ranchId: _ranchId,
       offerId: _offerId,
+      baseVersion: 2,
+      associationId: 'association-fixture',
       confirmedFields: const [
         PublicOfferField.description,
         PublicOfferField.sex,
@@ -133,8 +150,13 @@ void main() {
       endsWith('/ranches/$_ranchId/offers/$_offerId/publish/'),
     );
     final body = jsonDecode(sent!.body) as Map<String, Object?>;
-    expect(body['campos_publicos_confirmados'], ['descripcion', 'sexo']);
-    expect(body['audiencia_confirmada'], 'EXTERNAL');
+    expect(body['operation_id'], isA<String>());
+    expect(body['base_version'], 2);
+    expect(body['campos_publicos_confirmados'], ['sexo']);
+    expect(body['audiencia_confirmada'], {
+      'visibilidad': 'EXTERNAL',
+      'association_id': 'association-fixture',
+    });
   });
 
   test('respuesta cerrada actualiza disponibilidad y reserva no manda datos de movimiento/cobro', () async {
@@ -148,7 +170,7 @@ void main() {
             final body = jsonDecode(request.body) as Map<String, Object?>;
             expect(body.keys, isNot(contains('movement_id')));
             expect(body.keys, isNot(contains('importe_mxn')));
-            return _success(_offer(status: 'RESERVED'), 200);
+            return _success(_offer(status: 'RESERVED'), 200, command: request);
           }
           return _success([_offer(status: 'CLOSED')], 200);
         }),
@@ -157,6 +179,7 @@ void main() {
     final reserved = await service.reserve(
       ranchId: _ranchId,
       offerId: _offerId,
+      baseVersion: 2,
       online: true,
     );
     expect(

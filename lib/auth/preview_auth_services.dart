@@ -17,6 +17,7 @@ class PreviewAuthServices implements AccessService, ContactVerificationService {
     required String email,
     required String phone,
     required String password,
+    String? acceptedNoticeVersion,
   }) => Future.delayed(_delay, () => AccessResult.preview);
 
   @override

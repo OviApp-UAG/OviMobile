@@ -5,23 +5,49 @@
 /// servidor vuelve a comprobarlo en cada solicitud (ADR-004, «Ocultar un
 /// botón solo ayuda a la interfaz; el servidor verifica siempre»).
 ///
-/// Es el único lugar donde se nombra la concesión. DOC-002 (1.6.1) la llama
-/// `members.manage`; el catálogo de OviAPI (API-009) usa hoy otros códigos
-/// (`vinculo.manage_workers`, `vinculo.invite_co_owner`…). Mientras el
-/// equipo no unifique el vocabulario, vale el del contrato.
+/// El catálogo de API-009 distingue los permisos por perfil de destino.
 library;
 
 import '../session/session_models.dart';
 import 'people_models.dart';
 
-/// Concesión que habilita administrar personas (DOC-002, 1.6.1).
+/// Permiso de las sesiones anteriores al catálogo por perfil.
 const String membersManagePermission = 'members.manage';
 
-/// La cuenta administra personas en el rancho de [membership].
-bool canManagePeople(RanchMembership? membership) =>
+bool _can(RanchMembership? membership, String grant) =>
     membership != null &&
     membership.isActive &&
-    membership.permissions.contains(membersManagePermission);
+    (membership.permissions.contains(membersManagePermission) ||
+        (membership.profile == 'OWNER' &&
+            membership.permissions.contains(grant)));
+
+String _grantFor(String profile, {required bool invite}) => switch (profile) {
+  'WORKER' => 'vinculo.manage_workers',
+  'PRIVATE_VET' ||
+  'PRIVATE_VETERINARIAN' ||
+  'ASSOCIATION_VET' ||
+  'ASSOCIATION_VETERINARIAN' => 'vinculo.manage_vets',
+  'OWNER' => invite ? 'vinculo.invite_co_owner' : 'vinculo.revoke_co_owner',
+  _ => '',
+};
+
+bool canManagePeople(RanchMembership? membership) =>
+    canReadRanchPeople(membership) || invitableProfiles(membership).isNotEmpty;
+
+bool canReadRanchPeople(RanchMembership? membership) =>
+    _can(membership, 'vinculo.read');
+
+bool canInviteProfile(RanchMembership? membership, String profile) {
+  final grant = _grantFor(profile, invite: true);
+  return grant.isNotEmpty &&
+      _can(membership, grant) &&
+      (profile != 'OWNER' || membership?.profile == 'OWNER');
+}
+
+bool _canManageProfile(RanchMembership? membership, String profile) {
+  final grant = _grantFor(profile, invite: false);
+  return grant.isNotEmpty && _can(membership, grant);
+}
 
 /// Por qué una facultad se ofrece o no al invitar o al ajustar permisos.
 enum PermissionOffer {
@@ -56,7 +82,7 @@ Map<String, PermissionOffer> permissionOffers({
   required PermissionProfiles profiles,
 }) {
   final limits = profiles.limitsFor(targetProfile);
-  if (limits == null || !canManagePeople(grantor)) {
+  if (limits == null || !canInviteProfile(grantor, targetProfile)) {
     return const {};
   }
   final professional = veterinarianProfiles.contains(targetProfile);
@@ -76,12 +102,9 @@ Map<String, PermissionOffer> permissionOffers({
 /// regla habla del perfil de quien invita, así que el perfil dueño solo se
 /// ofrece a un vínculo de dueño. Lo demás depende de la concesión.
 List<String> invitableProfiles(RanchMembership? grantor) {
-  if (grantor == null || !canManagePeople(grantor)) {
-    return const [];
-  }
   return [
     for (final profile in ranchInvitableProfiles)
-      if (profile != 'OWNER' || grantor.profile == 'OWNER') profile,
+      if (canInviteProfile(grantor, profile)) profile,
   ];
 }
 
@@ -129,7 +152,9 @@ MemberAction canEditPermissions({
   required RanchMember member,
   required String? officialOwnerId,
 }) {
-  if (!canManagePeople(grantor)) return MemberAction.notGranted;
+  if (!canInviteProfile(grantor, member.profile)) {
+    return MemberAction.notGranted;
+  }
   if (sameAccount(member.userId, accountId)) return MemberAction.ownLink;
   if (!member.isActive) return MemberAction.notActive;
   return _ownerRule(accountId, member, officialOwnerId);
@@ -164,7 +189,9 @@ MemberAction canRevoke({
   required RanchMember member,
   required String? officialOwnerId,
 }) {
-  if (!canManagePeople(grantor)) return MemberAction.notGranted;
+  if (!_canManageProfile(grantor, member.profile)) {
+    return MemberAction.notGranted;
+  }
   if (sameAccount(member.userId, accountId)) return MemberAction.ownLink;
   if (!member.isActive) return MemberAction.notActive;
   if (officialOwnerId != null && sameAccount(member.userId, officialOwnerId)) {

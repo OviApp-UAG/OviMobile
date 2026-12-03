@@ -119,10 +119,15 @@ final class ApiRanchService implements RanchService {
         supportReference: result.requestId,
       );
     }
-    // El contrato todavía no define cómo viaja la advertencia de posible
-    // coincidencia (REGLAS_DE_NEGOCIO 2.4); no se lee ningún campo hasta
-    // que lo haga.
-    return RanchCreated(ranch: ranch);
+    final warnings = result.meta['warnings'];
+    return RanchCreated(
+      ranch: ranch,
+      possibleCoincidence:
+          warnings is List<Object?> &&
+          warnings.any(
+            (item) => item is Map && item['code'] == 'POSSIBLE_RANCH_MATCH',
+          ),
+    );
   }
 
   RanchRejected _readRejected(ApiNormalizedError error) =>

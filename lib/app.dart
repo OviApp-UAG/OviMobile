@@ -13,6 +13,7 @@ import 'api/connection_status.dart';
 import 'api/operation_receipts.dart';
 import 'auth/auth_page.dart';
 import 'auth/auth_services.dart';
+import 'auth/membership_refresh_scope.dart';
 import 'config/api_config.dart';
 import 'conflicts/conflict_center.dart';
 import 'conflicts/conflict_current.dart';
@@ -115,6 +116,8 @@ class OviApp extends StatefulWidget {
     this.sessionExit,
     this.destinations,
     this.accessTokenProvider,
+    this.verifyOnlineProfile,
+    this.revalidateOperationalProfile,
     this.accessService,
     this.transferService,
   });
@@ -189,6 +192,8 @@ class OviApp extends StatefulWidget {
   /// Destinos opcionales del área operativa para pruebas.
   final List<AppDestination>? destinations;
   final AccessTokenProvider? accessTokenProvider;
+  final Future<bool> Function(ActiveSession)? verifyOnlineProfile;
+  final Future<bool> Function(ActiveSession)? revalidateOperationalProfile;
   final AccessService? accessService;
 
   /// Transferencias entre ranchos (MOB-037). Si no se proporciona y la API
@@ -280,7 +285,10 @@ class _OviAppState extends State<OviApp> {
     _session = widget.sessionController ?? SessionController();
     final intentStore =
         widget.pendingIntentStore ?? const SecurePendingIntentStore();
-    _pendingRanchCreations = PendingRanchCreations(store: intentStore);
+    _pendingRanchCreations = PendingRanchCreations(
+      store: intentStore,
+      rememberMembership: MembershipRefreshScope.maybeRead(context)?.remember,
+    );
     _pendingPeopleOperations = PendingPeopleOperations(store: intentStore);
     _pendingReviewOperations = PendingReviewOperations(store: intentStore);
     _pendingAffiliationWrites = PendingAffiliationWrites(store: intentStore);
@@ -295,6 +303,7 @@ class _OviAppState extends State<OviApp> {
     _navigation = SessionNavigationCoordinator(
       _session,
       _offlineTrust.guard(widget.sessionNavigation),
+      verifyOnlineProfile: widget.verifyOnlineProfile,
       withdrawnRanches: widget.accessTokenProvider == null ? null : _withdrawn,
       loadGrant: widget.accessTokenProvider == null
           ? null
@@ -517,12 +526,14 @@ class _OviAppState extends State<OviApp> {
   void _networkChanged() {
     final api = _deliveryApi;
     final identity = _navigation.identity;
+    final session = _session.state;
     if (api == null ||
         identity == null ||
+        session is! ActiveSession ||
+        _navigation.onlineOnlySession != null ||
         _connection.status is! ConnectionAvailable) {
       return;
     }
-    unawaited(_ensureAuthorization(identity));
     final generation = _deliveryGeneration;
     if (_scheduledDelivery == generation) return;
     _scheduledDelivery = generation;
@@ -534,6 +545,10 @@ class _OviAppState extends State<OviApp> {
         .then((_) async {
           if (_scheduledDelivery == generation) _scheduledDelivery = null;
           if (!current()) return;
+          final revalidate = widget.revalidateOperationalProfile;
+          if (revalidate != null && !await revalidate(session)) return;
+          if (!current()) return;
+          unawaited(_ensureAuthorization(identity));
           final handle = await _openStore(identity.accountId);
           try {
             await handle.deliver(api, identity, current, (grant, ranch) {
@@ -714,6 +729,35 @@ class _OviAppState extends State<OviApp> {
                   }
                   final identity = _navigation.identity;
                   final permission = _navigation.shellPermission;
+                  final online = _navigation.onlineOnlySession;
+                  if (identity != null && online != null) {
+                    final unavailable =
+                        ConnectionScope.of(context).status
+                            is ConnectionUnavailable;
+                    return _exitFramed(
+                      ListenableBuilder(
+                        listenable: _offlineTrust,
+                        builder: (_, _) => _offlineTrust.hold != null
+                            ? _framed(
+                                _UnverifiableAccess(onReconnect: _reconnect),
+                              )
+                            : SessionProtectionGate.online(
+                                identity: identity,
+                                backGuard: _backGuard,
+                                controller: _navigation.protection,
+                                policy: _navigation.policy,
+                                serverUnavailable: unavailable,
+                                verifyOnline: () async =>
+                                    await _offlineTrust.allowsOnlineAccount(
+                                      identity.accountId,
+                                    ) &&
+                                    await widget.verifyOnlineProfile!(online),
+                                onReconnect: _reconnect,
+                                contentBuilder: (_) => _framed(navigator!),
+                              ),
+                      ),
+                    );
+                  }
                   if (identity == null || permission == null) {
                     final blocked = _UnverifiableAccess(
                       onReconnect: identity != null && _deliveryApi != null

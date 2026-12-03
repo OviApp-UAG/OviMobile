@@ -46,6 +46,43 @@ final Map<String, Object?> sample = {
 };
 
 void main() {
+  test(
+    'respeta la raíz canónica, el rol y la referencia externa de OviAPI',
+    () {
+      final tree = buildPedigree('alias', {
+        'animal_id': 'canonica',
+        'requested_animal_id': 'alias',
+        'nodos': [
+          {'id': 'madre', 'folio': 'H-123', 'accesible': true},
+        ],
+        'vinculos': [
+          {
+            'hijo_id': 'canonica',
+            'rol': 'MOTHER',
+            'tipo': 'INTERNAL',
+            'certeza': 'DECLARED',
+            'progenitor_id': 'madre',
+          },
+          {
+            'hijo_id': 'canonica',
+            'rol': 'FATHER',
+            'tipo': 'EXTERNAL',
+            'certeza': 'DOCUMENTED',
+            'progenitor_id': null,
+            'referencia_externa': {'folio': 'EX-2', 'emisor': 'Registro'},
+          },
+        ],
+      });
+      final [mom, dad] = tree.generation(1);
+      expect(tree.rootId, 'canonica');
+      expect(mom.folio, 'H-123');
+      expect(mom.certainty, ParentCertainty.declared);
+      expect(dad.certainty, ParentCertainty.external);
+      expect(dad.externalFolio, 'EX-2');
+      expect(dad.accessible, isFalse);
+    },
+  );
+
   group('buildPedigree', () {
     test('siempre devuelve 2 + 4 + 8 posiciones', () {
       final p = buildPedigree('cria', sample);

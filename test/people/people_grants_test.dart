@@ -105,19 +105,11 @@ void main() {
       expect(canManagePeople(null), isFalse);
     });
 
-    test('los códigos de OviAPI no sustituyen a members.manage', () {
-      expect(
-        canManagePeople(
-          grantor(
-            permissions: {
-              'vinculo.manage_workers',
-              'vinculo.invite_co_owner',
-              'MEMBERS.MANAGE',
-            },
-          ),
-        ),
-        isFalse,
-      );
+    test('el permiso canónico de trabajadores no habilita otros perfiles', () {
+      final membership = grantor(permissions: {'vinculo.manage_workers'});
+      expect(canManagePeople(membership), isTrue);
+      expect(canReadRanchPeople(membership), isFalse);
+      expect(invitableProfiles(membership), ['WORKER']);
     });
   });
 
@@ -248,6 +240,20 @@ void main() {
   });
 
   group('canEditPermissions', () {
+    test(
+      'editar un codueño exige la concesión de invitación, no de retiro',
+      () {
+        MemberAction editWith(Set<String> permissions) => canEditPermissions(
+          grantor: grantor(permissions: permissions),
+          accountId: _official,
+          member: member(profile: 'OWNER'),
+          officialOwnerId: _official,
+        );
+        expect(editWith({'vinculo.invite_co_owner'}), MemberAction.allowed);
+        expect(editWith({'vinculo.revoke_co_owner'}), MemberAction.notGranted);
+      },
+    );
+
     test('quien administra puede ajustar a otra persona activa', () {
       expect(
         canEditPermissions(

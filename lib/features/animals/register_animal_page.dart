@@ -149,6 +149,8 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
 
   final _folio = TextEditingController();
   final _sexReason = TextEditingController();
+  final _breedReason = TextEditingController();
+  final _colorReason = TextEditingController();
   final _entryDate = TextEditingController();
   final _birthDate = TextEditingController();
   final _ageYears = TextEditingController();
@@ -206,6 +208,8 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
   List<TextEditingController> get _textControllers => [
     _folio,
     _sexReason,
+    _breedReason,
+    _colorReason,
     _entryDate,
     _birthDate,
     _ageYears,
@@ -345,7 +349,9 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
     sex: _sex,
     sexReason: _sexReason.text,
     breedCode: _breed,
+    breedReason: _breedReason.text,
     colorCode: _color,
+    colorReason: _colorReason.text,
     entryReason: _entryReason,
     entryDate: _entryDate.text,
     birthKind: _birthKind,
@@ -370,7 +376,9 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
     _sex = draft.sex;
     _sexReason.text = draft.sexReason;
     _breed = draft.breedCode;
+    _breedReason.text = draft.breedReason;
     _color = draft.colorCode;
+    _colorReason.text = draft.colorReason;
     _entryReason = draft.entryReason;
     _entryDate.text = draft.entryDate;
     _birthKind = draft.birthKind;
@@ -868,15 +876,6 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
               'Se registra como desconocido, no como un animal externo. De '
               '10 a 1,000 caracteres.',
         ),
-      if (parent.choice == ParentChoice.notCaptured)
-        _reason(
-          field: reason,
-          controller: parent.reason,
-          label: 'Por qué no se captura ahora',
-          helper:
-              'Quedará como dato pendiente de la ficha. De 10 a 1,000 '
-              'caracteres.',
-        ),
       if (parent.choice == ParentChoice.internal) ...[
         _text(
           field: folio,
@@ -937,6 +936,8 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
   List<String> _pendingSummary() => [
     'Fotografía: se enviará sin fotografía.',
     if (_sex == AnimalSex.undetermined) 'Sexo: no determinado (provisional).',
+    if (_breed == unidentifiedBreedCode) 'Raza: sin identificar.',
+    if (_color == unidentifiedColorCode) 'Color: sin identificar.',
     if (_birthKind == BirthInfoKind.unknown) 'Nacimiento o edad: sin dato.',
     if (_weightKind == WeightInfoKind.notWeighed) 'Peso actual: sin pesar.',
     if (_mother.choice == ParentChoice.notCaptured) 'Madre: sin capturar.',
@@ -1107,8 +1108,7 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
       ParentChoice.internal =>
         'Folio ${input.match!.folio} de este rancho '
             '(certeza ${input.certainty!.label.toLowerCase()}).',
-      ParentChoice.notCaptured =>
-        'Sin capturar por ahora. Motivo: ${input.reason.trim()}',
+      ParentChoice.notCaptured => 'Sin capturar por ahora.',
       null => 'Sin dato.',
     };
     final rows = <(String, String)>[
@@ -1117,7 +1117,11 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
       if (draft.sex == AnimalSex.undetermined)
         ('Motivo del sexo no determinado', draft.sexReason.trim()),
       ('Raza', describeCatalogCode(_breeds, draft.breedCode!)),
+      if (draft.breedCode == unidentifiedBreedCode)
+        ('Motivo de la raza sin identificar', draft.breedReason.trim()),
       ('Color', describeCatalogCode(_colors, draft.colorCode!)),
+      if (draft.colorCode == unidentifiedColorCode)
+        ('Motivo del color sin identificar', draft.colorReason.trim()),
       ('Motivo de ingreso', draft.entryReason!.label),
       ('Fecha de ingreso', draft.entryDate.trim()),
       (
@@ -1274,6 +1278,13 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
         ],
         onChanged: (value) => setState(() => _breed = value),
       ),
+      if (_breed == unidentifiedBreedCode)
+        _reason(
+          field: AnimalFormField.breedReason,
+          controller: _breedReason,
+          label: 'Por qué no se identificó la raza',
+          helper: 'Explica el motivo con 10 a 1,000 caracteres.',
+        ),
       _choice<String>(
         field: AnimalFormField.color,
         label: 'Color',
@@ -1285,6 +1296,13 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
         ],
         onChanged: (value) => setState(() => _color = value),
       ),
+      if (_color == unidentifiedColorCode)
+        _reason(
+          field: AnimalFormField.colorReason,
+          controller: _colorReason,
+          label: 'Por qué no se identificó el color',
+          helper: 'Explica el motivo con 10 a 1,000 caracteres.',
+        ),
       const SizedBox(height: 8),
       const SectionHeading('Ingreso'),
       const SizedBox(height: 16),
@@ -1414,34 +1432,37 @@ class _RegisterAnimalPageState extends State<RegisterAnimalPage> {
       Padding(
         key: _fieldKeys[AnimalFormField.ownerConfirmed],
         padding: const EdgeInsets.only(top: 8),
-        child: CheckboxListTile(
-          focusNode: _focus[AnimalFormField.ownerConfirmed],
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          value: _ownerConfirmed,
-          onChanged: _submitting
-              ? null
-              : (value) => setState(() {
-                  _ownerConfirmed = value ?? false;
-                  _errors = Map.of(_errors)
-                    ..remove(AnimalFormField.ownerConfirmed);
-                }),
-          title: Text(
-            widget.accountIsOwner
-                ? 'Soy el propietario de este animal'
-                : ownerOfRanchLabel(widget.ranchName),
-          ),
-          subtitle: Text(
-            _errors[AnimalFormField.ownerConfirmed] ??
-                (widget.accountIsOwner
-                    ? 'Quedará a nombre de tu cuenta: ${widget.accountName}.'
-                    : 'Quedará a nombre del dueño oficial del rancho, no de '
-                          'tu cuenta. Tú quedas como quien lo registró.'),
-            style: _errors.containsKey(AnimalFormField.ownerConfirmed)
-                ? theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.error,
-                  )
-                : null,
+        child: ListTileTheme(
+          data: const ListTileThemeData(minTileHeight: 48),
+          child: CheckboxListTile(
+            focusNode: _focus[AnimalFormField.ownerConfirmed],
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _ownerConfirmed,
+            onChanged: _submitting
+                ? null
+                : (value) => setState(() {
+                    _ownerConfirmed = value ?? false;
+                    _errors = Map.of(_errors)
+                      ..remove(AnimalFormField.ownerConfirmed);
+                  }),
+            title: Text(
+              widget.accountIsOwner
+                  ? 'Soy el propietario de este animal'
+                  : ownerOfRanchLabel(widget.ranchName),
+            ),
+            subtitle: Text(
+              _errors[AnimalFormField.ownerConfirmed] ??
+                  (widget.accountIsOwner
+                      ? 'Quedará a nombre de tu cuenta: ${widget.accountName}.'
+                      : 'Quedará a nombre del dueño oficial del rancho, no de '
+                            'tu cuenta. Tú quedas como quien lo registró.'),
+              style: _errors.containsKey(AnimalFormField.ownerConfirmed)
+                  ? theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.error,
+                    )
+                  : null,
+            ),
           ),
         ),
       ),

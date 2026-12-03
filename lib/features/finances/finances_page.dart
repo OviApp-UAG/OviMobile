@@ -1,10 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'dart:convert';
-
+import '../../api/api_result.dart' show ApiReceiptStatus;
 import '../../api/connection_status.dart';
 import '../../api/operation_id.dart';
 import '../../api/operation_receipts.dart';
+import '../../auth/membership_refresh_scope.dart';
 import '../../session/session_controller.dart';
 import '../../session/session_models.dart';
 import '../../ui/status_views.dart';
@@ -58,6 +58,7 @@ class FinancesPage extends StatelessWidget {
         }
         return _FinanceView(
           key: ValueKey('${account.id}\u0000${membership.ranch.id}'),
+          accountId: account.id,
           membership: membership,
           service: service,
           canManage: canManage,
@@ -72,15 +73,33 @@ class FinancesPage extends StatelessWidget {
   }
 }
 
+typedef _EntryIntent = ({FinanceEntryDraft draft, String operationId});
+typedef _PaymentIntent = ({
+  FinanceEntry entry,
+  DateTime date,
+  double amount,
+  String operationId,
+});
+
+class _PendingFinanceSaves {
+  _EntryIntent? entry;
+  _PaymentIntent? payment;
+}
+
+final _pendingSavesByService =
+    Expando<Map<(String, String), _PendingFinanceSaves>>();
+
 class _FinanceView extends StatefulWidget {
   const _FinanceView({
     super.key,
+    required this.accountId,
     required this.membership,
     required this.service,
     required this.canManage,
     required this.canPrepare,
     required this.canClose,
   });
+  final String accountId;
   final RanchMembership membership;
   final FinanceService service;
   final bool canManage;
@@ -93,25 +112,28 @@ class _FinanceView extends StatefulWidget {
 class _FinanceViewState extends State<_FinanceView> {
   FinanceResult? _result;
   FinanceResult? _cash;
+  FinanceFailed? _saveFailure;
   List<FinancePeriod> _periods = const [];
-  FinancePeriod? _selectedPeriod;
+  String? _selectedPeriodId;
+  FinancePeriod? get _selectedPeriod =>
+      _periods.where((period) => period.id == _selectedPeriodId).firstOrNull;
   FinanceOperationResult? _budget;
   FeedBudgetQuery? _budgetQuery;
+  String? _operationNotice;
   bool _busy = false;
-  ({FinanceEntryDraft draft, String operationId})? _pendingEntry;
-  ({
-    FinanceEntry entry,
-    DateTime date,
-    double amount,
-    String? reference,
-    String operationId,
-  })?
-  _pendingPayment;
+  late final _PendingFinanceSaves _pending;
   String get _ranchId => widget.membership.ranch.id;
+  bool get _hasPendingSave =>
+      _pending.entry != null || _pending.payment != null;
 
   @override
   void initState() {
     super.initState();
+    final pendingByScope = _pendingSavesByService[widget.service] ??= {};
+    _pending = pendingByScope.putIfAbsent((
+      widget.accountId,
+      _ranchId,
+    ), _PendingFinanceSaves.new);
     _load();
   }
 
@@ -131,10 +153,7 @@ class _FinanceViewState extends State<_FinanceView> {
       _busy = false;
       _result = result;
       _periods = periods;
-      if (_selectedPeriod == null ||
-          !periods.any((period) => period.id == _selectedPeriod!.id)) {
-        _selectedPeriod = periods.isEmpty ? null : periods.first;
-      }
+      _selectedPeriodId = _selectedPeriod?.id ?? periods.firstOrNull?.id;
     });
     await _loadCashReport();
   }
@@ -166,13 +185,13 @@ class _FinanceViewState extends State<_FinanceView> {
       from: from,
       to: to,
     );
-    if (!mounted) return;
+    if (!mounted || _cashDates != (from, to)) return;
     setState(() => _cash = report);
   }
 
-  Future<void> _selectPeriod(FinancePeriod period) async {
+  Future<void> _selectPeriod(String periodId) async {
     setState(() {
-      _selectedPeriod = period;
+      _selectedPeriodId = periodId;
       _cash = null;
     });
     await _loadCashReport();
@@ -201,6 +220,8 @@ class _FinanceViewState extends State<_FinanceView> {
         : !_capabilities.canCloseOrAdjust) {
       return;
     }
+    if (action != 'prepare' && !await _confirmIdentity()) return;
+    if (!mounted || !_online) return;
     setState(() => _busy = true);
     final id = newOperationId();
     final result = switch (action) {
@@ -226,9 +247,66 @@ class _FinanceViewState extends State<_FinanceView> {
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _budget = result;
+      _operationNotice = result.succeeded
+          ? switch (action) {
+              'prepare' => 'Periodo preparado para revisión.',
+              'close' => 'Periodo cerrado.',
+              _ => 'Periodo reabierto.',
+            }
+          : result.message ?? 'No se completó la operación.';
     });
     if (result.succeeded) await _load();
+  }
+
+  Future<bool> _confirmIdentity() async {
+    final reauthenticate = MembershipRefreshScope.maybeRead(context)
+        ?.reauthenticate;
+    if (reauthenticate == null) return true;
+    final controller = SessionScope.of(context);
+    final current = controller.state;
+    if (current is! ActiveSession || current.activeRanch?.id != _ranchId) {
+      return false;
+    }
+    var secret = '';
+    final password = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Confirma tu identidad'),
+        content: TextField(
+          obscureText: true,
+          enableSuggestions: false,
+          autocorrect: false,
+          onChanged: (value) => secret = value,
+          decoration: const InputDecoration(labelText: 'Contraseña de OviApp'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (secret.isNotEmpty) Navigator.of(context).pop(secret);
+            },
+            child: const Text('Confirmar'),
+          ),
+        ],
+      ),
+    );
+    secret = '';
+    if (!mounted || password == null || !identical(controller.state, current)) {
+      return false;
+    }
+    setState(() => _busy = true);
+    final confirmed = await reauthenticate(current, password);
+    if (!mounted || !identical(controller.state, current)) return false;
+    setState(() {
+      _busy = false;
+      if (!confirmed) {
+        _operationNotice = 'No pudimos confirmar tu identidad. Revisa tus datos e inténtalo de nuevo.';
+      }
+    });
+    return confirmed;
   }
 
   Future<String?> _reason() async {
@@ -281,30 +359,28 @@ class _FinanceViewState extends State<_FinanceView> {
 
   String _budgetValue(Object? data) {
     if (data is Map<String, Object?>) {
-      for (final key in [
-        'costo_previsto_mxn',
-        'importe_previsto_mxn',
-        'total_mxn',
-      ]) {
-        final value = data[key];
-        if (value is num && value.isFinite) {
-          return '${value.toStringAsFixed(2)} MXN';
-        }
+      final value =
+          data['presupuesto_estimado_mxn'] ?? data['costo_previsto_mxn'];
+      final amount = value is num ? value : double.tryParse('$value');
+      if (amount != null && amount.isFinite) {
+        return '${_money(amount.toDouble())} MXN';
       }
     }
-    return jsonEncode(data);
+    return 'No disponible. Revisa la fórmula, sus precios y su vigencia.';
   }
 
   Future<void> _create(FinanceEntryDraft draft) async {
-    _pendingEntry = (draft: draft, operationId: newOperationId());
+    if (!mounted || _busy || _hasPendingSave) return;
+    _pending.entry = (draft: draft, operationId: newOperationId());
     await _sendPendingEntry();
   }
 
   Future<void> _sendPendingEntry() async {
-    final pending = _pendingEntry;
+    final pending = _pending.entry;
     if (pending == null) return;
     setState(() {
       _busy = true;
+      _saveFailure = null;
     });
     final result = await widget.service.createEntry(
       ranchId: _ranchId,
@@ -313,54 +389,58 @@ class _FinanceViewState extends State<_FinanceView> {
     );
     if (!mounted) return;
     if (result case FinanceSaveAccepted()) {
-      _pendingEntry = null;
+      _pending.entry = null;
       await _load();
-    } else if (result case FinanceSaveFailed(:final failure)) {
+    } else if (result case FinanceSaveFailed(
+      :final failure,
+      :final outcomeUnknown,
+    )) {
       setState(() {
+        if (!outcomeUnknown) _pending.entry = null;
         _busy = false;
-        _result = failure;
+        _saveFailure = failure;
       });
     }
   }
 
   Future<void> _payment(FinanceEntry entry) async {
-    final result =
-        await showDialog<({double amount, DateTime date, String reference})>(
-          context: context,
-          builder: (_) => _PaymentDialog(entry: entry),
-        );
-    if (result == null) return;
-    _pendingPayment = (
+    if (_busy || _hasPendingSave) return;
+    final result = await showDialog<({double amount, DateTime date})>(
+      context: context,
+      builder: (_) => _PaymentDialog(entry: entry),
+    );
+    if (result == null || !mounted || _busy || _hasPendingSave) return;
+    _pending.payment = (
       entry: entry,
       date: result.date,
       amount: result.amount,
-      reference: result.reference,
       operationId: newOperationId(),
     );
     await _sendPendingPayment();
   }
 
   Future<void> _sendPendingPayment() async {
-    final pending = _pendingPayment;
+    final pending = _pending.payment;
     if (pending == null) return;
     setState(() {
       _busy = true;
+      _saveFailure = null;
     });
     final saved = await widget.service.addPayment(
       entry: pending.entry,
       paymentDate: pending.date,
       amountMxn: pending.amount,
-      reference: pending.reference,
       operationId: pending.operationId,
     );
     if (!mounted) return;
     if (saved is FinanceSaveAccepted) {
-      _pendingPayment = null;
+      _pending.payment = null;
       await _load();
     }
-    if (saved case FinanceSaveFailed(:final failure)) {
+    if (saved case FinanceSaveFailed(:final failure, :final outcomeUnknown)) {
       setState(() {
-        _result = failure;
+        if (!outcomeUnknown) _pending.payment = null;
+        _saveFailure = failure;
         _busy = false;
       });
     }
@@ -368,18 +448,36 @@ class _FinanceViewState extends State<_FinanceView> {
 
   Future<void> _retryPending() async {
     final operationId =
-        _pendingEntry?.operationId ?? _pendingPayment?.operationId;
-    if (operationId == null) return;
-    setState(() => _busy = true);
+        _pending.entry?.operationId ?? _pending.payment?.operationId;
+    if (operationId == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _saveFailure = null;
+    });
     final lookup = await widget.service.lookup(operationId);
     if (!mounted) return;
     switch (lookup) {
-      case ReceiptFound():
-        _pendingEntry = null;
-        _pendingPayment = null;
+      case ReceiptFound(:final receipt)
+          when receipt.status == ApiReceiptStatus.confirmed:
+        _pending.entry = null;
+        _pending.payment = null;
         await _load();
+      case ReceiptFound(:final receipt):
+        final rejected =
+            receipt.status == ApiReceiptStatus.rejected ||
+            receipt.status == ApiReceiptStatus.conflict;
+        setState(() {
+          _busy = false;
+          if (rejected) {
+            _pending.entry = null;
+            _pending.payment = null;
+          }
+          _operationNotice = rejected
+              ? 'El servidor no aplicó el movimiento. Revisa los datos antes de volver a capturarlo.'
+              : 'El servidor recibió el movimiento. Espera su confirmación.';
+        });
       case ReceiptAbsent():
-        if (_pendingEntry != null) {
+        if (_pending.entry != null) {
           await _sendPendingEntry();
         } else {
           await _sendPendingPayment();
@@ -387,7 +485,7 @@ class _FinanceViewState extends State<_FinanceView> {
       case ReceiptLookupFailed(:final message, :final supportReference):
         setState(() {
           _busy = false;
-          _result = FinanceFailed(
+          _saveFailure = FinanceFailed(
             message: message,
             supportReference: supportReference,
           );
@@ -443,16 +541,16 @@ class _FinanceViewState extends State<_FinanceView> {
           Card(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: DropdownButtonFormField<FinancePeriod>(
-                initialValue: _selectedPeriod,
+              child: DropdownButtonFormField<String>(
+                initialValue: _selectedPeriodId,
                 decoration: const InputDecoration(
                   labelText: 'Periodo financiero',
                 ),
                 items: [
                   for (final period in _periods)
                     DropdownMenuItem(
-                      value: period,
-                      child: Text('${period.period} · ${period.status}'),
+                      value: period.id,
+                      child: Text('${period.period} · ${period.statusLabel}'),
                     ),
                 ],
                 onChanged: _busy || !_online
@@ -464,9 +562,7 @@ class _FinanceViewState extends State<_FinanceView> {
             ),
           ),
         if (_selectedPeriod != null)
-          Text(
-            'Alcance del periodo: rancho · ${_selectedPeriod!.period} · versión ${_selectedPeriod!.version}',
-          ),
+          Text('Alcance del periodo: rancho · ${_selectedPeriod!.period}'),
         if (widget.canPrepare || widget.canClose) ...[
           const SizedBox(height: 12),
           Wrap(
@@ -524,10 +620,12 @@ class _FinanceViewState extends State<_FinanceView> {
           message: final message,
         ))
           Text(message ?? 'No se completó la operación.'),
+        if (_operationNotice case final notice?)
+          Semantics(liveRegion: true, child: Text(notice)),
         if (widget.canManage) ...[
           const SizedBox(height: 14),
           FilledButton.icon(
-            onPressed: _busy
+            onPressed: _busy || _hasPendingSave
                 ? null
                 : () async {
                     final draft = await Navigator.of(context)
@@ -541,16 +639,32 @@ class _FinanceViewState extends State<_FinanceView> {
           ),
         ],
         if (_busy) const LinearProgressIndicator(),
-        if (_pendingEntry != null || _pendingPayment != null)
+        if (_hasPendingSave)
           StatusPanel(
             kind: StatusKind.warning,
             title: 'El último envío no tiene un resultado confirmado.',
             message:
                 'Se conservaron los datos. Al reintentar se consulta primero '
                 'el acuse y se usa la misma identidad de operación.',
-            actionLabel: 'Consultar y reintentar',
+            actionLabel: _busy ? null : 'Consultar y reintentar',
             actionIcon: Icons.refresh,
             onAction: _busy ? null : _retryPending,
+          ),
+        if (_cash case FinanceFailed(:final message, :final supportReference))
+          StatusPanel(
+            kind: StatusKind.error,
+            title: message.title,
+            message: message.action,
+            supportReference: supportReference,
+            actionLabel: 'Volver a consultar la caja',
+            onAction: _loadCashReport,
+          ),
+        if (_saveFailure case final failure?)
+          StatusPanel(
+            kind: StatusKind.error,
+            title: failure.message.title,
+            message: failure.message.action,
+            supportReference: failure.supportReference,
           ),
         if (_result case FinanceFailed(
           :final message,
@@ -561,10 +675,10 @@ class _FinanceViewState extends State<_FinanceView> {
             kind: StatusKind.error,
             title: message.title,
             message: message.action,
+            supportReference: supportReference,
+            actionLabel: 'Reintentar',
+            onAction: _load,
           ),
-          if (supportReference != null)
-            Text('Referencia de soporte: $supportReference'),
-          TextButton(onPressed: _load, child: const Text('Reintentar')),
         ],
         if (_result is FinanceLoaded && entries.isEmpty)
           const Padding(
@@ -606,7 +720,7 @@ class _FinanceViewState extends State<_FinanceView> {
               ],
             ),
             Text('$category · ${isIncome ? 'Ingreso' : 'Egreso'}'),
-            if (entry.categoryCode == 'EQUIPMENT')
+            if (entry.categoryCode == FinanceCategory.equipment.code)
               const Text(
                 'Clasificado como inversión; separado de gastos operativos.',
               ),
@@ -629,7 +743,9 @@ class _FinanceViewState extends State<_FinanceView> {
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton.icon(
-                    onPressed: _busy ? null : () => _payment(entry),
+                    onPressed: _busy || _hasPendingSave
+                        ? null
+                        : () => _payment(entry),
                     icon: const Icon(Icons.payments_outlined),
                     label: Text(entry.isProposal ? action : 'Registrar abono'),
                   ),
@@ -638,13 +754,13 @@ class _FinanceViewState extends State<_FinanceView> {
               Text(
                 isIncome ? 'Cobrado en su totalidad' : 'Pagado en su totalidad',
               ),
-            if (_capabilities.canCloseOrAdjust &&
-                _online &&
-                _selectedPeriod?.status == 'CLOSED')
+            if (_canAdjust(entry))
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
-                  onPressed: _busy ? null : () => _adjust(entry),
+                  onPressed: _busy || _hasPendingSave
+                      ? null
+                      : () => _adjust(entry),
                   child: const Text('Registrar ajuste compensatorio'),
                 ),
               ),
@@ -654,44 +770,35 @@ class _FinanceViewState extends State<_FinanceView> {
     );
   }
 
+  bool _canAdjust(FinanceEntry entry) =>
+      _capabilities.canCloseOrAdjust &&
+      !entry.isAdjustment &&
+      entry.version != null &&
+      _periods.any(
+        (period) => period.id == entry.periodId && period.status == 'CLOSED',
+      );
+
   Future<void> _adjust(FinanceEntry entry) async {
-    if (!_capabilities.canCloseOrAdjust) return;
-    final input =
-        await showDialog<({double amount, DateTime date, String reason})>(
-          context: context,
-          builder: (_) => const _AdjustmentDialog(),
-        );
-    if (input == null || _periods.isEmpty || !_capabilities.canCloseOrAdjust) {
-      return;
-    }
-    final period = _selectedPeriod;
-    if (period == null || period.status != 'CLOSED') return;
-    final category =
-        FinanceCategory.parse(entry.categoryCode, entry.type) ??
-        (entry.type == FinanceType.income
-            ? FinanceCategory.otherIncome
-            : FinanceCategory.otherExpense);
-    final draft = FinanceEntryDraft(
-      type: entry.type,
-      category: category,
-      description: 'Ajuste compensatorio de ${entry.id}',
-      eventDate: input.date,
-      amountMxn: input.amount,
-      status: FinancePaymentState.pending,
+    if (_busy || _hasPendingSave || !_canAdjust(entry)) return;
+    final input = await showDialog<({double amount, String reason})>(
+      context: context,
+      builder: (_) => const _AdjustmentDialog(),
     );
+    if (input == null || !mounted || !_canAdjust(entry)) return;
+    if (!await _confirmIdentity() || !mounted || !_online) return;
     setState(() => _busy = true);
     final result = await widget.service.compensatingAdjustment(
-      ranchId: _ranchId,
-      period: period,
-      entryId: entry.id,
-      draft: draft,
+      entry: entry,
+      amountMxn: input.amount,
       reason: input.reason,
       operationId: newOperationId(),
     );
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _budget = result;
+      _operationNotice = result.succeeded
+          ? 'Ajuste compensatorio registrado.'
+          : result.message ?? 'No se completó el ajuste.';
     });
     if (result.succeeded) await _load();
   }
@@ -832,8 +939,14 @@ class _PaymentDialog extends StatefulWidget {
 class _PaymentDialogState extends State<_PaymentDialog> {
   final _amount = TextEditingController();
   final _date = TextEditingController(text: _EntryFormState._today());
-  final _reference = TextEditingController();
   String? _error;
+  @override
+  void dispose() {
+    _amount.dispose();
+    _date.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(
@@ -856,12 +969,6 @@ class _PaymentDialogState extends State<_PaymentDialog> {
           controller: _date,
           decoration: const InputDecoration(
             labelText: 'Fecha real de pago (AAAA-MM-DD)',
-          ),
-        ),
-        TextField(
-          controller: _reference,
-          decoration: const InputDecoration(
-            labelText: 'Referencia/comprobante (opcional)',
           ),
         ),
         if (_error != null)
@@ -894,11 +1001,7 @@ class _PaymentDialogState extends State<_PaymentDialog> {
             );
             return;
           }
-          Navigator.pop(context, (
-            amount: amount,
-            date: date,
-            reference: _reference.text,
-          ));
+          Navigator.pop(context, (amount: amount, date: date));
         },
         child: const Text('Confirmar pago'),
       ),
@@ -914,9 +1017,15 @@ class _AdjustmentDialog extends StatefulWidget {
 
 class _AdjustmentDialogState extends State<_AdjustmentDialog> {
   final _amount = TextEditingController();
-  final _date = TextEditingController(text: _EntryFormState._today());
   final _reason = TextEditingController();
   String? _error;
+  @override
+  void dispose() {
+    _amount.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('Ajuste compensatorio'),
@@ -934,10 +1043,6 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: const InputDecoration(labelText: 'Importe MXN'),
         ),
-        TextField(
-          controller: _date,
-          decoration: const InputDecoration(labelText: 'Fecha (AAAA-MM-DD)'),
-        ),
         if (_error != null) Text(_error!),
       ],
     ),
@@ -951,22 +1056,19 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
           final amount = double.tryParse(
             _amount.text.trim().replaceAll(',', '.'),
           );
-          final date = DateTime.tryParse(_date.text.trim());
           final reason = _reason.text.trim();
           if (amount == null ||
               !amount.isFinite ||
               amount <= 0 ||
               (amount * 100 - (amount * 100).round()).abs() > 0.000001 ||
-              date == null ||
               reason.length < 10 ||
               reason.length > 1000) {
             setState(
-              () => _error =
-                  'Indica motivo, importe MXN con centavos y fecha válidos.',
+              () => _error = 'Indica un motivo y un importe en pesos con hasta dos decimales.',
             );
             return;
           }
-          Navigator.pop(context, (amount: amount, date: date, reason: reason));
+          Navigator.pop(context, (amount: amount, reason: reason));
         },
         child: const Text('Registrar ajuste'),
       ),

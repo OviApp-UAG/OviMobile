@@ -4,6 +4,7 @@ import '../../session/session_controller.dart';
 import '../../storage/local_store_controller.dart';
 import 'export_models.dart';
 import 'export_scope.dart';
+import 'export_service.dart';
 import 'export_share.dart';
 
 class ExportsPage extends StatefulWidget {
@@ -26,10 +27,41 @@ class _ExportsPageState extends State<ExportsPage> {
   GeneratedExport? _file;
   String? _message;
   bool _sharing = false;
+  bool _preparing = false;
+  ActiveSession? _fileSession;
+
+  Future<void> _prepare(
+    SessionController controller,
+    ActiveSession session,
+    Future<GeneratedExport> Function() generate,
+    String failureMessage,
+  ) async {
+    setState(() {
+      _preparing = true;
+      _file = null;
+      _message = null;
+    });
+    try {
+      final file = await generate();
+      if (!mounted || !identical(controller.state, session)) return;
+      setState(() {
+        _file = file;
+        _fileSession = session;
+      });
+    } on Exception catch (error) {
+      if (!mounted || !identical(controller.state, session)) return;
+      setState(() {
+        _message = error is ExportNotAllowed ? error.message : failureMessage;
+      });
+    } finally {
+      if (mounted) setState(() => _preparing = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final session = SessionScope.of(context).state;
+    final controller = SessionScope.of(context);
+    final session = controller.state;
     if (session is! ActiveSession || session.activeRanch == null) {
       return const Scaffold(
         body: Center(child: Text('Selecciona un rancho activo para exportar.')),
@@ -54,34 +86,22 @@ class _ExportsPageState extends State<ExportsPage> {
           FilledButton.icon(
             key: const Key('create-online-export'),
             onPressed:
-                !permissions.contains('data.export') ||
+                _preparing ||
+                    !canExportData(permissions) ||
                     (online == null && widget.createOnline == null)
                 ? null
-                : () async {
-                    try {
-                      final file = widget.createOnline != null
-                          ? await widget.createOnline!()
-                          : await online!.export(
-                              ranchId: ranch.id,
-                              ranchName: ranch.name,
-                              permissions: permissions,
-                              cutAt: (widget.now ?? DateTime.now)(),
-                            );
-                      if (mounted) {
-                        setState(() {
-                          _file = file;
-                          _message = null;
-                        });
-                      }
-                    } on Exception catch (error) {
-                      if (mounted) {
-                        setState(() {
-                          _file = null;
-                          _message = error.toString();
-                        });
-                      }
-                    }
-                  },
+                : () => _prepare(
+                    controller,
+                    session,
+                    widget.createOnline ??
+                        () => online!.export(
+                          ranchId: ranch.id,
+                          ranchName: ranch.name,
+                          permissions: permissions,
+                          cutAt: (widget.now ?? DateTime.now)(),
+                        ),
+                    'No se pudo preparar el archivo. Comprueba tu conexión y vuelve a intentar.',
+                  ),
             icon: const Icon(Icons.cloud_download_outlined),
             label: const Text('Preparar exportación en línea'),
           ),
@@ -89,89 +109,86 @@ class _ExportsPageState extends State<ExportsPage> {
           FilledButton.tonalIcon(
             key: const Key('create-offline-export'),
             onPressed:
-                !permissions.contains('data.export') ||
+                _preparing ||
+                    !canExportData(permissions) ||
                     (widget.createOffline == null &&
                         (store == null || service == null))
                 ? null
-                : () async {
-                    try {
-                      final file = widget.createOffline != null
-                          ? await widget.createOffline!()
-                          : service!.createOffline(
-                              activeRanchId: ranch.id,
-                              ranchName: ranch.name,
-                              activePermissions: permissions,
-                              package: await store!.downloads.activePackage(
-                                ranch.id,
-                              ),
-                              records: await store.downloads.activeRecords(
-                                ranch.id,
-                              ),
-                              now: (widget.now ?? DateTime.now)(),
-                            );
-                      if (mounted) {
-                        setState(() {
-                          _file = file;
-                          _message = null;
-                        });
-                      }
-                    } on Exception catch (error) {
-                      if (mounted) {
-                        setState(() {
-                          _file = null;
-                          _message = error.toString();
-                        });
-                      }
-                    }
-                  },
+                : () => _prepare(
+                    controller,
+                    session,
+                    widget.createOffline ??
+                        () async => service!.createOffline(
+                          activeRanchId: ranch.id,
+                          ranchName: ranch.name,
+                          activePermissions: permissions,
+                          package: await store!.downloads.activePackage(
+                            ranch.id,
+                          ),
+                          records: await store.downloads.activeRecords(
+                            ranch.id,
+                          ),
+                          now: (widget.now ?? DateTime.now)(),
+                        ),
+                    'No se pudo preparar la copia local. Revisa la descarga de este rancho y vuelve a intentar.',
+                  ),
             icon: const Icon(Icons.phone_android),
             label: const Text('Crear copia desde descarga local autorizada'),
           ),
+          if (_preparing) ...[
+            const SizedBox(height: 12),
+            const LinearProgressIndicator(semanticsLabel: 'Preparando archivo'),
+          ],
           if (_message != null) ...[
             const SizedBox(height: 12),
-            Text(_message!, key: const Key('export-message')),
-          ],
-          if (_file case final file?) ...[
-            const SizedBox(height: 20),
-            Text(
-              file.copyLabel,
-              key: const Key('export-copy-label'),
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            Text('Fecha de corte: ${file.cutAt.toLocal().toIso8601String()}'),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              key: const Key('share-export'),
-              onPressed: _sharing
-                  ? null
-                  : () async {
-                      setState(() => _sharing = true);
-                      try {
-                        await (widget.sharePort ?? NativeExportShare()).share(
-                          file,
-                        );
-                        if (mounted) {
-                          setState(
-                            () => _message =
-                                'Se abrió el menú para compartir el archivo.',
-                          );
-                        }
-                      } on Exception catch (error) {
-                        if (mounted) {
-                          setState(
-                            () => _message = 'No se pudo compartir: $error',
-                          );
-                        }
-                      } finally {
-                        if (mounted) {
-                          setState(() => _sharing = false);
-                        }
-                      }
-                    },
-              icon: const Icon(Icons.share),
-              label: const Text('Compartir archivo'),
+            Semantics(
+              liveRegion: true,
+              child: Text(_message!, key: const Key('export-message')),
             ),
           ],
+          if (identical(_fileSession, session) && canExportData(permissions))
+            if (_file case final file?) ...[
+              const SizedBox(height: 20),
+              Text(
+                file.copyLabel,
+                key: const Key('export-copy-label'),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              Text('Fecha de corte: ${file.cutAt.toLocal().toIso8601String()}'),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                key: const Key('share-export'),
+                onPressed: _sharing
+                    ? null
+                    : () async {
+                        if (!identical(controller.state, session)) return;
+                        setState(() => _sharing = true);
+                        try {
+                          await (widget.sharePort ?? NativeExportShare()).share(
+                            file,
+                          );
+                          if (mounted && identical(controller.state, session)) {
+                            setState(
+                              () => _message =
+                                  'Se abrió el menú para compartir el archivo.',
+                            );
+                          }
+                        } on Exception {
+                          if (mounted && identical(controller.state, session)) {
+                            setState(
+                              () => _message = 'No se pudo abrir el menú para compartir. Vuelve a intentar.',
+                            );
+                          }
+                        } finally {
+                          if (mounted) {
+                            setState(() => _sharing = false);
+                          }
+                        }
+                      },
+                icon: const Icon(Icons.share),
+                label: const Text('Compartir archivo'),
+              ),
+            ],
         ],
       ),
     );

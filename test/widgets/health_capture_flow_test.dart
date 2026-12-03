@@ -12,10 +12,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ovimobile/api/api_result.dart';
 import 'package:ovimobile/api/operation_receipts.dart';
+import 'package:ovimobile/features/animals/animal_fields.dart';
 import 'package:ovimobile/features/health/health_capture_page.dart';
 import 'package:ovimobile/features/health/health_models.dart';
 import 'package:ovimobile/features/health/health_page.dart';
 import 'package:ovimobile/features/health/health_service.dart';
+import 'package:ovimobile/features/animals/animal_service.dart';
+import 'package:ovimobile/features/health/health_grants.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/ui/status_views.dart';
 
@@ -27,11 +30,17 @@ Future<FakeHealthService> _pump(
   String profile = 'WORKER',
   Set<String> permissions = workerHealthPermissions,
   FakeHealthService? service,
+  AnimalService? animalService,
 }) async {
   final health = service ?? FakeHealthService();
   final session = healthSession(profile: profile, permissions: permissions);
   addTearDown(session.dispose);
-  await pumpHealthApp(tester, session: session, healthService: health);
+  await pumpHealthApp(
+    tester,
+    session: session,
+    healthService: health,
+    animalService: animalService,
+  );
   return health;
 }
 
@@ -440,6 +449,84 @@ void main() {
   });
 
   group('habilitación por concesión, no por perfil', () {
+    testWidgets('desde la ficha conserva folio, consulta cartilla real y '
+        'prefiere el animal validado al iniciar la captura', (tester) async {
+      final health = FakeHealthService()
+        ..treatmentsResult = const HealthTreatmentsLoaded([
+          HealthTreatmentRecord(
+            effectiveDate: CalendarDate(2026, 11, 20),
+            productName: 'Vacuna Ficticia',
+            quantity: '2.5',
+            unit: 'mL',
+            route: 'Subcutánea',
+            reason: 'Prevención de campaña anual',
+          ),
+        ]);
+      final animals = healthAnimals();
+      final session = healthSession(
+        profile: 'WORKER',
+        permissions: {
+          'animals.view',
+          healthCapturePermission,
+          healthReadPermission,
+        },
+      );
+      addTearDown(session.dispose);
+      await pumpHealthApp(
+        tester,
+        session: session,
+        healthService: health,
+        animalService: animals,
+      );
+
+      await tester.tap(find.text('Animales'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Folio $folioA'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(healthEntryLabel));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sanidad · $folioA'), findsOneWidget);
+      expect(find.text('Vacuna Ficticia · 2.5 mL'), findsOneWidget);
+      expect(health.treatmentCalls.single.animalId, animalIdOne);
+      expect(health.treatmentCalls.single.ranchId, ranchOne.id);
+
+      await tester.tap(find.text('Aplicación individual'));
+      await tester.pumpAndSettle();
+      expect(find.text('Folio $folioA'), findsOneWidget);
+      expect(animals.listCalls.last.folio, folioA);
+      expect(animals.listCalls.last.ranchId, ranchOne.id);
+      expectNoHealthUuidVisible();
+
+      await fillHealthData(tester);
+      await tapReview(tester);
+      await tapConfirm(tester);
+      expect(health.submitCalls.single.capture.animal?.id, animalIdOne);
+      expect(health.treatmentCalls, hasLength(2));
+    });
+
+    testWidgets('health.read permite cartilla desde ficha sin conceder '
+        'captura', (tester) async {
+      final health = FakeHealthService();
+      final session = healthSession(
+        profile: 'WORKER',
+        permissions: {'animals.view', healthReadPermission},
+      );
+      addTearDown(session.dispose);
+      await pumpHealthApp(tester, session: session, healthService: health);
+
+      await tester.tap(find.text('Animales'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Folio $folioA'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ver historial sanitario'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sin aplicaciones registradas.'), findsOneWidget);
+      expect(find.text('Aplicación individual'), findsNothing);
+      expect(health.treatmentCalls.single.animalId, animalIdOne);
+    });
+
     testWidgets('un dueño sin health.capture no ve «Registrar sanidad»', (
       tester,
     ) async {

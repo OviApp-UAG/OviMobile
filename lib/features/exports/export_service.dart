@@ -2,18 +2,38 @@ import '../../storage/download_repository.dart';
 import 'export_models.dart';
 import 'xlsx_writer.dart';
 
-bool _canExportSection(String section, Set<String> permissions) =>
-    switch (section) {
-      'animals' ||
-      'births' ||
-      'weights' ||
-      'health' => permissions.contains('animals.view'),
-      'finance' => permissions.contains('finance.view'),
-      'movements' =>
-        permissions.contains('movements.prepare') ||
-            permissions.contains('movements.confirm'),
-      _ => false,
+bool canRequestApiExport(Set<String> permissions) =>
+    permissions.contains('export.read_allowed') &&
+    permissions.contains('export.execute');
+
+bool canExportData(Set<String> permissions) =>
+    canRequestApiExport(permissions) || permissions.contains('data.export');
+
+bool _canExportSection(String section, Set<String> permissions) {
+  if (canRequestApiExport(permissions)) {
+    final read = switch (section) {
+      'animals' => 'animal.read',
+      'births' => 'birth.read',
+      'weights' => 'measurement.read',
+      'health' => 'health.read',
+      'finance' => 'finance.view',
+      'movements' => 'movement.read',
+      _ => null,
     };
+    return read != null && permissions.contains(read);
+  }
+  return switch (section) {
+    'animals' ||
+    'births' ||
+    'weights' ||
+    'health' => permissions.contains('animals.view'),
+    'finance' => permissions.contains('finance.view'),
+    'movements' =>
+      permissions.contains('movements.prepare') ||
+          permissions.contains('movements.confirm'),
+    _ => false,
+  };
+}
 
 const Map<String, Set<String>> _allowedFields = {
   'animals': {
@@ -105,7 +125,7 @@ class ExportService {
     ExportDataset dataset,
     Set<String> activePermissions,
   ) {
-    if (!activePermissions.contains('data.export')) {
+    if (!canExportData(activePermissions)) {
       throw const ExportNotAllowed('Tu permiso actual no permite exportar.');
     }
     final filtered = _filter(dataset, activePermissions);
@@ -120,7 +140,7 @@ class ExportService {
     required List<DownloadRecord> records,
     required DateTime now,
   }) {
-    if (!activePermissions.contains('data.export')) {
+    if (!canExportData(activePermissions)) {
       throw const ExportNotAllowed('Tu permiso actual no permite exportar.');
     }
     if (package == null ||

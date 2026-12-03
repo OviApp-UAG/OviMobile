@@ -62,6 +62,62 @@ void main() {
     expect(coordinator.isAccountOnly, isFalse);
   });
 
+  test(
+    'los permisos exclusivos en línea nunca abren datos del dispositivo',
+    () async {
+      var reads = 0;
+      final online = SessionNavigationCoordinator(
+        session,
+        SessionNavigationDependencies(
+          deviceId: 'device',
+          clock: const _ZeroClock(),
+          membershipAllows: (_, _) => true,
+          readAuthorization: (_) async {
+            reads++;
+            return null;
+          },
+        ),
+        verifyOnlineProfile: (_) async => true,
+      );
+      addTearDown(online.dispose);
+      session.establish(
+        account: fakeAccount,
+        memberships: [
+          membership(
+            ranchOne,
+            profile: 'PRIVATE_VETERINARIAN',
+            permissions: {'health.read'},
+          ),
+        ],
+      );
+      expect(online.onlineOnlySession, same(session.state));
+      expect(online.shellPermission, isNull);
+      expect(online.localStoreAccess, isNull);
+      expect(
+        online.canAccess(
+          _consult,
+          generation: online.generation,
+          lockGeneration: online.protection.lockGeneration,
+        ),
+        isFalse,
+      );
+      expect(reads, 0);
+      session.establish(
+        account: fakeAccount,
+        memberships: [
+          membership(ranchOne, permissions: {'health.read', 'animal.read'}),
+        ],
+      );
+      expect(online.onlineOnlySession, isNull);
+      expect(reads, 1);
+      session.establish(
+        account: fakeAccount,
+        memberships: [membership(ranchOne, permissions: {})],
+      );
+      expect(online.onlineOnlySession, isNull);
+    },
+  );
+
   test('cuenta sin vínculos: área de cuenta, sin permiso de entrada, sin '
       'almacenamiento y sin acceso a ningún rancho', () async {
     session.establish(account: fakeAccount, memberships: const []);

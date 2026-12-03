@@ -1,8 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../features/animals/animals_page.dart';
 import '../ranches/ranch_change_notices.dart';
+import '../session/session_controller.dart';
 import '../storage/local_store_controller.dart';
 import '../ui/local_store_notice.dart';
+import 'app_sections.dart';
 import 'context_bar.dart';
 import 'destinations.dart';
 
@@ -19,7 +22,7 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
-  int _selectedIndex = 0;
+  AppDestination? _selected;
 
   /// Confirmación de un cambio de rancho o de un alta. Se recibe una sola
   /// vez, al montarse esta estructura (justo después de desbloquear, en el
@@ -28,6 +31,13 @@ class _AppShellState extends State<AppShell> {
   /// entregar.
   RanchChangeNotice? _notice;
   bool _noticeTaken = false;
+
+  void _selectDestination(AppDestination destination) {
+    setState(() {
+      _notice = null;
+      _selected = destination;
+    });
+  }
 
   @override
   void didChangeDependencies() {
@@ -40,48 +50,71 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final destinations = widget.destinations ?? appDestinations;
-    final index = _selectedIndex.clamp(0, destinations.length - 1);
+    final session = SessionScope.of(context).state;
+    final destinations =
+        widget.destinations ??
+        [
+          for (final destination in appDestinations)
+            if (session is! ActiveSession ||
+                switch (destination.section) {
+                  AppSection.animals => session.effectivePermissions.contains(
+                    animalsViewPermission,
+                  ),
+                  AppSection.sync => session.activeRanch != null,
+                  _ => true,
+                })
+              destination,
+        ];
+    final selected = destinations.indexOf(_selected ?? destinations.first);
+    final index = selected < 0 ? 0 : selected;
     final current = destinations[index];
 
     return Scaffold(
       appBar: AppBar(title: const Text('OviApp')),
-      body: SafeArea(
-        bottom: false,
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const ContextBar(),
-                // El aviso queda visible en todos los destinos y se
-                // desplaza si el texto crece.
-                if (LocalStoreScope.maybeOf(context)?.state is LocalStoreFailed)
-                  const Flexible(
-                    child: SingleChildScrollView(child: LocalStoreNotice()),
-                  ),
-                // Arriba del contenido del inicio. Ocupa a lo sumo la mitad
-                // del espacio y se desplaza si el texto crece, como el aviso
-                // del almacenamiento.
-                if (_notice case final notice?)
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-                      child: RanchChangeNoticePanel(
-                        notice: notice,
-                        onDismiss: () => setState(() => _notice = null),
+      body: AppSections(
+        destinations: {
+          for (final (destinationIndex, destination) in destinations.indexed)
+            if (destinationIndex != index)
+              ?destination.section: () => _selectDestination(destination),
+        },
+        child: SafeArea(
+          bottom: false,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const ContextBar(),
+                  // El aviso queda visible en todos los destinos y se
+                  // desplaza si el texto crece.
+                  if (LocalStoreScope.maybeOf(context)?.state
+                      is LocalStoreFailed)
+                    const Flexible(
+                      child: SingleChildScrollView(child: LocalStoreNotice()),
+                    ),
+                  // Arriba del contenido del inicio. Ocupa a lo sumo la mitad
+                  // del espacio y se desplaza si el texto crece, como el aviso
+                  // del almacenamiento.
+                  if (_notice case final notice?)
+                    Flexible(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                        child: RanchChangeNoticePanel(
+                          notice: notice,
+                          onDismiss: () => setState(() => _notice = null),
+                        ),
                       ),
                     ),
+                  Expanded(
+                    child: KeyedSubtree(
+                      key: ValueKey(current.label),
+                      child: Builder(builder: current.builder),
+                    ),
                   ),
-                Expanded(
-                  child: KeyedSubtree(
-                    key: ValueKey(current.label),
-                    child: Builder(builder: current.builder),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -99,12 +132,9 @@ class _AppShellState extends State<AppShell> {
           child: NavigationBar(
             selectedIndex: index,
             labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            onDestinationSelected: (value) => setState(() {
-              // La confirmación habla del momento del cambio: al ir a otro
-              // destino se da por leída.
-              if (value != index) _notice = null;
-              _selectedIndex = value;
-            }),
+            onDestinationSelected: (value) {
+              if (value != index) _selectDestination(destinations[value]);
+            },
             destinations: [
               for (final destination in destinations)
                 NavigationDestination(

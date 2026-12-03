@@ -162,6 +162,11 @@ class _AncestorTile extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final (IconData icon, Color color) = switch (node.certainty) {
       ParentCertainty.confirmed => (Icons.verified_outlined, colors.primary),
+      ParentCertainty.declared => (Icons.info_outline, colors.primary),
+      ParentCertainty.documented || ParentCertainty.geneticallyVerified => (
+        Icons.verified_outlined,
+        colors.primary,
+      ),
       ParentCertainty.presumed => (Icons.help_outline, colors.tertiary),
       ParentCertainty.external => (Icons.open_in_new, colors.secondary),
       ParentCertainty.unknown => (Icons.remove_circle_outline, colors.outline),
@@ -174,6 +179,8 @@ class _AncestorTile extends StatelessWidget {
       title = node.name == null ? node.folio! : '${node.folio} · ${node.name}';
     } else if (node.externalFolio != null) {
       title = 'Folio externo ${node.externalFolio}';
+    } else if (node.name != null) {
+      title = node.name!;
     } else {
       title = 'Registrado sin folio visible';
     }

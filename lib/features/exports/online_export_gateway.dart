@@ -1,5 +1,9 @@
+import 'package:crypto/crypto.dart';
+
 import '../../api/api_client.dart';
 import '../../api/api_result.dart';
+import '../../api/contract_reader.dart';
+import '../../api/operation_id.dart';
 import 'export_models.dart';
 import 'export_service.dart';
 
@@ -25,20 +29,17 @@ class ApiOnlineExportGateway implements OnlineExportGateway {
     required Set<String> permissions,
     required DateTime cutAt,
   }) async {
-    if (!permissions.contains('data.export')) {
+    if (!canRequestApiExport(permissions)) {
       throw const ExportNotAllowed('Tu permiso actual no permite exportar.');
     }
     final sections = <String>[
-      if (permissions.contains('animals.view')) ...[
-        'animals',
-        'births',
-        'weights',
-        'health',
-      ],
-      if (permissions.contains('finance.view')) 'finance',
-      if (permissions.contains('movements.prepare') ||
-          permissions.contains('movements.confirm'))
-        'movements',
+      if (permissions.contains('animal.read')) 'ANIMALS',
+      if (permissions.containsAll({'animal.read', 'movement.read'})) 'STAYS',
+      if (permissions.contains('measurement.read')) 'MEASUREMENTS',
+      if (permissions.containsAll({'reproduction.read', 'birth.read'}))
+        'REPRODUCTION',
+      if (permissions.contains('health.read')) 'HEALTH',
+      if (permissions.contains('finance.view')) 'FINANCES',
     ];
     if (sections.isEmpty) {
       throw const ExportNotAllowed(
@@ -46,11 +47,13 @@ class ApiOnlineExportGateway implements OnlineExportGateway {
       );
     }
     final root = 'ranches/$ranchId/exports/';
+    final date = cutAt.toIso8601String().split('T').first;
     final prepared = await _api.post(
       root,
       body: {
+        'operation_id': newOperationId(),
         'sections': sections,
-        'fecha_corte': cutAt.toUtc().toIso8601String(),
+        'fecha_corte': date,
       },
     );
     final preparedData = _object(
@@ -58,10 +61,8 @@ class ApiOnlineExportGateway implements OnlineExportGateway {
       'No se pudo preparar la exportación.',
     );
     final exportId = preparedData['id'];
-    if (exportId is! String || exportId.isEmpty) {
-      throw const ExportNotAllowed(
-        'La API no devolvió un identificador de exportación válido.',
-      );
+    if (exportId is! String || !isOperationId(exportId)) {
+      throw const ExportNotAllowed('No pudimos confirmar la exportación.');
     }
 
     final manifestResult = await _api.get('$root$exportId/');
@@ -69,67 +70,79 @@ class ApiOnlineExportGateway implements OnlineExportGateway {
       manifestResult,
       'No se pudo leer el manifiesto de exportación.',
     );
-    final manifest = _asMap(
-      manifestData['manifiesto'] ?? manifestData['manifest'] ?? manifestData,
+    final scope = manifestData['alcance'];
+    if (manifestData['id'] != exportId ||
+        manifestData['fecha_corte'] != date ||
+        manifestData['schema_version'] != 'DOC-005-1.0' ||
+        scope is! Map<String, Object?> ||
+        scope['tipo'] != 'RANCH' ||
+        scope['ranch_id'] != ranchId) {
+      throw const ExportNotAllowed(
+        'No pudimos comprobar los datos del archivo para este rancho.',
+      );
+    }
+    final rawFiles = manifestData['parts'];
+    if (rawFiles is! List ||
+        rawFiles.length != 1 ||
+        (manifestData['manifest_parts'] is List &&
+            (manifestData['manifest_parts'] as List).isNotEmpty)) {
+      throw const ExportNotAllowed(
+        'El servidor preparó varios archivos. Esta pantalla admite exportaciones de un solo archivo.',
+      );
+    }
+    final file = rawFiles.single;
+    if (file is! Map<String, Object?> ||
+        file['part_number'] != 1 ||
+        file['bytes'] is! int ||
+        file['sha256'] is! String) {
+      throw const ExportNotAllowed(
+        'No pudimos comprobar el archivo preparado.',
+      );
+    }
+    final downloadPath = '$root$exportId/download/';
+    final ticket = _object(
+      await _api.post(downloadPath, body: {'part_number': 1}),
+      'No pudimos solicitar el acceso temporal al archivo.',
     );
-    final rawCut = manifest['fecha_corte'] ?? manifest['cut_at'];
-    final serverCut = rawCut is String ? DateTime.tryParse(rawCut) : null;
-    final versions = _asMap(manifest['versiones'] ?? manifest['versions']);
-    final templateVersion =
-        versions['plantilla'] ??
-        versions['template'] ??
-        manifest['version_plantilla'];
-    final contractVersion =
-        versions['contrato'] ??
-        versions['contract'] ??
-        manifest['version_contrato'];
-    if (serverCut == null ||
-        serverCut.toUtc() != cutAt.toUtc() ||
-        templateVersion is! String ||
-        templateVersion.isEmpty ||
-        contractVersion is! String ||
-        contractVersion.isEmpty) {
+    final path = ticket['url'];
+    final expiry = ticket['expires_at'];
+    final validThrough = expiry is String ? DateTime.tryParse(expiry) : null;
+    final prefix = '/api/v1/$downloadPath';
+    if (ticket['part_number'] != 1 ||
+        path is! String ||
+        !path.startsWith(prefix) ||
+        validThrough == null ||
+        !validThrough.isAfter(DateTime.now())) {
       throw const ExportNotAllowed(
-        'El manifiesto no coincide con el corte o no incluye versiones.',
+        'El acceso al archivo ya no está disponible.',
       );
     }
-    final rawFiles = manifest['archivos'] ?? manifest['files'];
-    if (rawFiles is! List || rawFiles.length != 1 || rawFiles.single is! Map) {
+    final tail = path.substring(prefix.length);
+    if (!RegExp(r'^[A-Za-z0-9_.:-]+/$').hasMatch(tail)) {
       throw const ExportNotAllowed(
-        'La exportación está fragmentada; no se descargó ningún fragmento parcial.',
+        'No pudimos comprobar el acceso al archivo.',
       );
     }
-    final file = _asMap(rawFiles.single);
-    final partNumber = file['part_number'] ?? file['numero_parte'];
-    if (partNumber is! int || partNumber < 1) {
-      throw const ExportNotAllowed(
-        'El manifiesto no identifica una parte descargable.',
-      );
-    }
-    final binary = await _api.postBytes(
-      '$root$exportId/download/',
-      body: {'part_number': partNumber},
-    );
+    final binary = await _api.getBytes('$downloadPath$tail');
     if (binary is! ApiBytesResponse || binary.bytes.isEmpty) {
       throw const ExportNotAllowed(
         'La descarga temporal de la exportación no devolvió un archivo.',
       );
     }
     final bytes = binary.bytes;
-    if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4b) {
+    if (bytes.length < 4 ||
+        bytes[0] != 0x50 ||
+        bytes[1] != 0x4b ||
+        bytes.length != file['bytes'] ||
+        sha256.convert(bytes).toString() != file['sha256']) {
       throw const ExportNotAllowed(
-        'El archivo descargado no tiene formato XLSX.',
+        'El archivo llegó incompleto o dañado. Vuelve a preparar la exportación.',
       );
     }
-    final fileName = file['nombre'] ?? file['filename'];
-    final safeName =
-        fileName is String && fileName.toLowerCase().endsWith('.xlsx')
-        ? fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')
-        : 'OviApp_exportacion.xlsx';
     return GeneratedExport(
-      fileName: safeName,
+      fileName: 'OviApp_exportacion_$date.xlsx',
       bytes: bytes,
-      cutAt: serverCut,
+      cutAt: DateTime.parse(date),
       offline: false,
       ranchName: ranchName,
     );
@@ -141,7 +154,4 @@ class ApiOnlineExportGateway implements OnlineExportGateway {
     }
     throw ExportNotAllowed(fallback);
   }
-
-  Map<String, Object?> _asMap(Object? value) =>
-      value is Map<String, Object?> ? value : const {};
 }

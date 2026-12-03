@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
@@ -11,6 +13,7 @@ import '../session/session_navigation_coordinator.dart';
 import '../session/session_protection_ports.dart';
 import '../storage/local_store_controller.dart';
 import '../storage/local_store_failure.dart';
+import '../sync/sync_status_page.dart';
 import 'weight_capture.dart';
 import 'weight_page.dart';
 import 'weight_rules.dart';
@@ -41,6 +44,7 @@ class WeightEntry extends StatelessWidget {
     final api = ProducerFieldToolsScope.clientOf(context);
     final online = ConnectionScope.of(context).status is ConnectionAvailable;
     final account = state.account;
+    final sync = QueueSyncScope.maybeOf(context);
 
     return OutlinedButton.icon(
       icon: const Icon(Icons.monitor_weight_outlined),
@@ -136,6 +140,7 @@ class WeightEntry extends StatelessWidget {
                         ),
                       );
                       await store.queue.enqueue(prepared);
+                      if (sync != null && current()) unawaited(sync.refresh());
                     },
                   ),
                 ),

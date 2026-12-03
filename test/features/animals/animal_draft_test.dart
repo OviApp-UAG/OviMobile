@@ -11,12 +11,21 @@ import '../../support/animal_fakes.dart';
 
 const _operationId = '5e6f7081-0001-4e5f-8a61-000000000040';
 const _responsible = responsibleIdFixture;
+const _missingPhoto = {
+  'field': 'evidence_ids',
+  'motivo': 'El formulario de alta no permite adjuntar la fotografía.',
+  'responsable_id': _responsible,
+};
 
 AnimalRegistrationDraft copy(
   AnimalRegistrationDraft d, {
   String? folio,
   AnimalSex? sex,
   String? sexReason,
+  String? breedCode,
+  String? breedReason,
+  String? colorCode,
+  String? colorReason,
   BirthInfoKind? birthKind,
   String? birthDate,
   String? ageYears,
@@ -35,8 +44,10 @@ AnimalRegistrationDraft copy(
   folio: folio ?? d.folio,
   sex: sex ?? d.sex,
   sexReason: sexReason ?? d.sexReason,
-  breedCode: d.breedCode,
-  colorCode: d.colorCode,
+  breedCode: breedCode ?? d.breedCode,
+  breedReason: breedReason ?? d.breedReason,
+  colorCode: colorCode ?? d.colorCode,
+  colorReason: colorReason ?? d.colorReason,
   entryReason: d.entryReason,
   entryDate: entryDate ?? d.entryDate,
   birthKind: birthKind ?? d.birthKind,
@@ -256,7 +267,7 @@ void main() {
           'certeza': 'DECLARED',
           'motivo': 'Comprada sin registro del padre',
         },
-        'faltantes': <Object?>[],
+        'faltantes': [_missingPhoto],
       });
     });
 
@@ -279,7 +290,7 @@ void main() {
       expect((json['madre'] as Map)['tipo'], 'UNKNOWN');
       expect((json['padre'] as Map)['tipo'], 'UNKNOWN');
       expect((json['madre'] as Map).containsKey('animal_id'), isFalse);
-      expect(json['faltantes'], isEmpty);
+      expect(json['faltantes'], [_missingPhoto]);
     });
 
     test('sexo no determinado genera un faltante con responsable', () {
@@ -296,6 +307,7 @@ void main() {
           'motivo': 'No se pudo revisar al recibirlo',
           'responsable_id': _responsible,
         },
+        _missingPhoto,
       ]);
     });
 
@@ -314,6 +326,7 @@ void main() {
           'motivo': 'La báscula no estaba disponible',
           'responsable_id': _responsible,
         },
+        _missingPhoto,
       ]);
     });
 
@@ -323,14 +336,8 @@ void main() {
         completeDraft(),
         birthKind: BirthInfoKind.unknown,
         birthReason: 'El vendedor no tenía registros',
-        mother: const ParentInput(
-          choice: ParentChoice.notCaptured,
-          reason: 'Se revisará con el vendedor',
-        ),
-        father: const ParentInput(
-          choice: ParentChoice.notCaptured,
-          reason: 'Se revisará con el vendedor',
-        ),
+        mother: const ParentInput(choice: ParentChoice.notCaptured),
+        father: const ParentInput(choice: ParentChoice.notCaptured),
       );
       final json = body(draft);
       expect(json.containsKey('madre'), isFalse);
@@ -339,13 +346,40 @@ void main() {
       expect(json.containsKey('edad_anios'), isFalse);
       expect(
         [for (final item in json['faltantes'] as List) (item as Map)['field']],
-        ['fecha_nacimiento', 'madre', 'padre'],
+        ['edad', 'evidence_ids'],
       );
-      expect(draft.missingReasonFields, [
-        AnimalFormField.birthReason,
-        AnimalFormField.motherReason,
-        AnimalFormField.fatherReason,
+      expect(draft.missingReasonFields, [AnimalFormField.birthReason, null]);
+      expect(draft.validate(testToday), isEmpty);
+      expect(missingFieldLabel('edad'), 'Nacimiento o edad');
+    });
+
+    test('los códigos reservados piden el motivo de cada dato', () {
+      final missingReasons = copy(
+        completeDraft(),
+        breedCode: unidentifiedBreedCode,
+        colorCode: unidentifiedColorCode,
+      );
+      expect(missingReasons.validate(testToday).keys, [
+        AnimalFormField.breedReason,
+        AnimalFormField.colorReason,
       ]);
+      final draft = copy(
+        missingReasons,
+        breedReason: 'El vendedor no identificó la raza',
+        colorReason: 'No se pudo revisar al recibirlo',
+      );
+      expect(draft.validate(testToday), isEmpty);
+      expect(
+        [
+          for (final item in body(draft)['faltantes'] as List)
+            (item as Map)['field'],
+        ],
+        ['raza_codigo', 'color_codigo', 'evidence_ids'],
+      );
+      expect(
+        formFieldForPath('faltantes[1].motivo', draft),
+        AnimalFormField.colorReason,
+      );
     });
 
     test('progenitor del rancho: INTERNAL con su identidad y certeza', () {

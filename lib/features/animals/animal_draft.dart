@@ -17,7 +17,9 @@ enum AnimalFormField {
   sex,
   sexReason,
   breed,
+  breedReason,
   color,
+  colorReason,
   entryReason,
   entryDate,
   birthKind,
@@ -71,9 +73,12 @@ enum ParentChoice {
   /// Animal registrado en este rancho, localizado por su folio exacto.
   internal,
 
-  /// Se omite por ahora y queda como faltante con motivo.
+  /// Se omite por ahora, sin afirmar que se desconoce su identidad.
   notCaptured,
 }
+
+const unidentifiedBreedCode = 'NO_IDENTIFICADA';
+const unidentifiedColorCode = 'NO_IDENTIFICADO';
 
 /// Animal del rancho encontrado al buscar un progenitor por folio.
 final class ParentMatch {
@@ -125,7 +130,9 @@ final class AnimalRegistrationDraft {
     this.sex,
     this.sexReason = '',
     this.breedCode,
+    this.breedReason = '',
     this.colorCode,
+    this.colorReason = '',
     this.entryReason,
     this.entryDate = '',
     this.birthKind,
@@ -149,7 +156,9 @@ final class AnimalRegistrationDraft {
   /// Motivo de «No determinado»: solo vale como ficha provisional.
   final String sexReason;
   final String? breedCode;
+  final String breedReason;
   final String? colorCode;
+  final String colorReason;
   final EntryReason? entryReason;
   final String entryDate;
   final BirthInfoKind? birthKind;
@@ -201,9 +210,13 @@ final class AnimalRegistrationDraft {
       errors[AnimalFormField.breed] =
           'Elige la raza. Si no la conoces, usa «No identificada» u «Otra» si '
           'el catálogo las ofrece.';
+    } else if (breedCode == unidentifiedBreedCode) {
+      put(AnimalFormField.breedReason, reasonProblem(breedReason));
     }
     if (colorCode == null) {
       errors[AnimalFormField.color] = 'Elige el color.';
+    } else if (colorCode == unidentifiedColorCode) {
+      put(AnimalFormField.colorReason, reasonProblem(colorReason));
     }
     if (entryReason == null) {
       errors[AnimalFormField.entryReason] = 'Elige el motivo de ingreso.';
@@ -310,9 +323,11 @@ final class AnimalRegistrationDraft {
     switch (parent.choice) {
       case null:
         errors[kind] = 'Indica qué se sabe de $who.';
-      case ParentChoice.unknown || ParentChoice.notCaptured:
+      case ParentChoice.unknown:
         final problem = reasonProblem(parent.reason);
         if (problem != null) errors[reason] = problem;
+      case ParentChoice.notCaptured:
+        break;
       case ParentChoice.internal:
         final match = parent.match;
         if (parent.folio.trim().isEmpty) {
@@ -334,30 +349,55 @@ final class AnimalRegistrationDraft {
     }
   }
 
-  /// Faltantes que la persona declaró, en el orden del formulario. Solo lo
-  /// que se dijo que no se conoce; la fotografía no se declara aquí: sin
-  /// `evidence_ids` el servidor deja la ficha pendiente de evidencia.
-  List<MissingDeclaration> get missing => [
+  /// Faltantes que admite el alta y el campo visible de cada motivo.
+  List<({String field, String reason, AnimalFormField? formField})>
+  get _missingEntries => [
     if (sex == AnimalSex.undetermined)
-      (field: 'sexo', reason: sexReason.trim()),
+      (
+        field: 'sexo',
+        reason: sexReason.trim(),
+        formField: AnimalFormField.sexReason,
+      ),
+    if (breedCode == unidentifiedBreedCode)
+      (
+        field: 'raza_codigo',
+        reason: breedReason.trim(),
+        formField: AnimalFormField.breedReason,
+      ),
+    if (colorCode == unidentifiedColorCode)
+      (
+        field: 'color_codigo',
+        reason: colorReason.trim(),
+        formField: AnimalFormField.colorReason,
+      ),
     if (birthKind == BirthInfoKind.unknown)
-      (field: 'fecha_nacimiento', reason: birthReason.trim()),
+      (
+        field: 'edad',
+        reason: birthReason.trim(),
+        formField: AnimalFormField.birthReason,
+      ),
     if (weightKind == WeightInfoKind.notWeighed)
-      (field: 'peso_actual_kg', reason: weightReason.trim()),
-    if (mother.choice == ParentChoice.notCaptured)
-      (field: 'madre', reason: mother.reason.trim()),
-    if (father.choice == ParentChoice.notCaptured)
-      (field: 'padre', reason: father.reason.trim()),
+      (
+        field: 'peso_actual_kg',
+        reason: weightReason.trim(),
+        formField: AnimalFormField.weightReason,
+      ),
+    (
+      field: 'evidence_ids',
+      reason: 'El formulario de alta no permite adjuntar la fotografía.',
+      formField: null,
+    ),
+  ];
+
+  List<MissingDeclaration> get missing => [
+    for (final entry in _missingEntries)
+      (field: entry.field, reason: entry.reason),
   ];
 
   /// Dato del formulario que contiene el motivo de cada faltante, en el
-  /// mismo orden que [missing].
-  List<AnimalFormField> get missingReasonFields => [
-    if (sex == AnimalSex.undetermined) AnimalFormField.sexReason,
-    if (birthKind == BirthInfoKind.unknown) AnimalFormField.birthReason,
-    if (weightKind == WeightInfoKind.notWeighed) AnimalFormField.weightReason,
-    if (mother.choice == ParentChoice.notCaptured) AnimalFormField.motherReason,
-    if (father.choice == ParentChoice.notCaptured) AnimalFormField.fatherReason,
+  /// mismo orden que [missing]. Un motivo fijo se informa en el aviso general.
+  List<AnimalFormField?> get missingReasonFields => [
+    for (final entry in _missingEntries) entry.formField,
   ];
 
   /// Cuerpo de `POST R/animals/`. Solo debe llamarse con un borrador válido.
@@ -443,8 +483,7 @@ AnimalFormField? formFieldForPath(String? path, AnimalRegistrationDraft draft) {
 /// [draft].
 bool isFormFieldShown(AnimalFormField field, AnimalRegistrationDraft draft) {
   bool parentShows(ParentInput input, {required bool reason}) => reason
-      ? input.choice == ParentChoice.unknown ||
-            input.choice == ParentChoice.notCaptured
+      ? input.choice == ParentChoice.unknown
       : input.choice == ParentChoice.internal;
   return switch (field) {
     AnimalFormField.folio ||
@@ -459,6 +498,8 @@ bool isFormFieldShown(AnimalFormField field, AnimalRegistrationDraft draft) {
     AnimalFormField.fatherKind ||
     AnimalFormField.ownerConfirmed => true,
     AnimalFormField.sexReason => draft.sex == AnimalSex.undetermined,
+    AnimalFormField.breedReason => draft.breedCode == unidentifiedBreedCode,
+    AnimalFormField.colorReason => draft.colorCode == unidentifiedColorCode,
     AnimalFormField.birthDate => draft.birthKind == BirthInfoKind.exact,
     AnimalFormField.ageYears ||
     AnimalFormField.ageMonths ||
@@ -493,9 +534,9 @@ AnimalFormField? _fieldForPath(String? path, AnimalRegistrationDraft draft) {
       return switch (choice) {
         ParentChoice.internal =>
           mother ? AnimalFormField.motherFolio : AnimalFormField.fatherFolio,
-        ParentChoice.unknown || ParentChoice.notCaptured =>
+        ParentChoice.unknown =>
           mother ? AnimalFormField.motherReason : AnimalFormField.fatherReason,
-        null =>
+        ParentChoice.notCaptured || null =>
           mother ? AnimalFormField.motherKind : AnimalFormField.fatherKind,
       };
     }
@@ -527,6 +568,7 @@ AnimalFormField? _fieldForPath(String? path, AnimalRegistrationDraft draft) {
     'motivo_ingreso' => AnimalFormField.entryReason,
     'propietario_id' => AnimalFormField.ownerConfirmed,
     'fecha_nacimiento' => AnimalFormField.birthDate,
+    'edad' => AnimalFormField.birthReason,
     'edad_anios' => AnimalFormField.ageYears,
     'edad_meses' => AnimalFormField.ageMonths,
     'fecha_estimacion' => AnimalFormField.estimationDate,

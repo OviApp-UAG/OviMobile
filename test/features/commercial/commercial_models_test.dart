@@ -85,6 +85,7 @@ void main() {
         final offer = CommercialOffer.tryParse({
           'id': 'offer-$event',
           'animal_id': 'animal-1',
+          'version': 2,
           'status': 'CLOSED',
           'visibilidad': 'ASSOCIATION',
           'photo_ids': ['photo-1'],
@@ -99,6 +100,7 @@ void main() {
       final reserved = CommercialOffer.tryParse({
         'id': 'offer-reserved',
         'animal_id': 'animal-1',
+        'version': 2,
         'status': 'RESERVED',
         'visibilidad': 'ASSOCIATION',
         'photo_ids': ['photo-1'],

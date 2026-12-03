@@ -369,6 +369,9 @@ class FakeHealthService implements HealthService {
   );
   final List<String?> productQueries = [];
 
+  HealthTreatmentsResult treatmentsResult = const HealthTreatmentsLoaded([]);
+  final List<({String ranchId, String animalId})> treatmentCalls = [];
+
   ApplicatorsResult applicatorsResult = const ApplicatorsLoaded(
     people: [applicatorOne, applicatorTwo],
   );
@@ -392,6 +395,15 @@ class FakeHealthService implements HealthService {
 
   /// Llamadas en orden: `submit` o `lookup`.
   final List<String> order = [];
+
+  @override
+  Future<HealthTreatmentsResult> listTreatments({
+    required String ranchId,
+    required String animalId,
+  }) async {
+    treatmentCalls.add((ranchId: ranchId, animalId: animalId));
+    return treatmentsResult;
+  }
 
   @override
   Future<HealthProductsResult> listProducts({String? name}) async {

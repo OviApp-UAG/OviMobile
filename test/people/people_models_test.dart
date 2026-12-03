@@ -467,9 +467,16 @@ void main() {
     });
 
     test('un código que esta versión no conoce no tiene etiqueta', () {
-      expect(permissionLabel('vinculo.manage_workers'), isNull);
+      expect(permissionLabel('vinculo.no_documentado'), isNull);
       expect(permissionLabel(''), isNull);
       expect(permissionLabel('ANIMALS.VIEW'), isNull);
+    });
+
+    test('el permiso vigente de trabajadores tiene una etiqueta', () {
+      expect(
+        permissionLabel('vinculo.manage_workers'),
+        'Administrar trabajadores',
+      );
     });
 
     test('ordena primero los conocidos en el orden del catálogo y después '

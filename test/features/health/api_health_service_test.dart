@@ -99,6 +99,26 @@ Map<String, Object?> productJson({
   'via': route,
 };
 
+Map<String, Object?> treatmentRecordJson({
+  required String date,
+  required String productName,
+}) => {
+  'id': treatmentIdFixture,
+  'version': 1,
+  'fecha_efectiva': date,
+  'producto_id': productIdVaccine,
+  'producto_version': 2,
+  'producto_nombre': productName,
+  'cantidad': '2.500',
+  'unidad': 'mL',
+  'via': 'Subcutánea',
+  'motivo': 'Prevención de campaña anual',
+  'responsable_id': applicatorIdOne,
+  'proxima_fecha': null,
+  'retiro_carne_dias': null,
+  'retiro_leche_dias': null,
+};
+
 Map<String, Object?> memberJson({
   required String userId,
   String status = 'ACTIVE',
@@ -159,6 +179,57 @@ void main() {
   Map<String, Object?> sentBody() =>
       jsonDecode(utf8.decode(requests.single.bodyBytes))
           as Map<String, Object?>;
+
+  group('GET A/treatments/', () {
+    test(
+      'consulta cartilla del animal y ordena lo más reciente primero',
+      () async {
+        final service = serviceFor((request) async {
+          final page = int.parse(request.url.queryParameters['page']!);
+          return success(
+            [
+              treatmentRecordJson(
+                date: page == 1 ? '2026-10-01' : '2026-11-20',
+                productName: page == 1
+                    ? 'Producto anterior'
+                    : 'Producto reciente',
+              ),
+            ],
+            200,
+            meta: {'pagination': pagination(page: page, total: 101)},
+          );
+        });
+
+        final result = await service.listTreatments(
+          ranchId: _ranchId,
+          animalId: animalIdOne,
+        ) as HealthTreatmentsLoaded;
+
+        expect(requests, hasLength(2));
+        expect(requests.first.method, 'GET');
+        expect(
+          requests.first.url.path,
+          '/api/v1/ranches/$_ranchId/animals/$animalIdOne/treatments/',
+        );
+        expect(requests.map((r) => r.url.queryParameters['page']), ['1', '2']);
+        expect(requests.first.url.queryParameters['page_size'], '100');
+        expect(result.records.map((r) => r.productName), [
+          'Producto reciente',
+          'Producto anterior',
+        ]);
+        expect(result.records.first.quantity, '2.500');
+      },
+    );
+
+    test('403 no se interpreta como historial vacío', () async {
+      final service = serviceFor((_) => failure(403, 'PERMISSION_DENIED'));
+      final result = await service.listTreatments(
+        ranchId: _ranchId,
+        animalId: animalIdOne,
+      );
+      expect(result, isA<HealthTreatmentsWithheld>());
+    });
+  });
 
   group('POST A/treatments/ y R/treatment-batches/', () {
     test('individual: ruta, método y cuerpo exactos; la cantidad viaja como '

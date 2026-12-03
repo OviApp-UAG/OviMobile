@@ -13,6 +13,7 @@ import '../../session/session_models.dart';
 import '../../ui/status_views.dart';
 import '../animals/animal_fields.dart' show CalendarDate;
 import 'api_diet_service.dart' show profileValidatePath;
+import 'diet_evidence.dart';
 import 'diet_grants.dart';
 import 'diet_models.dart';
 import 'diet_service.dart';
@@ -81,7 +82,7 @@ class _ProfileReviewPageState extends State<ProfileReviewPage> {
 
   NutritionProfileView get _profile => widget.profile;
 
-  Future<void> _validate(String reason) async {
+  Future<void> _validate(String reason, String evidenceId) async {
     setState(() {
       _busy = true;
       _notice = null;
@@ -96,9 +97,7 @@ class _ProfileReviewPageState extends State<ProfileReviewPage> {
       path: profileValidatePath(widget.ranchId, _profile.id),
       content: {
         'base_version': _profile.version,
-        // DOC-002 lo exige; ADR-006 no tiene propósito de archivo para
-        // evidencia nutricional. Duda declarada en docs/MOB-033.md.
-        'evidence_ids': const <String>[],
+        'evidence_ids': [evidenceId],
         'motivo': reason,
       },
     );
@@ -119,6 +118,7 @@ class _ProfileReviewPageState extends State<ProfileReviewPage> {
   @override
   Widget build(BuildContext context) {
     final profile = _profile;
+    final resourceId = profile.versionResourceId;
     final pending = widget.writes.forTarget(
       widget.account.id,
       widget.ranchId,
@@ -190,6 +190,17 @@ class _ProfileReviewPageState extends State<ProfileReviewPage> {
                 ],
                 buttonLabel: 'Validar esta versión',
                 busy: _busy,
+                document: resourceId != null
+                    ? (
+                        resourceId: resourceId,
+                        purpose: DietReviewPurpose.profile,
+                        accountId: widget.account.id,
+                        ranchId: widget.ranchId,
+                      )
+                    : null,
+                evidenceService: widget.service is DietReviewEvidenceService
+                    ? widget.service as DietReviewEvidenceService
+                    : null,
                 onValidate: _validate,
               ),
             ] else if (profile.status == NutritionStatus.draft)

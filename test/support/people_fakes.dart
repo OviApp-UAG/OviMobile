@@ -526,7 +526,8 @@ Future<void> openPeople(WidgetTester tester) async {
     await tester.tap(tab.last);
     await tester.pumpAndSettle();
   }
-  final entry = find.text(peopleEntryLabel);
+  final inbox = find.text('Ver mis invitaciones');
+  final entry = inbox.evaluate().isEmpty ? find.text(peopleEntryLabel) : inbox;
   await scrollTo(tester, entry);
   await tester.tap(entry);
   await tester.pumpAndSettle();

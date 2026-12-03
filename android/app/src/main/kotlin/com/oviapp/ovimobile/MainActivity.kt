@@ -12,6 +12,7 @@ import android.util.Log
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private val evidencePicker = EvidencePicker(this)
     private var pendingResult: MethodChannel.Result? = null
     private var pendingUnlock: MethodChannel.Result? = null
     private var pendingMime = "application/octet-stream"
@@ -25,6 +26,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         BootContextChannel.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
+        evidencePicker.register(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.oviapp.ovimobile/local_unlock")
             .setMethodCallHandler { call, result ->
                 if (call.method != "confirmDeviceCredential") {
@@ -91,6 +93,7 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Android, retained for Android 10 support")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (evidencePicker.onActivityResult(requestCode, resultCode, data)) return
         if (requestCode == 4006) {
             val callback = pendingUnlock
             pendingUnlock = null
@@ -103,5 +106,10 @@ class MainActivity : FlutterActivity() {
         callback.success(null)
         File(cacheDir, "exports").deleteRecursively()
         pendingResult = null
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        evidencePicker.detach()
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }

@@ -2,8 +2,14 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../genealogy/api_genealogy.dart';
+import '../../genealogy/genealogy_page.dart';
+import '../../session/session_controller.dart';
 import '../../ui/status_views.dart';
 import '../../weights/weight_entry.dart';
+import '../births/birth_history.dart';
+import '../births/protected_birth_entry.dart';
+import '../health/health_page.dart';
 import '../producer/producer_field_tools.dart';
 import 'animal_catalogs.dart';
 import 'animal_display.dart';
@@ -171,16 +177,38 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
     );
 
     return [
-      Semantics(
-        header: true,
-        child: Text(
-          'Folio ${animal.folio}',
-          style: theme.textTheme.headlineSmall,
-        ),
-      ),
+      const SectionHeading('Identidad'),
+      const SizedBox(height: 8),
+      line('Sexo: ${animal.sex.label}'),
+      line('Raza: ${describeCatalogCode(_breeds, animal.breedCode)}'),
+      line('Color: ${describeCatalogCode(_colors, animal.colorCode)}'),
+      if (animal.entryDate case final entryDate?)
+        line('Ingreso: ${formatCalendarDate(entryDate)}'),
+      const SizedBox(height: 16),
+      const SectionHeading('Estado'),
       const SizedBox(height: 8),
       RecordQualityLabel(code: animal.qualityCode),
+      line(
+        'Inventario: '
+        '${describeStatusCode(animal.inventory?.label, animal.inventoryCode)}',
+      ),
+      line(switch (animal.stageCode) {
+        null when !animal.includesStage => stageWithheldText,
+        null => 'Etapa: sin calcular.',
+        final code =>
+          'Etapa${estimatedStage ? ' (estimada)' : ''}: '
+              '${describeStatusCode(animal.stage?.label, code)}',
+      }),
+      if (animal.sex != AnimalSex.male)
+        line(
+          'Gestación: '
+          '${animal.conditionCode == 'NOT_AVAILABLE' ? 'No disponible' : describeStatusCode(animal.condition?.label, animal.conditionCode)}',
+        ),
+      const SizedBox(height: 16),
+      HealthEntryButton(animal: animal),
       WeightEntry(animal: animal),
+      ProtectedBirthEntry.forAnimal(animal: animal),
+      _birthHistoryEntry(context, animal),
       ProducerAnimalTools(animal: animal),
       const SizedBox(height: 16),
       if (animal.evidencePending) ...[
@@ -201,37 +229,10 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
         ),
         const SizedBox(height: 16),
       ],
-      const SectionHeading('Identidad de campo'),
-      const SizedBox(height: 8),
-      line('Folio: ${animal.folio}'),
-      line('Sexo: ${animal.sex.label}'),
-      line('Raza: ${describeCatalogCode(_breeds, animal.breedCode)}'),
-      line('Color: ${describeCatalogCode(_colors, animal.colorCode)}'),
-      if (animal.entryDate case final entryDate?)
-        line('Ingreso: ${formatCalendarDate(entryDate)}'),
-      const SizedBox(height: 16),
       const SectionHeading('Edad'),
       const SizedBox(height: 8),
       for (final text in describeAge(animal, today)) line(text),
       const SizedBox(height: 16),
-      const SectionHeading('Estado'),
-      const SizedBox(height: 8),
-      line(
-        'Inventario: '
-        '${describeStatusCode(animal.inventory?.label, animal.inventoryCode)}',
-      ),
-      line(switch (animal.stageCode) {
-        null when !animal.includesStage => stageWithheldText,
-        null => 'Etapa: sin calcular.',
-        final code =>
-          'Etapa${estimatedStage ? ' (estimada)' : ''}: '
-              '${describeStatusCode(animal.stage?.label, code)}',
-      }),
-      if (animal.sex != AnimalSex.male)
-        line(
-          'Gestación: '
-          '${animal.conditionCode == 'NOT_AVAILABLE' ? 'No disponible' : describeStatusCode(animal.condition?.label, animal.conditionCode)}',
-        ),
       if (animal.evidenceIds.isEmpty) line('Fotografías: ninguna registrada.'),
       const SizedBox(height: 16),
       const SectionHeading('Datos pendientes'),
@@ -250,8 +251,9 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
                     missingFieldLabel(item.field),
                     style: theme.textTheme.titleSmall,
                   ),
-                  Text('Motivo: ${item.reason}'),
-                  Text('Registrado el ${formatInstantDate(item.recordedAt)}.'),
+                  if (item.reason case final reason?) Text('Motivo: $reason'),
+                  if (item.recordedAt case final recorded?)
+                    Text('Registrado el ${formatInstantDate(recorded)}.'),
                 ],
               ),
             ),
@@ -269,6 +271,98 @@ class _AnimalRecordPageState extends State<AnimalRecordPage> {
             'Padre: ${animal.father == null ? 'sin capturar.' : describeParent(animal.father!, female: false)}',
           ),
       ],
+      _genealogyEntry(context, animal),
     ];
+  }
+
+  Widget _genealogyEntry(BuildContext context, AnimalRecord animal) {
+    final api = ProducerFieldToolsScope.clientOf(context);
+    if (api == null) return const SizedBox.shrink();
+    final session = SessionScope.of(context);
+    final active = session.state;
+    if (active is! ActiveSession ||
+        active.activeRanch?.id != widget.ranchId ||
+        !active.effectivePermissions.contains('animal.read')) {
+      return const SizedBox.shrink();
+    }
+    bool isCurrent() => context.mounted && identical(session.state, active);
+    return OutlinedButton.icon(
+      icon: const Icon(Icons.account_tree_outlined),
+      label: const Text('Consultar genealogía'),
+      onPressed: () {
+        if (!isCurrent()) return;
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (routeContext) => GenealogyPage(
+                folio: animal.folio,
+                load: () => loadGenealogy(
+                  api: api,
+                  ranchId: widget.ranchId,
+                  animalId: animal.id,
+                  isCurrent: isCurrent,
+                ),
+                onOpenAnimal: (id) {
+                  if (!isCurrent() || !routeContext.mounted) return;
+                  _openRelative(routeContext, id);
+                },
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _birthHistoryEntry(BuildContext context, AnimalRecord animal) {
+    final api = ProducerFieldToolsScope.clientOf(context);
+    if (api == null || animal.sex != AnimalSex.female) {
+      return const SizedBox.shrink();
+    }
+    final session = SessionScope.of(context);
+    final active = session.state;
+    if (active is! ActiveSession ||
+        active.activeRanch?.id != widget.ranchId ||
+        !active.effectivePermissions.contains('birth.read')) {
+      return const SizedBox.shrink();
+    }
+    bool current() => context.mounted && identical(session.state, active);
+    return OutlinedButton.icon(
+      icon: const Icon(Icons.history),
+      label: const Text('Historial de partos'),
+      onPressed: () {
+        if (!current()) return;
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => BirthHistoryPage(
+                api: api,
+                ranchId: widget.ranchId,
+                motherId: animal.id,
+                motherFolio: animal.folio,
+                isCurrent: current,
+                openChild: _openRelative,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _openRelative(BuildContext context, String id) {
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => AnimalRecordPage(
+            service: widget.service,
+            ranchId: widget.ranchId,
+            animalId: id,
+            breeds: _breeds,
+            colors: _colors,
+          ),
+        ),
+      ),
+    );
   }
 }

@@ -51,6 +51,14 @@ Future<List<WeightDraft>> pumpPage(
 }
 
 void main() {
+  testWidgets('formulario de peso precede a los hitos', (tester) async {
+    await pumpPage(tester);
+    expect(
+      tester.getTopLeft(find.text('Registrar peso')).dy,
+      lessThan(tester.getTopLeft(find.text('Hitos')).dy),
+    );
+  });
+
   testWidgets('muestra el hito con su fecha y distancia', (tester) async {
     await pumpPage(tester, birthDate: birth);
     expect(

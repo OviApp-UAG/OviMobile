@@ -52,15 +52,18 @@ ThemeData buildOviTheme() {
         fontWeight: FontWeight.w700,
       ),
       bodyLarge: base.textTheme.bodyLarge?.copyWith(height: 1.45),
-      bodyMedium: base.textTheme.bodyMedium?.copyWith(height: 1.45),
+      bodyMedium: base.textTheme.bodyMedium?.copyWith(
+        fontSize: 16,
+        height: 1.4,
+      ),
     ),
-    appBarTheme: const AppBarThemeData(
+    appBarTheme: AppBarThemeData(
       backgroundColor: oviSeedColor,
       foregroundColor: white,
       systemOverlayStyle: SystemUiOverlayStyle.light,
       scrolledUnderElevation: 0,
       centerTitle: false,
-      titleTextStyle: TextStyle(
+      titleTextStyle: base.textTheme.titleLarge?.copyWith(
         color: white,
         fontSize: 20,
         fontWeight: FontWeight.w700,

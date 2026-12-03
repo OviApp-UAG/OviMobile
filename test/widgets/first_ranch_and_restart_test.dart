@@ -93,8 +93,8 @@ Future<void> stopProcess(WidgetTester tester) async {
 
 void expectAccountArea() {
   expect(find.byType(AccountOnlyShell), findsOneWidget);
-  expect(find.text('Cuenta: ${_newAccount.name}'), findsOneWidget);
-  expect(find.text('Sin rancho activo'), findsOneWidget);
+  expect(find.text(_newAccount.name), findsOneWidget);
+  expect(find.text('Bienvenido a OviApp'), findsOneWidget);
   expect(find.text('Acceso offline no disponible'), findsNothing);
   expect(find.text('Sesión bloqueada'), findsNothing);
   // No es el área operativa: sin «Inicio» ni navegación entre destinos.
@@ -120,13 +120,10 @@ void main() {
 
       expectAccountArea();
       expect(
-        find.text('Esta cuenta no tiene ranchos disponibles.'),
+        find.textContaining('Para trabajar con tus ovinos'),
         findsOneWidget,
       );
-      expect(
-        find.textContaining('Puedes crear tu propio rancho'),
-        findsOneWidget,
-      );
+      expect(find.text('Exportación'), findsNothing);
       expect(createRanchButton(), findsOneWidget);
 
       await createRanchFromAccount(tester);

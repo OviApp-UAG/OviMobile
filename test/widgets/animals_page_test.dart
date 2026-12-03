@@ -29,6 +29,16 @@ Future<void> openAnimals(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> openAnimalsDirectly(WidgetTester tester) async {
+  final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+  unawaited(
+    navigator.push<void>(
+      MaterialPageRoute<void>(builder: (_) => const AnimalsPage()),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 Future<void> openRegisterForm(WidgetTester tester) async {
   final button = find.ancestor(
     of: find.text(registerAnimalLabel),
@@ -70,17 +80,20 @@ void main() {
         session: session,
         animalService: FakeAnimalService(),
       );
-      await openAnimals(tester);
+      expect(find.text('Animales'), findsNothing);
+      await openAnimalsDirectly(tester);
       expect(find.text('No hay un rancho activo.'), findsOneWidget);
     });
 
     testWidgets('sin permiso de consulta: explicación, no error', (
       tester,
     ) async {
-      final service = await pumpAnimals(
-        tester,
-        permissions: const {'PERMISO_PRUEBA_A'},
-      );
+      final service = FakeAnimalService();
+      final session = animalSession(permissions: const {'PERMISO_PRUEBA_A'});
+      addTearDown(session.dispose);
+      await pumpOviApp(tester, session: session, animalService: service);
+      expect(find.text('Animales'), findsNothing);
+      await openAnimalsDirectly(tester);
       expect(
         find.text('Tu vínculo con este rancho no incluye consultar animales.'),
         findsOneWidget,
@@ -146,10 +159,7 @@ void main() {
         ..animals[ranchOne.id] = [animalRecord()];
       await pumpAnimals(tester, service: service);
       expect(find.text(UserMessageFixture.timeout.title), findsOneWidget);
-      expect(
-        find.text('Referencia para soporte: req-ficticia-lista'),
-        findsOneWidget,
-      );
+      expect(find.text('Copiar referencia para soporte'), findsOneWidget);
       await scrollIntoView(tester, find.text('Reintentar'));
       await tester.tap(find.text('Reintentar'));
       await tester.pumpAndSettle();
@@ -231,6 +241,22 @@ void main() {
       expect(find.text('Folio OV-001'), findsOneWidget);
     });
 
+    testWidgets(
+      'buscar el folio aparece antes que las herramientas del rancho',
+      (tester) async {
+        await pumpAnimals(tester);
+        final search = find.widgetWithText(
+          TextField,
+          'Buscar por folio exacto',
+        );
+        final ranchTools = find.text('Otras tareas del rancho');
+        expect(search.hitTestable(), findsOneWidget);
+        expect(ranchTools.hitTestable(), findsNothing);
+        await scrollIntoView(tester, ranchTools);
+        expect(ranchTools.hitTestable(), findsOneWidget);
+      },
+    );
+
     testWidgets('trabajador con permiso de alta: se le ofrece (RF-05)', (
       tester,
     ) async {
@@ -275,7 +301,8 @@ void main() {
 
     testWidgets('nacimiento exacto: fecha y edad calculada', (tester) async {
       await openRecord(tester, animalRecord());
-      expect(find.text('Folio OV-001'), findsWidgets);
+      // El folio queda una sola vez en la barra superior.
+      expect(find.text('Folio OV-001'), findsOneWidget);
       expect(
         find.text('Nacimiento: 10 de febrero de 2024 (fecha exacta).'),
         findsOneWidget,
@@ -451,7 +478,13 @@ void main() {
       );
       expect(body['folio'], 'OV-010');
       expect(body['peso_actual_kg'], 45.5);
-      expect(body['faltantes'], isEmpty);
+      expect(body['faltantes'], [
+        {
+          'field': 'evidence_ids',
+          'motivo': 'El formulario de alta no permite adjuntar la fotografía.',
+          'responsable_id': fakeAccount.id,
+        },
+      ]);
       expect((body['madre'] as Map)['tipo'], 'UNKNOWN');
 
       expect(find.byType(RegisterAnimalPage), findsNothing);
@@ -540,10 +573,7 @@ void main() {
       await tapRegisterSubmit(tester);
 
       expect(find.text(animalOutcomeUnknownTitle), findsOneWidget);
-      expect(
-        find.text('Referencia para soporte: req-ficticia-alta'),
-        findsOneWidget,
-      );
+      expect(find.text('Copiar referencia para soporte'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
       expect(find.text(animalRetrySubmitLabel), findsOneWidget);
       expect(find.text('Datos enviados'), findsOneWidget);
@@ -681,10 +711,7 @@ void main() {
       expect(find.textContaining('no se registró'), findsNothing);
       expect(find.textContaining(_rateLimited.message.title), findsOneWidget);
       expect(find.textContaining('sigue sin saberse'), findsOneWidget);
-      expect(
-        find.text('Referencia para soporte: req-ficticia-429'),
-        findsOneWidget,
-      );
+      expect(find.text('Copiar referencia para soporte'), findsOneWidget);
 
       await tapRegisterSubmit(tester);
       expectSameOperation(service, 3);

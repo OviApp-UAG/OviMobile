@@ -53,19 +53,37 @@ class SessionProtectionGate extends StatefulWidget {
     required this.controller,
     required this.policy,
     required this.identity,
-    required this.permission,
+    required OfflinePermission this.permission,
     required this.metadata,
     required this.contentBuilder,
     this.backGuard,
     this.onReconnect,
     this.onRecoverAccount,
     this.onSupport,
-  });
+  }) : verifyOnline = null,
+       serverUnavailable = false;
+
+  const SessionProtectionGate.online({
+    super.key,
+    required this.controller,
+    required this.policy,
+    required this.identity,
+    required Future<bool> Function() this.verifyOnline,
+    required this.serverUnavailable,
+    required this.contentBuilder,
+    this.backGuard,
+    this.onReconnect,
+  }) : permission = null,
+       metadata = null,
+       onRecoverAccount = null,
+       onSupport = null;
 
   final SessionProtectionController controller;
   final OfflineAccessPolicy policy;
   final OfflineIdentity identity;
-  final OfflinePermission permission;
+  final OfflinePermission? permission;
+  final Future<bool> Function()? verifyOnline;
+  final bool serverUnavailable;
   final OfflineAuthorizationMetadata? metadata;
   final WidgetBuilder contentBuilder;
   final ProtectedBackGuard? backGuard;
@@ -80,6 +98,11 @@ class SessionProtectionGate extends StatefulWidget {
 class _SessionProtectionGateState extends State<SessionProtectionGate>
     with WidgetsBindingObserver {
   Timer? _expiry;
+  Timer? _renewOnline;
+  MonotonicReading? _onlineVerifiedAt;
+  int _onlineRequest = 0;
+  bool _checkingOnline = false;
+  bool _retainingUntilRecheck = false;
   bool _obscured = false;
   Widget? _admittedContent;
   final _activePointers = <int>{};
@@ -102,6 +125,7 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
       widget.controller.suspend();
     } else {
       _scheduleExpiry();
+      if (widget.verifyOnline != null) unawaited(_verifyOnline());
     }
   }
 
@@ -110,6 +134,12 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
     super.didUpdateWidget(oldWidget);
     final controllerChanged = widget.controller != oldWidget.controller;
     final identityChanged = widget.identity != oldWidget.identity;
+    if (widget.verifyOnline != null &&
+        (identityChanged ||
+            widget.serverUnavailable != oldWidget.serverUnavailable)) {
+      _clearOnline();
+      if (!widget.serverUnavailable) unawaited(_verifyOnline());
+    }
     if (controllerChanged) {
       oldWidget.controller.removeListener(_updateProtection);
       widget.controller.addListener(_updateProtection);
@@ -142,10 +172,17 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
     _updateProtection();
     if (_isBackground(state)) {
       _expiry?.cancel();
+      // The native screen credential dialog temporarily covers Flutter.
+      // Its pending unlock still checks the same session and proof deadline.
+      if (widget.verifyOnline != null && !widget.controller.isUnlocking) {
+        _clearOnline(keepHiddenContent: true);
+        widget.controller.lock();
+      }
       widget.controller.suspend();
     } else if (state == AppLifecycleState.resumed) {
       widget.controller.resume();
       _refresh();
+      if (widget.verifyOnline != null) unawaited(_verifyOnline());
     }
   }
 
@@ -156,11 +193,63 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
     _ => false,
   };
 
-  OfflineAccessDecision _evaluate() => widget.policy.evaluate(
-    metadata: widget.metadata,
-    identity: widget.identity,
-    permission: widget.permission,
-  );
+  ({OfflineAccessStatus status, Duration? remaining}) _evaluate() {
+    final permission = widget.permission;
+    if (permission != null) {
+      final decision = widget.policy.evaluate(
+        metadata: widget.metadata,
+        identity: widget.identity,
+        permission: permission,
+      );
+      return (status: decision.status, remaining: decision.remaining);
+    }
+    final checked = _onlineVerifiedAt;
+    final elapsed = checked == null
+        ? null
+        : widget.policy.clock.read()?.since(checked);
+    const lifetime = Duration(minutes: 2);
+    if (widget.serverUnavailable || elapsed == null || elapsed >= lifetime) {
+      return (status: OfflineAccessStatus.unverifiable, remaining: null);
+    }
+    return (status: OfflineAccessStatus.valid, remaining: lifetime - elapsed);
+  }
+
+  void _clearOnline({bool keepHiddenContent = false}) {
+    _onlineRequest++;
+    _renewOnline?.cancel();
+    _onlineVerifiedAt = null;
+    _checkingOnline = false;
+    _retainingUntilRecheck = keepHiddenContent && _admittedContent != null;
+    if (!_retainingUntilRecheck) _admittedContent = null;
+  }
+
+  Future<void> _verifyOnline() async {
+    final verify = widget.verifyOnline;
+    if (verify == null ||
+        widget.serverUnavailable ||
+        _obscured ||
+        _checkingOnline) {
+      return;
+    }
+    final sequence = ++_onlineRequest;
+    final started = widget.policy.clock.read();
+    _checkingOnline = true;
+    var verified = false;
+    try {
+      verified = started != null && await verify();
+    } on Exception {
+      verified = false;
+    }
+    if (!mounted || sequence != _onlineRequest) return;
+    _checkingOnline = false;
+    _retainingUntilRecheck = false;
+    _onlineVerifiedAt = verified ? started : null;
+    _renewOnline?.cancel();
+    if (_evaluate().status == OfflineAccessStatus.valid) {
+      _renewOnline = Timer(const Duration(minutes: 1), _verifyOnline);
+    }
+    _refresh();
+  }
 
   void _scheduleExpiry() {
     _expiry?.cancel();
@@ -213,6 +302,7 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_updateProtection);
     _expiry?.cancel();
+    _renewOnline?.cancel();
     _cancelProtectedPointers();
     super.dispose();
   }
@@ -222,8 +312,9 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
     listenable: widget.controller,
     builder: (context, _) {
       final status = _evaluate().status;
-      if (status != OfflineAccessStatus.valid) {
-        _admittedContent = null;
+      final lacksProof = status != OfflineAccessStatus.valid;
+      if (lacksProof && !_retainingUntilRecheck) _admittedContent = null;
+      if (lacksProof && widget.verifyOnline == null) {
         return OfflineAccessBlockedPage(
           status: status,
           onReconnect: widget.onReconnect,
@@ -248,7 +339,7 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
         }
       }
 
-      final blocked = _obscured || controller.isLocked;
+      final blocked = lacksProof || _obscured || controller.isLocked;
       if (!blocked) _admittedContent = widget.contentBuilder(context);
       return Stack(
         fit: StackFit.expand,
@@ -291,7 +382,33 @@ class _SessionProtectionGateState extends State<SessionProtectionGate>
                 ),
               ),
             ),
-          if (blocked)
+          if (lacksProof)
+            Scaffold(
+              appBar: AppBar(title: const Text('Acceso en línea')),
+              body: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      _checkingOnline ? 'Verificando los permisos del rancho…' : 'Conéctate para verificar los permisos de tu cuenta y continuar.',
+                    ),
+                    if (_checkingOnline)
+                      const LinearProgressIndicator()
+                    else
+                      TextButton(
+                        onPressed: () {
+                          widget.onReconnect?.call();
+                          unawaited(_verifyOnline());
+                          setState(() {});
+                        },
+                        child: const Text('Reconectar'),
+                      ),
+                  ],
+                ),
+              ),
+            )
+          else if (blocked)
             SessionLockedPage(
               unlocking: controller.isUnlocking,
               unlockResult: controller.lastUnlockResult,

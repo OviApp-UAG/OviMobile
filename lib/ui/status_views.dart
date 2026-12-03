@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, PlatformException;
 import 'package:material_ui/material_ui.dart';
 
 /// Tipo de aviso. El significado siempre se expresa con texto e icono,
@@ -55,8 +57,7 @@ class StatusPanel extends StatelessWidget {
   final String title;
   final String message;
 
-  /// Identificador para soporte. Se muestra como dato secundario, nunca como
-  /// instrucción.
+  /// Identificador para soporte, copiable por decisión de la persona.
   final String? supportReference;
   final String? actionLabel;
   final IconData? actionIcon;
@@ -140,18 +141,6 @@ class StatusPanel extends StatelessWidget {
                 container: true,
                 child: Text(message, style: theme.textTheme.bodyMedium),
               ),
-              if (reference != null) ...[
-                const SizedBox(height: 8),
-                Semantics(
-                  container: true,
-                  child: Text(
-                    'Referencia para soporte: $reference',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
               if (label != null) ...[
                 const SizedBox(height: 16),
                 OutlinedButton.icon(
@@ -160,6 +149,28 @@ class StatusPanel extends StatelessWidget {
                   label: Text(label),
                 ),
               ],
+              if (reference != null && reference.isNotEmpty)
+                TextButton.icon(
+                  icon: const Icon(Icons.copy_outlined),
+                  label: const Text('Copiar referencia para soporte'),
+                  onPressed: () async {
+                    final messenger = ScaffoldMessenger.maybeOf(context);
+                    try {
+                      await Clipboard.setData(ClipboardData(text: reference));
+                      if (!context.mounted) return;
+                      messenger?.showSnackBar(
+                        const SnackBar(content: Text('Referencia copiada.')),
+                      );
+                    } on PlatformException {
+                      if (!context.mounted) return;
+                      messenger?.showSnackBar(
+                        const SnackBar(
+                          content: Text('No se pudo copiar la referencia.'),
+                        ),
+                      );
+                    }
+                  },
+                ),
             ],
           ),
         ),

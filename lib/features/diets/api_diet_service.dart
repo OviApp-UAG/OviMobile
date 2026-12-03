@@ -7,6 +7,7 @@ import '../../api/api_result.dart';
 import '../../api/operation_receipts.dart';
 import '../../api/user_messages.dart';
 import '../animals/animal_service.dart' show AnimalPagination;
+import 'diet_evidence.dart';
 import 'diet_models.dart';
 import 'diet_service.dart';
 
@@ -33,7 +34,7 @@ String dietAssignmentsPath(String ranchId, String animalId) =>
     '${_ranch(ranchId)}animals/${Uri.encodeComponent(animalId)}/'
     'diet-assignments/';
 
-final class ApiDietService implements DietService {
+final class ApiDietService implements DietService, DietReviewEvidenceService {
   ApiDietService(this._client, {OperationReceiptLookup? receipts})
     : _receipts = receipts ?? ApiOperationReceiptLookup(_client);
 
@@ -41,6 +42,44 @@ final class ApiDietService implements DietService {
   final OperationReceiptLookup _receipts;
 
   static const String _page = 'page=1&page_size=$dietPageSize';
+
+  @override
+  Future<bool> uploadReviewPdf(
+    DietReviewDocument document,
+    DietReviewPdf pdf, {
+    required bool Function() canSend,
+  }) async {
+    final response = await _client.uploadPhoto(
+      'files/',
+      fields: {
+        'operation_id': pdf.operationId,
+        'file_id': pdf.fileId,
+        'resource_id': document.resourceId,
+        'purpose': document.purpose.apiCode,
+        'sha256': pdf.sha256Hash,
+      },
+      bytes: pdf.bytes,
+      filename: 'informe.pdf',
+      canSend: canSend,
+    );
+    if (!canSend() ||
+        response is! ApiSuccess ||
+        response.statusCode != 201 ||
+        response.data is! Map<String, Object?> ||
+        response.receipt is! ApiReceipt) {
+      return false;
+    }
+    final data = response.data! as Map<String, Object?>;
+    final receipt = response.receipt as ApiReceipt;
+    return data['id'] == pdf.fileId &&
+        data['status'] == 'AVAILABLE' &&
+        data['content_type'] == 'application/pdf' &&
+        data['version'] is int &&
+        receipt.status == ApiReceiptStatus.confirmed &&
+        receipt.operationId == pdf.operationId &&
+        receipt.resourceId == pdf.fileId &&
+        receipt.resourceVersion == data['version'];
+  }
 
   @override
   Future<DietListResult<NutritionProfileView>> listProfiles({

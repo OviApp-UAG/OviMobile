@@ -361,10 +361,7 @@ void main() {
     expect(find.textContaining('no puedes cambiar los datos'), findsOneWidget);
     expect(find.textContaining('no se guardó'), findsNothing);
     expect(find.textContaining('no se creó'), findsNothing);
-    expect(
-      find.text('Referencia para soporte: req-ficticia-1'),
-      findsOneWidget,
-    );
+    expect(find.text('Copiar referencia para soporte'), findsOneWidget);
     expect(find.text(newRanchName), findsOneWidget);
     expect(harness.pending?.operationId, service.calls.single.operationId);
 
@@ -530,10 +527,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('no se creó'), findsNothing);
-    expect(
-      find.text('Referencia para soporte: req-ficticia-403'),
-      findsOneWidget,
-    );
+    expect(find.text('Copiar referencia para soporte'), findsOneWidget);
     expectFormLocked(tester);
 
     await tapSubmit(tester);
@@ -600,10 +594,7 @@ void main() {
     expect(find.text(conflict.action), findsOneWidget);
     expect(find.textContaining('no se creó'), findsNothing);
     expect(find.textContaining('se creó.'), findsNothing);
-    expect(
-      find.text('Referencia para soporte: req-ficticia-2'),
-      findsOneWidget,
-    );
+    expect(find.text('Copiar referencia para soporte'), findsOneWidget);
     // Reintentar con ese identificador daría siempre el mismo 409: el alta
     // en duda se retira.
     expect(harness.pending, isNull);

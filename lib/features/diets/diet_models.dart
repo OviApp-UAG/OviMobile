@@ -123,6 +123,7 @@ final class NutritionProfileView {
     this.weightToKg,
     this.restrictions = const [],
     this.validatedAt,
+    this.versionResourceId,
   });
 
   final String id;
@@ -142,6 +143,7 @@ final class NutritionProfileView {
   /// Restricciones de ingredientes (`restricciones_ingredientes`).
   final List<IngredientRestrictionView> restrictions;
   final String? validatedAt;
+  final String? versionResourceId;
 
   String get key => versionKey(id, version);
 
@@ -214,6 +216,9 @@ final class NutritionProfileView {
       weightToKg: readDietNumber(raw['peso_hasta_kg']),
       restrictions: List.unmodifiable(restrictions),
       validatedAt: _text(raw['validated_at']),
+      versionResourceId: isDietIdentifier(raw['version_resource_id'])
+          ? raw['version_resource_id'] as String
+          : null,
     );
   }
 }
@@ -327,6 +332,7 @@ final class FormulaVersionView {
     this.validFrom,
     this.validUntil,
     this.validatedAt,
+    this.versionResourceId,
   });
 
   final String id;
@@ -344,6 +350,7 @@ final class FormulaVersionView {
   final CalendarDate? validFrom;
   final CalendarDate? validUntil;
   final String? validatedAt;
+  final String? versionResourceId;
 
   String get key => versionKey(id, version);
 
@@ -408,6 +415,9 @@ final class FormulaVersionView {
       validFrom: CalendarDate.tryParse(raw['vigencia_desde']),
       validUntil: CalendarDate.tryParse(raw['vigencia_hasta']),
       validatedAt: _text(raw['validated_at']),
+      versionResourceId: isDietIdentifier(raw['version_resource_id'])
+          ? raw['version_resource_id'] as String
+          : null,
     );
   }
 }
@@ -461,6 +471,7 @@ final class FormulaEvaluationView {
     required this.evaluable,
     required this.lines,
     required this.missingFields,
+    this.ingredientCompliance = const {},
     this.costMxnPerKg,
   });
 
@@ -471,6 +482,7 @@ final class FormulaEvaluationView {
   final bool evaluable;
   final List<EvaluationLineView> lines;
   final List<String> missingFields;
+  final Map<String, bool> ingredientCompliance;
   final double? costMxnPerKg;
 
   /// Todas las condiciones del perfil [profile] están evaluadas y cumplen.
@@ -478,6 +490,11 @@ final class FormulaEvaluationView {
   bool coversAllLimitsOf(NutritionProfileView profile) {
     if (!evaluable || lines.isEmpty || missingFields.isNotEmpty) return false;
     if (lines.any((line) => line.compliance != Compliance.pass)) return false;
+    if (!profile.restrictions.every(
+      (item) => ingredientCompliance[item.ingredientId.toLowerCase()] == true,
+    )) {
+      return false;
+    }
     for (final limit in profile.limits) {
       final covered = lines.any(
         (line) =>
@@ -555,6 +572,21 @@ final class FormulaEvaluationView {
       for (final item in (rawMissing as List<Object?>?) ?? const <Object?>[])
         if (item is String) item,
     ];
+    final rawRestrictions = raw['restricciones_ingredientes'];
+    if (rawRestrictions != null && rawRestrictions is! List<Object?>) {
+      return null;
+    }
+    final ingredientCompliance = <String, bool>{};
+    for (final item in (rawRestrictions as List<Object?>?) ?? const []) {
+      if (item is! Map<String, Object?> ||
+          !isDietIdentifier(item['ingrediente_id']) ||
+          item['resultado'] is! String) {
+        return null;
+      }
+      final ingredient = (item['ingrediente_id']! as String).toLowerCase();
+      if (ingredientCompliance.containsKey(ingredient)) return null;
+      ingredientCompliance[ingredient] = item['resultado'] == 'MEETS';
+    }
     return FormulaEvaluationView(
       id: id! as String,
       version: version,
@@ -563,6 +595,7 @@ final class FormulaEvaluationView {
       evaluable: status == 'EVALUABLE',
       lines: List.unmodifiable(lines),
       missingFields: List.unmodifiable(missing),
+      ingredientCompliance: Map.unmodifiable(ingredientCompliance),
       costMxnPerKg: readDietNumber(raw['cost_mxn_kg_tco']),
     );
   }

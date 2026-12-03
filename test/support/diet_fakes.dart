@@ -3,13 +3,17 @@
 // ejemplo de las reglas 6.3, sin uso clínico); no son dietas para animales.
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/api/operation_receipts.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/app.dart';
+import 'package:ovimobile/features/diets/diet_evidence.dart';
 import 'package:ovimobile/features/diets/diet_models.dart';
 import 'package:ovimobile/features/diets/diet_service.dart';
+import 'package:ovimobile/features/evidence/evidence_models.dart';
+import 'package:ovimobile/features/evidence/evidence_source.dart';
 import 'package:ovimobile/session/session_controller.dart';
 import 'package:ovimobile/session/session_models.dart';
 
@@ -59,6 +63,7 @@ Map<String, Object?> profileJson({
 }) => {
   'id': id,
   'version': version,
+  'version_resource_id': 'aa1b2c3d-0001-4a1b-8c2d-000000000701',
   'nombre': name,
   'status': status,
   'especie': 'Ovina',
@@ -202,7 +207,7 @@ final class SendCall {
 
 /// Doble de [DietService]. Sin respuestas programadas: listas vacías,
 /// envíos aceptados y acuse inexistente.
-class FakeDietService implements DietService {
+class FakeDietService implements DietService, DietReviewEvidenceService {
   DietListResult<NutritionProfileView> profiles = const DietListLoaded([]);
   DietListResult<FormulaVersionView> formulas = const DietListLoaded([]);
   final Map<String, DietListResult<DietAssignmentView>> assignments = {};
@@ -213,6 +218,19 @@ class FakeDietService implements DietService {
   final List<ReceiptLookupResult> lookupResults = [];
   final List<String> order = [];
   Completer<DietSendResult>? pendingSend;
+
+  final List<DietReviewPdf> reviewPdfs = [];
+
+  @override
+  Future<bool> uploadReviewPdf(
+    DietReviewDocument document,
+    DietReviewPdf pdf, {
+    required bool Function() canSend,
+  }) async {
+    if (!canSend()) return false;
+    reviewPdfs.add(pdf);
+    return true;
+  }
 
   @override
   Future<DietListResult<NutritionProfileView>> listProfiles({
@@ -315,6 +333,14 @@ FakeAnimalService dietAnimals() => FakeAnimalService()
   ];
 
 /// Monta la aplicación con el servicio de nutrición de prueba.
+class _TestPdfSource implements EvidenceSource {
+  const _TestPdfSource();
+
+  @override
+  Future<Uint8List?> select(EvidenceScope scope) async =>
+      Uint8List.fromList('%PDF-1.7\n'.codeUnits);
+}
+
 Future<MemoryPendingIntentStore> pumpDietApp(
   WidgetTester tester, {
   required SessionController session,
@@ -323,16 +349,19 @@ Future<MemoryPendingIntentStore> pumpDietApp(
 }) async {
   final intents = store ?? MemoryPendingIntentStore();
   await tester.pumpWidget(
-    OviApp(
-      requireSignIn: false,
-      apiConfig: testConfig,
-      httpClient: healthyClient(),
-      sessionController: session,
-      openLocalStore: neverOpensLocalStore,
-      animalService: dietAnimals(),
-      dietService: service,
-      pendingIntentStore: intents,
-      sessionNavigation: testSessionNavigation(session),
+    DietEvidenceSourceScope(
+      source: const _TestPdfSource(),
+      child: OviApp(
+        requireSignIn: false,
+        apiConfig: testConfig,
+        httpClient: healthyClient(),
+        sessionController: session,
+        openLocalStore: neverOpensLocalStore,
+        animalService: dietAnimals(),
+        dietService: service,
+        pendingIntentStore: intents,
+        sessionNavigation: testSessionNavigation(session),
+      ),
     ),
   );
   await tester.pumpAndSettle();

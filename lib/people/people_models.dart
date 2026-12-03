@@ -70,6 +70,7 @@ final class RanchInvitation {
     required this.expiresAt,
     this.phone,
     this.ranchId,
+    this.ranchName,
   }) : permissions = List.unmodifiable(permissions);
 
   /// Identificador interno; no se muestra.
@@ -98,6 +99,7 @@ final class RanchInvitation {
   /// DOC-002**: OviAPI lo entrega hoy (`ranch_id`) y se usa únicamente para
   /// consultar el rancho después de aceptar. `null` si no viene.
   final String? ranchId;
+  final String? ranchName;
 
   bool get isPending => status == InvitationStatus.pending;
 
@@ -136,6 +138,10 @@ final class RanchInvitation {
       status: InvitationStatus.fromCode(json['status']),
       expiresAt: expiresAt,
       ranchId: (ranchId as String?)?.toLowerCase(),
+      ranchName: switch (json['ranch_name']) {
+        final String name when name.trim().isNotEmpty => name.trim(),
+        _ => null,
+      },
     );
   }
 }
@@ -143,9 +149,7 @@ final class RanchInvitation {
 /// Vínculo de una persona con el rancho (tipo Vinculo del contrato), tal
 /// como lo entrega `GET R/members/`.
 ///
-/// El contrato no enumera el nombre de la persona en este tipo, así que la
-/// lista no puede mostrarlo: cada vínculo se presenta por su perfil y su
-/// vigencia.
+/// OviAPI incluye el nombre visible para vínculos vigentes cuando procede.
 final class RanchMember {
   RanchMember({
     required this.id,
@@ -156,6 +160,7 @@ final class RanchMember {
     required this.status,
     required this.validFrom,
     this.validUntil,
+    this.displayName,
   }) : permissions = List.unmodifiable(permissions);
 
   /// Identificador del vínculo; es el `{id}` de las rutas de permisos y
@@ -167,6 +172,7 @@ final class RanchMember {
 
   /// Cuenta vinculada (`user_id`). No se muestra.
   final String userId;
+  final String? displayName;
 
   final String profile;
 
@@ -209,6 +215,10 @@ final class RanchMember {
       id: (id as String).toLowerCase(),
       version: version as int,
       userId: (userId as String).toLowerCase(),
+      displayName: switch (json['nombre']) {
+        final String name when name.trim().isNotEmpty => name.trim(),
+        _ => null,
+      },
       profile: profile,
       permissions: permissions,
       status: MembershipStatus.fromCode(status),
@@ -313,6 +323,26 @@ List<String> get knownPermissionCodes =>
     List.unmodifiable(_permissionLabels.keys);
 
 const Map<String, String> _permissionLabels = {
+  'ranch.read': 'Consultar el rancho',
+  'vinculo.read': 'Consultar accesos del rancho',
+  'vinculo.manage_workers': 'Administrar trabajadores',
+  'vinculo.manage_vets': 'Administrar accesos veterinarios',
+  'vinculo.invite_co_owner': 'Invitar a otro dueño',
+  'vinculo.revoke_co_owner': 'Gestionar el acceso de otro dueño',
+  'animal.read': 'Consultar ovinos e inventario',
+  'animal.capture': 'Registrar ovinos',
+  'animal.edit_direct': 'Editar fichas autorizadas',
+  'birth.read': 'Consultar nacimientos',
+  'birth.capture': 'Registrar partos',
+  'measurement.read': 'Consultar mediciones',
+  'measurement.capture': 'Registrar mediciones',
+  'health.read': 'Consultar la cartilla sanitaria',
+  'health.validate_clinical': 'Validar registros clínicos autorizados',
+  'nutrition.read': 'Consultar nutrición',
+  'nutrition.manage_draft': 'Gestionar borradores de nutrición',
+  'movement.read': 'Consultar movimientos y ofertas',
+  'movement.draft': 'Preparar movimientos y ofertas',
+  'movement.confirm': 'Confirmar movimientos y ofertas',
   'animals.view': 'Consultar animales e inventario',
   'animals.create': 'Registrar animales',
   'animals.edit': 'Editar fichas de animales',

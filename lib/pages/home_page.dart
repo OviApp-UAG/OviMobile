@@ -2,15 +2,20 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/connection_status.dart';
 import '../api/user_messages.dart';
-import '../features/indicators/indicators_page.dart';
-import '../features/finances/finances_page.dart';
-import '../session/session_controller.dart';
+import '../features/animals/animals_page.dart' show animalsViewPermission;
 import '../features/commercial/commercial_page.dart';
-import '../ui/status_views.dart';
+import '../features/diets/diets_page.dart';
 import '../features/exports/export_entry_button.dart';
+import '../features/finances/finances_page.dart';
+import '../features/health/health_page.dart';
+import '../features/indicators/indicators_page.dart';
+import '../navigation/app_sections.dart';
+import '../session/session_controller.dart';
+import '../sync/sync_status_page.dart';
+import '../ui/status_views.dart';
 
 /// Texto de bienvenida de la pantalla de inicio.
-const String welcomeText = 'El trabajo de tu rancho, en un solo lugar.';
+const String welcomeText = 'Trabajo de hoy';
 
 /// Destino «Inicio»: bienvenida y estado de conexión con el servidor.
 class HomePage extends StatelessWidget {
@@ -18,19 +23,62 @@ class HomePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final state = SessionScope.of(context).state;
+    final session = state is ActiveSession ? state : null;
+    final ranch = session?.activeRanch;
+    final canViewAnimals =
+        session?.effectivePermissions.contains(animalsViewPermission) ?? false;
+    final canViewIndicators =
+        canViewAnimals ||
+        (session?.effectivePermissions.contains('animal.read') ?? false);
+    final openAnimals = AppSections.open(context, AppSection.animals);
+    final openAccount = AppSections.open(context, AppSection.account);
+    final openSync = AppSections.open(context, AppSection.sync);
+    final sync = QueueSyncScope.maybeOf(context)?.snapshot;
+    final sameScope =
+        ranch != null &&
+        sync?.scope?.ranchId == ranch.id &&
+        sync?.scope?.accountId == session!.account.id;
+    final toSend = sameScope ? sync!.withoutReceipt : 0;
+    final toReview = sameScope ? sync!.needingAttention : 0;
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
       children: [
-        const SectionHeading('Mi rancho', large: true),
-        const SizedBox(height: 4),
-        Text(
-          welcomeText,
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+        const SectionHeading(welcomeText, large: true),
+        if (session != null && ranch == null && openAccount != null) ...[
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: openAccount,
+            icon: const Icon(Icons.agriculture_outlined),
+            label: const Text('Elegir rancho'),
           ),
-        ),
-        const SizedBox(height: 20),
+        ],
+        if (ranch != null) ...[
+          const SizedBox(height: 12),
+          if (openAnimals != null && canViewAnimals) ...[
+            FilledButton.icon(
+              style: FilledButton.styleFrom(minimumSize: const Size(64, 56)),
+              onPressed: openAnimals,
+              icon: const Icon(Icons.search),
+              label: const Text('Buscar un ovino'),
+            ),
+            const SizedBox(height: 8),
+          ],
+          const HealthEntryButton(),
+        ],
+        if (openSync != null && (toSend > 0 || toReview > 0)) ...[
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: openSync,
+            icon: const Icon(Icons.sync),
+            label: Text(
+              [
+                if (toSend > 0) '$toSend por enviar',
+                if (toReview > 0) '$toReview por revisar',
+              ].join(' · '),
+            ),
+          ),
+        ],
         const SizedBox(height: 20),
         const Divider(height: 1),
         const SizedBox(height: 16),
@@ -38,26 +86,27 @@ class HomePage extends StatelessWidget {
         const SizedBox(height: 8),
         const ConnectionStatusView(),
         const SizedBox(height: 16),
-        OutlinedButton.icon(
-          onPressed: () => Navigator.of(context).push<void>(
-            MaterialPageRoute<void>(
-              builder: (_) => Scaffold(
-                appBar: AppBar(title: const Text('Indicadores')),
-                body: const IndicatorsPage(),
+        if (ranch != null) ...[
+          const SectionHeading('Consultas y trámites'),
+          const SizedBox(height: 8),
+          if (canViewIndicators)
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => Scaffold(
+                    appBar: AppBar(title: const Text('Indicadores')),
+                    body: const IndicatorsPage(),
+                  ),
+                ),
               ),
+              icon: const Icon(Icons.insights_outlined),
+              label: const Text('Consultar indicadores'),
             ),
-          ),
-          icon: const Icon(Icons.insights_outlined),
-          label: const Text('Consultar indicadores'),
-        ),
-        const Align(
-          alignment: Alignment.centerLeft,
-          child: ExportEntryButton(),
-        ),
-        const SizedBox(height: 16),
-        const CommercialEntryButton(),
-        const SizedBox(height: 16),
-        const _FinanceShortcut(),
+          const ExportEntryButton(),
+          if (!canViewAnimals) const DietsEntryButton(),
+          const CommercialEntryButton(),
+          const _FinanceShortcut(),
+        ],
       ],
     );
   }

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import 'api_correction_service.dart';
@@ -268,10 +266,14 @@ class _CorrectionDetailPageState extends State<CorrectionDetailPage> {
                             title: Text(correctionFields[change.field]!),
                             subtitle: Text(_changeText(change)),
                           ),
-                        for (final id in request.evidenceIds)
+                        if (request.evidenceIds.isNotEmpty)
                           ListTile(
                             title: const Text('Evidencia del expediente'),
-                            subtitle: SelectableText(id),
+                            subtitle: Text(
+                              request.evidenceIds.length == 1
+                                  ? '1 archivo adjunto'
+                                  : '${request.evidenceIds.length} archivos adjuntos',
+                            ),
                           ),
                         if (request.noEvidenceReason case final reason?)
                           ListTile(
@@ -300,27 +302,41 @@ class _CorrectionDetailPageState extends State<CorrectionDetailPage> {
 
 String _changeText(BirthChange change) {
   final value = change.value;
-  if ((change.field == 'crias' || change.field == 'anular_crias') &&
-      value is List<Object?>) {
-    return value
-        .map((item) {
-          if (item is! Map<String, Object?>) return jsonEncode(item);
-          final fields = item.entries.where(
-            (entry) => entry.key != 'animal_id' && entry.key != 'base_version',
-          );
-          return [
-            'Cría ${item['animal_id']} · versión de la cría ${item['base_version']}',
-            for (final field in fields)
-              '${field.key} · ${jsonEncode(field.value)}',
-          ].join('\n');
-        })
-        .join('\n');
-  }
-  return value is String
-      ? value
-      : value == null
-      ? 'Sin valor'
-      : jsonEncode(value);
+  return switch ((change.field, value)) {
+    ('gestacion_id', null) => 'Retirar vínculo con la gestación',
+    ('gestacion_id', _) => 'Cambiar la gestación vinculada',
+    ('evidence_replace', _) => 'Reemplazar un archivo del expediente',
+    ('crias', List<Object?> children) => [
+      for (final child in children.whereType<Map<String, Object?>>())
+        _offspringChangeText(child),
+    ].join('\n'),
+    ('anular_crias', List<Object?> children) =>
+      children.length == 1 ? '1 cría' : '${children.length} crías',
+    ('fecha_efectiva' || 'hora_efectiva', final String date) => date,
+    _ => 'Sin valor',
+  };
+}
+
+String _offspringChangeText(Map<String, Object?> child) {
+  final sex = switch (child['sexo']) {
+    'FEMALE' => 'Hembra',
+    'MALE' => 'Macho',
+    'UNDETERMINED' => 'Sexo sin determinar',
+    _ => null,
+  };
+  final condition = switch (child['condicion_nacimiento']) {
+    'LIVE' => 'Nació viva',
+    'STILLBORN' => 'Nació sin vida',
+    _ => null,
+  };
+  return [
+    ?sex,
+    ?condition,
+    if (child['peso_nacimiento_kg'] case final num weight) '$weight kg',
+    if (child.containsKey('raza_codigo')) 'Cambio de raza',
+    if (child.containsKey('color_codigo')) 'Cambio de color',
+    if (child.containsKey('padre')) 'Cambio de padre',
+  ].join(' · ');
 }
 
 class _CancelDialog extends StatefulWidget {

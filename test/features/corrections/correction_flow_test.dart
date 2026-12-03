@@ -17,7 +17,8 @@ import 'package:ovimobile/features/evidence/evidence_models.dart';
 import 'package:ovimobile/features/evidence/evidence_source.dart';
 import 'package:ovimobile/app.dart';
 
-import '../../support/fixtures.dart' show pumpOviApp, twoRanchSession;
+import '../../support/animal_fakes.dart' show animalSession;
+import '../../support/fixtures.dart' show pumpOviApp;
 
 String id(int suffix) =>
     '00000000-0000-4000-8000-${suffix.toString().padLeft(12, '0')}';
@@ -1374,7 +1375,7 @@ void main() {
   testWidgets('account and animal tabs do not expose correction routes', (
     tester,
   ) async {
-    final session = twoRanchSession();
+    final session = animalSession(permissions: const {'animals.view'});
     addTearDown(session.dispose);
     await pumpOviApp(tester, session: session);
     for (final tab in [

@@ -6,7 +6,8 @@ import 'birth_draft.dart';
 
 const _kind = 'BIRTH_CREATE';
 bool _isBirth(Draft draft) =>
-    draft.kind == _kind || draft.kind == 'birth-draft';
+    (draft.kind == _kind || draft.kind == 'birth-draft') &&
+    !draft.draftId.startsWith('birth-submit:');
 
 abstract interface class BirthDraftStorage {
   String get accountId;

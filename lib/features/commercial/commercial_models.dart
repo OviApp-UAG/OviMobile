@@ -1,4 +1,5 @@
 import '../../api/api_result.dart';
+import '../../api/operation_id.dart';
 
 enum OfferStatus {
   draft('DRAFT', 'Borrador'),
@@ -35,8 +36,8 @@ enum PublicOfferField {
   description('descripcion', 'Descripción'),
   breed('raza_codigo', 'Raza'),
   sex('sexo', 'Sexo'),
-  approximateAge('edad_aproximada', 'Edad aproximada'),
-  publicIdentifier('identificacion_publica', 'Identificación pública');
+  approximateAge('edad', 'Edad'),
+  publicIdentifier('folio', 'Folio');
 
   const PublicOfferField(this.code, this.label);
   final String code;
@@ -57,16 +58,18 @@ final class CommercialOfferDraft {
     this.contactChannel,
     this.contactValue,
     this.contactConsent = false,
-  }) : photoIds = List.unmodifiable(photoIds),
+  }) : operationId = newOperationId(),
+       photoIds = List.unmodifiable(photoIds),
        publicFields = List.unmodifiable(publicFields);
 
   final String animalId;
+  final String operationId;
   final String description;
   final List<String> photoIds;
   final List<PublicOfferField> publicFields;
   final OfferVisibility visibility;
   final bool askingPrice;
-  final int? priceMxn;
+  final num? priceMxn;
   final String? municipality;
   final bool externalPublicationConfirmed;
   final String? contactChannel;
@@ -79,8 +82,7 @@ final class CommercialOfferDraft {
     if (municipality == null || municipality!.trim().isEmpty) {
       return 'Indica el municipio aproximado.';
     }
-    if (photoIds.isEmpty) return 'Confirma al menos una foto autorizada.';
-    if (publicFields.isEmpty) return 'Elige los campos que se mostrarán.';
+    if (photoIds.length > 10) return 'Adjunta hasta diez fotos autorizadas.';
     if (visibility == OfferVisibility.external &&
         !externalPublicationConfirmed) {
       return 'El dueño debe autorizar expresamente la publicación externa.';
@@ -100,6 +102,7 @@ final class CommercialOfferDraft {
   /// Construye el cuerpo a partir de una lista blanca para no serializar datos
   /// de animal, rancho o personas que no pertenecen al anuncio.
   Map<String, Object?> toOfferJson() => {
+    'operation_id': operationId,
     'animal_id': animalId.trim(),
     'descripcion': description.trim(),
     'photo_ids': photoIds,
@@ -126,14 +129,22 @@ final class CommercialOffer {
     this.description = '',
     this.municipality,
     this.movementId,
+    this.ranchId,
+    this.version = 1,
+    this.publicFolio,
+    this.available = true,
   });
 
   final String id;
-  final String animalId;
+  final String? animalId;
+  final String? ranchId;
+  final int version;
+  final String? publicFolio;
+  final bool available;
   final OfferStatus status;
   final OfferVisibility visibility;
   final List<String> photoIds;
-  final int? priceMxn;
+  final num? priceMxn;
   final bool priceOnRequest;
   final String description;
   final String? municipality;
@@ -143,6 +154,8 @@ final class CommercialOffer {
     if (value is! Map<String, Object?>) return null;
     final id = value['id'];
     final animalId = value['animal_id'];
+    final ranchId = value['ranch_id'];
+    final version = value['version'];
     final status = OfferStatus.parse(value['status']);
     final visibilityCode = value['visibilidad'];
     OfferVisibility? visibility;
@@ -150,23 +163,38 @@ final class CommercialOffer {
       if (item.code == visibilityCode) visibility = item;
     }
     final photos = value['photo_ids'];
-    final price = value['precio_mxn'];
+    final rawPrice = value['precio_mxn'];
+    final price = switch (rawPrice) {
+      final num value when value.isFinite => value,
+      final String value => num.tryParse(value),
+      _ => null,
+    };
+    final animal = value['animal'];
     if (id is! String ||
-        animalId is! String ||
+        version is! int ||
+        version < 1 ||
+        (ranchId != null && ranchId is! String) ||
+        (ranchId != null && animalId is! String) ||
         status == null ||
         visibility == null ||
         photos is! List ||
         photos.any((photo) => photo is! String) ||
-        (price != null && price is! int)) {
+        (rawPrice != null && (price == null || !price.isFinite))) {
       return null;
     }
     return CommercialOffer(
       id: id,
-      animalId: animalId,
+      animalId: animalId is String ? animalId : null,
+      ranchId: ranchId as String?,
+      version: version,
+      publicFolio: animal is Map<String, Object?> && animal['folio'] is String
+          ? animal['folio'] as String
+          : null,
+      available: value['disponible'] != false,
       status: status,
       visibility: visibility,
       photoIds: List<String>.unmodifiable(photos.cast<String>()),
-      priceMxn: price as int?,
+      priceMxn: price,
       priceOnRequest: price == null,
       description: value['descripcion'] is String
           ? value['descripcion'] as String
@@ -174,9 +202,10 @@ final class CommercialOffer {
       municipality: value['municipio'] is String
           ? value['municipio'] as String
           : null,
-      movementId: value['movement_id'] is String
-          ? value['movement_id'] as String
-          : null,
+      movementId: switch (value['cierre']) {
+        {'movement_id': final String movement} => movement,
+        _ => null,
+      },
     );
   }
 }
@@ -204,22 +233,27 @@ final class CommercialListLoaded extends CommercialResult {
 }
 
 final class CommercialFailed extends CommercialResult {
-  const CommercialFailed({required this.message, this.supportReference});
+  const CommercialFailed({
+    required this.message,
+    this.supportReference,
+    this.unknownOutcome = false,
+  });
   final String message;
+  final bool unknownOutcome;
   @override
   final String? supportReference;
 }
 
 String commercialFailureMessage(ApiResult result) => switch (result) {
-  ApiTransportError(:final problem) =>
-    problem == ApiTransportProblem.timeout
-        ? 'La solicitud tardó demasiado. Comprueba la conexión y vuelve a intentar.'
-        : 'No hay conexión con OviAPI. La oferta no se publicó.',
+  ApiTransportError() => 'No se pudo confirmar la acción. Revisa la conexión y reintenta la misma solicitud.',
   ApiNormalizedError(statusCode: 401) =>
     'La sesión venció. Vuelve a iniciar sesión.',
   ApiNormalizedError(statusCode: 403) => 'Tu permiso no permite esta acción.',
   ApiNormalizedError(statusCode: 404) =>
     'La oferta o el animal ya no está disponible.',
-  ApiNormalizedError(:final message) => message,
-  _ => 'OviAPI respondió fuera del contrato esperado.',
+  ApiNormalizedError(statusCode: 409) =>
+    'La oferta o el ovino cambió. Actualiza la lista y revisa su estado.',
+  ApiNormalizedError(statusCode: 400) =>
+    'Revisa los datos, el contacto verificado y la afiliación del rancho.',
+  _ => 'No se pudo confirmar la acción. Comprueba la conexión y reintenta.',
 };

@@ -13,6 +13,28 @@ Map<String, Object?> without(Map<String, Object?> json, String key) =>
 
 void main() {
   group('AnimalRecord.tryParse acepta', () {
+    test('faltante detectado por la API sin declaración registrada', () {
+      final result = AnimalRecord.tryParse(
+        animalJson(
+          missing: const [
+            {
+              'field': 'evidence_ids',
+              'faltante_id': null,
+              'motivo': null,
+              'responsable_id': null,
+              'status': 'PENDING',
+              'recorded_at': null,
+              'resolved_at': null,
+              'resolution_reason': null,
+            },
+          ],
+        ),
+      )!;
+      expect(result.missing.single.field, 'evidence_ids');
+      expect(result.missing.single.reason, isNull);
+      expect(result.missing.single.recordedAt, isNull);
+    });
+
     test('una ficha completa con nacimiento exacto', () {
       final animal = AnimalRecord.tryParse(animalJson())!;
       expect(animal.id, animalIdOne);

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimobile/api/operation_receipts.dart';
+import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/features/finances/finance_models.dart';
 import 'package:ovimobile/features/finances/finance_service.dart';
 import 'package:ovimobile/features/finances/finances_page.dart';
@@ -13,8 +14,10 @@ final class _Service implements FinanceService {
   String? lastOperationId;
   double? lastPaymentAmount;
   DateTime? lastPaymentDate;
-  String? lastPaymentReference;
   FinanceEntryDraft? lastDraft;
+  bool loseNextCreateResponse = false;
+  final List<String> creates = [];
+  final List<String> receiptQueries = [];
   List<FinancePeriod> periodList = const [
     FinancePeriod(
       id: 'period-1',
@@ -38,6 +41,15 @@ final class _Service implements FinanceService {
   }) async {
     lastOperationId = operationId;
     lastDraft = draft;
+    creates.add(operationId);
+    if (loseNextCreateResponse) {
+      loseNextCreateResponse = false;
+      return const FinanceSaveFailed(
+        FinanceFailed(
+          message: UserMessage(title: 'Sin respuesta.', action: 'Reintenta.'),
+        ),
+      );
+    }
     final entry = FinanceEntry(
       id: operationId,
       ranchId: ranchId,
@@ -65,20 +77,21 @@ final class _Service implements FinanceService {
     required FinanceEntry entry,
     required DateTime paymentDate,
     required double amountMxn,
-    String? reference,
     String? receiptId,
     required String operationId,
   }) async {
     lastOperationId = operationId;
     lastPaymentAmount = amountMxn;
     lastPaymentDate = paymentDate;
-    lastPaymentReference = reference;
     return FinanceSaveAccepted(entry, operationId);
   }
 
   @override
-  Future<ReceiptLookupResult> lookup(String operationId) async =>
-      const ReceiptAbsent();
+  Future<ReceiptLookupResult> lookup(String operationId) async {
+    receiptQueries.add(operationId);
+    return const ReceiptAbsent();
+  }
+
   @override
   Future<FinanceResult> cashReport({
     required String ranchId,
@@ -131,10 +144,8 @@ final class _Service implements FinanceService {
   }) async => const FinanceOperationResult(succeeded: true);
   @override
   Future<FinanceOperationResult> compensatingAdjustment({
-    required String ranchId,
-    required FinancePeriod period,
-    required String entryId,
-    required FinanceEntryDraft draft,
+    required FinanceEntry entry,
+    required double amountMxn,
     required String reason,
     required String operationId,
   }) async => const FinanceOperationResult(succeeded: true);
@@ -327,7 +338,7 @@ void main() {
   testWidgets(
     'captures and displays an MXN payment with separate event and payment dates',
     (tester) async {
-      final service = _Service();
+      final service = _Service()..loseNextCreateResponse = true;
       final session = SessionController()
         ..establish(
           account: const Account(id: 'account-a', name: 'A'),
@@ -340,17 +351,16 @@ void main() {
             ),
           ],
         );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: SessionScope(
-            controller: session,
-            child: FinanceServiceScope(
-              service: service,
-              child: const FinancesPage(),
-            ),
+      final page = MaterialApp(
+        home: SessionScope(
+          controller: session,
+          child: FinanceServiceScope(
+            service: service,
+            child: const FinancesPage(),
           ),
         ),
       );
+      await tester.pumpWidget(page);
       await tester.pumpAndSettle();
       expect(find.textContaining('5300.00'), findsOneWidget);
       expect(find.textContaining('no es utilidad neta'), findsWidgets);
@@ -394,6 +404,27 @@ void main() {
       );
       await tester.tap(find.text('Revisar y guardar'));
       await tester.pumpAndSettle();
+      final create = find.widgetWithText(
+        FilledButton,
+        'Registrar cobro, pago o compromiso',
+      );
+      expect(tester.widget<FilledButton>(create).onPressed, isNull);
+      expect(service.creates, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(page);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        create,
+        180,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(tester.widget<FilledButton>(create).onPressed, isNull);
+      await tester.ensureVisible(find.text('Consultar y reintentar'));
+      await tester.tap(find.text('Consultar y reintentar'));
+      await tester.pumpAndSettle();
+      expect(service.receiptQueries, [service.creates.first]);
+      expect(service.creates, [service.creates.first, service.creates.first]);
+      expect(tester.widget<FilledButton>(create).onPressed, isNotNull);
       expect(service.lastDraft?.eventDate, DateTime(2026, 11, 4));
       expect(service.lastDraft?.paymentDate, DateTime(2026, 11, 12));
       expect(service.lastDraft?.amountMxn, 10000);
@@ -466,76 +497,70 @@ void main() {
     },
   );
 
-  testWidgets(
-    'sale proposal requires manual payment date, amount, and reference',
-    (tester) async {
-      final service = _Service();
-      service.byRanch['ranch-a'] = [
-        FinanceEntry(
-          id: 'entry-sale',
-          ranchId: 'ranch-a',
-          type: FinanceType.income,
-          categoryCode: 'ANIMAL_SALE',
-          description: 'Venta confirmada',
-          eventDate: DateTime(2026, 11, 4),
-          amountMxn: 1000,
-          paidAmountMxn: 0,
-          outstandingAmountMxn: 1000,
-          paymentState: FinancePaymentState.pending,
-          originSaleId: 'sale-1',
-          isProposal: true,
-        ),
-      ];
-      final session = SessionController()
-        ..establish(
-          account: const Account(id: 'account-a', name: 'A'),
-          memberships: [
-            RanchMembership(
-              ranch: const Ranch(id: 'ranch-a', name: 'Rancho A'),
-              profile: 'OWNER',
-              permissions: const ['finance.view', 'finance.manage'],
-              status: MembershipStatus.active,
-            ),
-          ],
-        );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: SessionScope(
-            controller: session,
-            child: FinanceServiceScope(
-              service: service,
-              child: const FinancesPage(),
-            ),
+  testWidgets('sale proposal requires manual payment date and amount', (
+    tester,
+  ) async {
+    final service = _Service();
+    service.byRanch['ranch-a'] = [
+      FinanceEntry(
+        id: 'entry-sale',
+        ranchId: 'ranch-a',
+        type: FinanceType.income,
+        categoryCode: 'ANIMAL_SALE',
+        description: 'Venta confirmada',
+        eventDate: DateTime(2026, 11, 4),
+        amountMxn: 1000,
+        paidAmountMxn: 0,
+        outstandingAmountMxn: 1000,
+        paymentState: FinancePaymentState.pending,
+        originSaleId: 'sale-1',
+        isProposal: true,
+      ),
+    ];
+    final session = SessionController()
+      ..establish(
+        account: const Account(id: 'account-a', name: 'A'),
+        memberships: [
+          RanchMembership(
+            ranch: const Ranch(id: 'ranch-a', name: 'Rancho A'),
+            profile: 'OWNER',
+            permissions: const ['finance.view', 'finance.manage'],
+            status: MembershipStatus.active,
+          ),
+        ],
+      );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SessionScope(
+          controller: session,
+          child: FinanceServiceScope(
+            service: service,
+            child: const FinancesPage(),
           ),
         ),
-      );
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Propuesta de venta'),
-        180,
-        scrollable: find.byType(Scrollable).last,
-      );
-      expect(find.text('Propuesta de venta'), findsOneWidget);
-      await tester.tap(find.text('Confirmar cobro'));
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Importe recibido/pagado (MXN)'),
-        '250.50',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Fecha real de pago (AAAA-MM-DD)'),
-        '2026-11-12',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Referencia/comprobante (opcional)'),
-        'REC-44',
-      );
-      await tester.tap(find.text('Confirmar pago'));
-      await tester.pumpAndSettle();
-      expect(service.lastPaymentAmount, 250.5);
-      expect(service.lastPaymentDate, DateTime(2026, 11, 12));
-      expect(service.lastPaymentReference, 'REC-44');
-      expect(service.lastOperationId, matches(RegExp(r'^[0-9a-f-]{36}$')));
-    },
-  );
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Propuesta de venta'),
+      180,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Propuesta de venta'), findsOneWidget);
+    await tester.tap(find.text('Confirmar cobro'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Importe recibido/pagado (MXN)'),
+      '250.50',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Fecha real de pago (AAAA-MM-DD)'),
+      '2026-11-12',
+    );
+    await tester.tap(find.text('Confirmar pago'));
+    await tester.pumpAndSettle();
+    expect(service.lastPaymentAmount, 250.5);
+    expect(service.lastPaymentDate, DateTime(2026, 11, 12));
+    expect(service.lastOperationId, matches(RegExp(r'^[0-9a-f-]{36}$')));
+  });
 }

@@ -297,12 +297,12 @@ final class MissingField {
 
   /// Ruta pública del campo (ADR-002), por ejemplo `peso_actual_kg`.
   final String field;
-  final String reason;
+  final String? reason;
 
   /// Persona responsable. Nunca se muestra.
-  final String responsibleId;
+  final String? responsibleId;
   final MissingFieldStatus status;
-  final DateTime recordedAt;
+  final DateTime? recordedAt;
   final DateTime? resolvedAt;
   final String? resolutionReason;
 
@@ -317,15 +317,25 @@ final class MissingField {
     final recordedAt = parseInstant(json['recorded_at']);
     final rawResolvedAt = json['resolved_at'];
     final resolutionReason = json['resolution_reason'];
+    final derived =
+        json.containsKey('faltante_id') &&
+        json['faltante_id'] == null &&
+        status == MissingFieldStatus.pending &&
+        reason == null &&
+        responsible == null &&
+        json['recorded_at'] == null &&
+        rawResolvedAt == null &&
+        resolutionReason == null;
     if (field is! String ||
         field.isEmpty ||
-        reason is! String ||
-        reason.trim().isEmpty ||
-        !isUuidV4(responsible) ||
         status == null ||
-        recordedAt == null ||
         !json.containsKey('resolved_at') ||
-        !json.containsKey('resolution_reason')) {
+        !json.containsKey('resolution_reason') ||
+        (!derived &&
+            (reason is! String ||
+                reason.trim().isEmpty ||
+                !isUuidV4(responsible) ||
+                recordedAt == null))) {
       return null;
     }
     final resolvedAt = rawResolvedAt == null
@@ -335,8 +345,8 @@ final class MissingField {
     if (resolutionReason != null && resolutionReason is! String) return null;
     return MissingField(
       field: field,
-      reason: reason,
-      responsibleId: responsible as String,
+      reason: reason as String?,
+      responsibleId: responsible as String?,
       status: status,
       recordedAt: recordedAt,
       resolvedAt: resolvedAt,
@@ -614,6 +624,7 @@ String missingFieldLabel(String field) => switch (field) {
   'sexo' => 'Sexo',
   'raza_codigo' => 'Raza',
   'color_codigo' => 'Color',
+  'edad' ||
   'fecha_nacimiento' ||
   'edad_anios' ||
   'edad_meses' ||

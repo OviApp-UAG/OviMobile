@@ -16,6 +16,7 @@ import '../../session/session_models.dart';
 import '../../ui/status_views.dart';
 import '../animals/animal_fields.dart' show CalendarDate;
 import 'api_diet_service.dart' show formulaEvaluationsPath, formulaValidatePath;
+import 'diet_evidence.dart';
 import 'diet_grants.dart';
 import 'diet_models.dart';
 import 'diet_service.dart';
@@ -51,16 +52,11 @@ List<String> formulaValidationBlockers(
       'El servidor no entregó la fuente o la vigencia del perfil destino.',
     if (profile.showsSourceAndValidity && !profile.isCurrentOn(today))
       'Su perfil destino no está vigente hoy.',
-    // La evaluación de DOC-002 solo informa nutrientes; las restricciones de
-    // ingredientes del perfil quedarían sin evaluar (6.3). Duda declarada.
-    if (profile.restrictions.isNotEmpty)
-      'Su perfil destino tiene restricciones de ingredientes y la evaluación '
-          'del servidor no las informa: no se valida sin evaluarlas.',
     if (evaluation == null)
       'Primero evalúa esta versión contra su perfil destino.'
     else if (!evaluation.coversAllLimitsOf(profile))
-      'La evaluación no cumple todos los límites del perfil o tiene datos '
-          'no evaluables.',
+      'La evaluación no confirma todos los límites y restricciones de ingredientes '
+          'del perfil.',
   ],
 ];
 
@@ -152,7 +148,7 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
     });
   }
 
-  Future<void> _validate(String reason) async {
+  Future<void> _validate(String reason, String evidenceId) async {
     final evaluation = _evaluation!;
     setState(() {
       _validating = true;
@@ -170,8 +166,7 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
         'base_version': _formula.version,
         'evaluation_id': evaluation.id,
         'evaluation_version': evaluation.version,
-        // Ver la duda de `evidence_ids` en docs/MOB-033.md.
-        'evidence_ids': const <String>[],
+        'evidence_ids': [evidenceId],
         'motivo': reason,
       },
     );
@@ -305,10 +300,21 @@ class _FormulaReviewPageState extends State<FormulaReviewPage> {
             if (profile != null)
               'Vigencia del perfil: '
                   '${validityLabel(profile.validFrom, profile.validUntil)}',
-            'Evaluación: cumple todos los límites de nutrientes del perfil.',
+            'Evaluación: cumple los límites y restricciones del perfil.',
           ],
           buttonLabel: 'Validar esta versión',
           busy: _validating,
+          document: formula.versionResourceId != null
+              ? (
+                  resourceId: formula.versionResourceId!,
+                  purpose: DietReviewPurpose.formula,
+                  accountId: widget.account.id,
+                  ranchId: widget.ranchId,
+                )
+              : null,
+          evidenceService: widget.service is DietReviewEvidenceService
+              ? widget.service as DietReviewEvidenceService
+              : null,
           onValidate: _validate,
         ),
       );

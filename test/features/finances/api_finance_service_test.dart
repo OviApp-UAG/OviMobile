@@ -11,6 +11,55 @@ import '../../support/fixtures.dart';
 
 void main() {
   test(
+    'payment sends only the contract fields and keeps an uncertain result',
+    () async {
+      final requests = <http.Request>[];
+      final service = ApiFinanceService(
+        ApiClient(
+          config: testConfig,
+          httpClient: MockClient((request) async {
+            requests.add(request);
+            throw http.ClientException('Respuesta perdida');
+          }),
+        ),
+      );
+      final entry = FinanceEntry(
+        id: 'entry-1',
+        ranchId: 'ranch-a',
+        type: FinanceType.income,
+        categoryCode: 'SERVICES',
+        description: 'Servicio',
+        eventDate: DateTime(2026, 11, 4),
+        amountMxn: 1000,
+        paidAmountMxn: 0,
+        outstandingAmountMxn: 1000,
+        paymentState: FinancePaymentState.pending,
+      );
+      const operationId = '90000000-0000-4000-8000-000000000002';
+      final result = await service.addPayment(
+        entry: entry,
+        paymentDate: DateTime(2026, 11, 5),
+        amountMxn: 250.50,
+        operationId: operationId,
+      );
+      expect(requests.single.url.path, endsWith('/entry-1/payments/'));
+      expect(jsonDecode(requests.single.body), {
+        'operation_id': operationId,
+        'fecha_pago': '2026-11-05',
+        'importe_mxn': 250.50,
+      });
+      expect(
+        result,
+        isA<FinanceSaveFailed>().having(
+          (failure) => failure.outcomeUnknown,
+          'outcomeUnknown',
+          isTrue,
+        ),
+      );
+    },
+  );
+
+  test(
     'retries of one captured intent carry the same operation_id and body',
     () async {
       final requests = <http.Request>[];

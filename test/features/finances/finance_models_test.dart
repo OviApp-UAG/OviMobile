@@ -21,6 +21,44 @@ void main() {
     expect(report.availableBalanceMxn, isNot(plannedFeed));
   });
 
+  test('reads the consolidated cash contract as cash flow in pesos', () {
+    final payload = <String, Object?>{
+      'fecha_desde': '2026-04-01',
+      'fecha_hasta': '2026-04-30',
+      'moneda': 'MXN',
+      'cobros_confirmados_mxn': '10700.00',
+      'pagos_operativos_confirmados_mxn': '4700.00',
+      'pagos_inversion_confirmados_mxn': '700.00',
+      'pagos_confirmados_total_mxn': '5400.00',
+      'saldo_caja_mxn': '5300.00',
+      'compromisos_por_cobrar_mxn': '300.00',
+      'compromisos_por_pagar_mxn': '900.00',
+      'result_type': 'CASH_FLOW_ONLY',
+      'is_net_profit': false,
+    };
+    final report = FinanceCashReport.tryParse(payload)!;
+    expect(report.period, '2026-04-01 a 2026-04-30');
+    expect(report.scope, 'Rancho');
+    expect(report.incomeCollectedMxn, 10700);
+    expect(report.expensesPaidMxn, 5400);
+    expect(report.availableBalanceMxn, 5300);
+    expect(report.pendingCommitmentsMxn, 900);
+    expect(report.operatingExpensesMxn, 4700);
+    expect(report.investmentMxn, 700);
+    expect(
+      FinanceCashReport.tryParse({...payload, 'is_net_profit': true}),
+      isNull,
+    );
+    expect(
+      FinanceCashReport.tryParse({...payload, 'fecha_hasta': '2026-04-31'}),
+      isNull,
+    );
+    expect(
+      FinanceCashReport.tryParse({...payload, 'saldo_caja_mxn': 'NaN'}),
+      isNull,
+    );
+  });
+
   test(
     'role and connection capabilities gate close and compensating changes',
     () {

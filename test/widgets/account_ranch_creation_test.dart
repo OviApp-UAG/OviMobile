@@ -325,7 +325,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('Puedes crear tu propio rancho'),
+      find.textContaining('acepta una invitación o registra tu rancho'),
       findsOneWidget,
     );
 
@@ -804,7 +804,11 @@ void main() {
     });
 
     // Se descarta y no reaparece en otra reconstrucción.
-    await tester.tap(find.text(ranchChangeNoticeDismissLabel));
+    final dismiss = find.text(ranchChangeNoticeDismissLabel);
+    await tester.ensureVisible(dismiss);
+    await tester.pumpAndSettle();
+    expect(dismiss.hitTestable(), findsOneWidget);
+    await tester.tap(dismiss);
     await tester.pumpAndSettle();
     expect(find.text(announced), findsNothing);
     await openAccountTab(tester);

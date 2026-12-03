@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../session/session_controller.dart';
+import 'app_sections.dart';
 
 /// Texto mostrado cuando no hay cuenta en uso.
 const String noSessionText = 'Sin sesión iniciada';
@@ -30,6 +31,9 @@ class ContextBar extends StatelessWidget {
     };
 
     final colors = Theme.of(context).colorScheme;
+    final switchRanch = state is ActiveSession && state.memberships.length > 1
+        ? AppSections.open(context, AppSection.account)
+        : null;
     return Semantics(
       container: true,
       explicitChildNodes: true,
@@ -54,6 +58,15 @@ class ContextBar extends StatelessWidget {
                 text: accountText,
                 color: colors.onPrimaryContainer,
               ),
+              if (switchRanch != null)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: switchRanch,
+                    icon: const Icon(Icons.swap_horiz),
+                    label: const Text('Cambiar de rancho'),
+                  ),
+                ),
             ],
           ),
         ),

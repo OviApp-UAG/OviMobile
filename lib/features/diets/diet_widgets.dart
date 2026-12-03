@@ -148,11 +148,6 @@ class PendingDietWriteCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(state),
             if (message != null) Text('${message.title} ${message.action}'),
-            if (write.supportReference != null)
-              Text(
-                'Referencia para soporte: ${write.supportReference}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
             const SizedBox(height: 8),
             Align(
               alignment: AlignmentDirectional.centerStart,

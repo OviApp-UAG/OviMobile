@@ -4,15 +4,19 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:ovimobile/app.dart';
+import 'package:ovimobile/auth/membership_refresh_scope.dart';
 import 'package:ovimobile/api/user_messages.dart';
 import 'package:ovimobile/people/people_models.dart';
 import 'package:ovimobile/people/people_page.dart';
 import 'package:ovimobile/people/people_service.dart';
 import 'package:ovimobile/people/people_widgets.dart';
 import 'package:ovimobile/session/session_controller.dart';
+import 'package:ovimobile/session/session_models.dart';
 
 import '../support/fixtures.dart';
 import '../support/people_fakes.dart';
+import '../support/pending_intent_fakes.dart';
 import 'layout_accessibility_test.dart'
     show expectAccessibilityGuidelines, setPhoneSurface;
 
@@ -110,7 +114,7 @@ void main() {
       expect(
         find.descendant(
           of: dialog,
-          matching: find.textContaining('tendrás acceso a un rancho como'),
+          matching: find.textContaining('participarás en el rancho como'),
         ),
         findsOneWidget,
       );
@@ -121,7 +125,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      // El contrato no entrega el nombre del rancho: se dice tal cual.
+      // Compatible con respuestas anteriores que omiten el nombre del rancho.
       expect(
         find.descendant(
           of: dialog,
@@ -135,6 +139,52 @@ void main() {
       expect(server.received, isEmpty);
       expect(active(session).memberships, isEmpty);
     });
+
+    testWidgets(
+      'la confirmación sobrevive a revalidar los permisos y entrar al rancho',
+      (tester) async {
+        final session = accountOnlySession();
+        addTearDown(session.dispose);
+        final server = FakePeopleServer(own: [pendingInvitation()])
+          ..accountId = guestAccount.id;
+        await tester.pumpWidget(
+          MembershipRefreshScope(
+            refresh: (account, ranch) async {
+              expect(account, guestAccount.id);
+              expect(ranch, otherPeopleRanch.id);
+              session.establish(
+                account: guestAccount,
+                memberships: [
+                  RanchMembership(
+                    ranch: otherPeopleRanch,
+                    profile: 'WORKER',
+                    permissions: ['animals.view'],
+                    status: MembershipStatus.active,
+                  ),
+                ],
+              );
+              return true;
+            },
+            child: OviApp(
+              apiConfig: testConfig,
+              httpClient: healthyClient(),
+              sessionController: session,
+              openLocalStore: neverOpensLocalStore,
+              peopleService: server,
+              pendingIntentStore: MemoryPendingIntentStore(),
+              sessionNavigation: testSessionNavigation(session),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await openPeople(tester);
+        await tapCard(tester, acceptInvitationLabel);
+        await tapDialog(tester, acceptInvitationLabel);
+        await unlockTestSession(tester);
+        expect(find.text(acceptedWithoutRanchTitle), findsOneWidget);
+        expect(active(session).effectivePermissions, {'animals.view'});
+      },
+    );
 
     testWidgets('al confirmar se envía una sola operación y solo entonces '
         'la cuenta gana el rancho, con los permisos de ese vínculo', (

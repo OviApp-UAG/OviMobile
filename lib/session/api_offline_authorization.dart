@@ -21,6 +21,9 @@ final class ApiOfflineAuthorization implements OfflineAuthorizationProvider {
     'measurement.capture': ('weights', OfflineCapability.capture),
   };
 
+  static bool grantsLocalConsult(String code) =>
+      _permissions[code]?.$2 == OfflineCapability.consult;
+
   @override
   Future<OfflineAuthorizationUpdate> requestAuthorization(
     OfflineIdentity identity,

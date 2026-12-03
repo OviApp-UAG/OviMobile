@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/operation_id.dart';
+import '../auth/membership_refresh_scope.dart';
 import '../ranches/ranch_change_notices.dart';
 import '../session/session_controller.dart';
 import '../session/session_models.dart';
@@ -23,10 +24,10 @@ import 'people_widgets.dart';
 const String invitePersonLabel = 'Invitar a una persona';
 
 /// Etiqueta del botón que acepta una invitación recibida.
-const String acceptInvitationLabel = 'Aceptar';
+const String acceptInvitationLabel = 'Aceptar invitación';
 
 /// Etiqueta del botón que rechaza una invitación recibida.
-const String rejectInvitationLabel = 'Rechazar';
+const String rejectInvitationLabel = 'Rechazar invitación';
 
 /// Etiqueta de la acción que da nueva vigencia a una invitación.
 const String resendInvitationLabel = 'Reenviar';
@@ -64,7 +65,13 @@ class PeoplePage extends StatelessWidget {
     final operations = PendingPeopleOperationsScope.maybeOf(context);
     final state = controller.state;
     return Scaffold(
-      appBar: AppBar(title: const Text('Personas')),
+      appBar: AppBar(
+        title: Text(
+          state is ActiveSession && state.memberships.isEmpty
+              ? 'Mis invitaciones'
+              : 'Personas',
+        ),
+      ),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
@@ -220,6 +227,16 @@ class _PeopleViewState extends State<_PeopleView> {
     final joined = applied.any(
       (operation) => operation.kind == PeopleOperationKind.acceptInvitation,
     );
+    if (joined) {
+      final refresh = MembershipRefreshScope.read(context);
+      for (final operation in applied) {
+        if (operation.kind == PeopleOperationKind.acceptInvitation &&
+            operation.ranchId != null &&
+            refresh != null) {
+          if (await refresh(_accountId, operation.ranchId!) || !mounted) return;
+        }
+      }
+    }
     _announce(
       StatusPanel(
         kind: notApplied == 0 ? StatusKind.success : StatusKind.warning,
@@ -267,15 +284,18 @@ class _PeopleViewState extends State<_PeopleView> {
   }
 
   List<Future<void>> _reloadRanch() {
-    final ranchId = _membership!.ranch.id;
+    final membership = _membership!;
+    final ranchId = membership.ranch.id;
     return [
-      _load(_members, (page) => _service.listMembers(ranchId, page: page)),
-      _load(
-        _sent,
-        (page) => _service.listRanchInvitations(ranchId, page: page),
-      ),
+      if (canReadRanchPeople(membership))
+        _load(_members, (page) => _service.listMembers(ranchId, page: page)),
+      if (invitableProfiles(membership).isNotEmpty)
+        _load(
+          _sent,
+          (page) => _service.listRanchInvitations(ranchId, page: page),
+        ),
       _loadProfiles(),
-      _loadOfficialOwner(ranchId),
+      if (canReadRanchPeople(membership)) _loadOfficialOwner(ranchId),
     ];
   }
 
@@ -527,15 +547,14 @@ class _PeopleViewState extends State<_PeopleView> {
 
   Future<void> _accept(RanchInvitation invitation) async {
     final profile = profileLabel(invitation.profile).toLowerCase();
+    final name = invitation.ranchName;
     final confirmed = await confirmPeopleAction(
       context,
       title: 'Confirma que aceptas',
       confirmLabel: acceptInvitationLabel,
       body: [
         Text(
-          'Al aceptar tendrás acceso a un rancho como $profile. Si la '
-          'aplicación puede consultarlo en ese momento, cambiará a ese '
-          'rancho.',
+          'Al aceptar participarás en ${name ?? 'el rancho'} como $profile.',
         ),
         const SizedBox(height: 12),
         const Text('Podrás:'),
@@ -545,7 +564,9 @@ class _PeopleViewState extends State<_PeopleView> {
           emptyText: 'Nada todavía: la invitación no trae facultades.',
         ),
         const SizedBox(height: 12),
-        const Text(ownInvitationRanchUnknown),
+        Text(
+          name == null ? ownInvitationRanchUnknown : 'Si tienes dudas sobre quién te invita, confírmalo antes de aceptar.',
+        ),
       ],
     );
     if (!confirmed || !mounted) return;
@@ -554,6 +575,7 @@ class _PeopleViewState extends State<_PeopleView> {
     final controller = widget.controller;
     final notices = RanchChangeNoticesScope.maybeOf(context);
     final accountId = _accountId;
+    final refresh = MembershipRefreshScope.read(context);
     final operation = PeopleOperation.acceptInvitation(
       operationId: newOperationId(),
       invitation: invitation,
@@ -566,6 +588,7 @@ class _PeopleViewState extends State<_PeopleView> {
           accountId: accountId,
           controller: controller,
           notices: notices,
+          refresh: refresh,
         )) {
       // La sesión cambió: la aplicación se bloquea y regresa al inicio
       // (MOB-006), donde se muestra la confirmación.
@@ -591,6 +614,7 @@ class _PeopleViewState extends State<_PeopleView> {
     required String accountId,
     required SessionController controller,
     required RanchChangeNotices? notices,
+    required MembershipRefresh? refresh,
   }) async {
     final member = applied.member;
     final ranchId = applied.invitation?.ranchId ?? invitation.ranchId;
@@ -599,6 +623,27 @@ class _PeopleViewState extends State<_PeopleView> {
         !member.isActive ||
         !sameAccount(member.userId, accountId)) {
       return false;
+    }
+    if (refresh != null) {
+      final name = invitation.ranchName;
+      final notice = RanchChangeNotice(
+        accountId: accountId,
+        ranchId: ranchId,
+        title: name == null
+            ? acceptedWithoutRanchTitle
+            : invitationAcceptedTitle(name),
+        message: 'Entraste como ${profileLabel(member.profile).toLowerCase()}.',
+        withoutAccess: (
+          title: name == null
+              ? acceptedWithoutRanchTitle
+              : 'Aceptaste la invitación a $name.',
+          message: 'Antes de trabajar con este rancho necesitas validar el acceso en este teléfono.',
+        ),
+      );
+      notices?.post(notice);
+      final joined = await refresh(accountId, ranchId);
+      if (!joined) notices?.withdraw(notice);
+      return joined;
     }
     final detail = await _service.loadRanch(ranchId);
     if (detail is! RanchDetailLoaded) {
@@ -675,6 +720,7 @@ class _PeopleViewState extends State<_PeopleView> {
     final controller = widget.controller;
     final notices = RanchChangeNoticesScope.maybeOf(context);
     final accountId = _accountId;
+    final refresh = MembershipRefreshScope.read(context);
     final result = await _operations.resolve(
       _service,
       accountId: accountId,
@@ -689,6 +735,7 @@ class _PeopleViewState extends State<_PeopleView> {
           accountId: accountId,
           controller: controller,
           notices: notices,
+          refresh: refresh,
         )) {
       return;
     }
@@ -804,10 +851,9 @@ class _PeopleViewState extends State<_PeopleView> {
             listing: _own,
             loadingLabel: 'Consultando tus invitaciones…',
             emptyTitle: 'No tienes invitaciones.',
-            emptyMessage:
-                'Cuando alguien te invite a su rancho con tu teléfono '
-                'verificado, la invitación aparecerá aquí. Nadie tiene '
-                'acceso por ti hasta que la aceptes.',
+            emptyMessage: widget.session.account.phoneVerified == false
+                ? 'Tu teléfono necesita verificación para recibir invitaciones. La verificación está pendiente en esta versión.'
+                : 'Cuando alguien te invite con tu teléfono verificado, verás aquí el rancho y el perfil que te ofrece.',
             onRetry: _reloadAll,
             onMore: () => _load(
               _own,
@@ -825,6 +871,28 @@ class _PeopleViewState extends State<_PeopleView> {
                       null;
               return _OwnInvitationCard(
                 invitation: invitation,
+                onCheck:
+                    invitation.status == InvitationStatus.accepted &&
+                        invitation.ranchId != null &&
+                        MembershipRefreshScope.read(context) != null &&
+                        !widget.session.memberships.any(
+                          (m) => m.ranch.id == invitation.ranchId,
+                        )
+                    ? () async {
+                        final refresh = MembershipRefreshScope.read(context)!;
+                        if (!await refresh(_accountId, invitation.ranchId!) &&
+                            mounted) {
+                          _announce(
+                            const StatusPanel(
+                              kind: StatusKind.info,
+                              title: 'Acceso pendiente de comprobar',
+                              message:
+                                  'Revisa tu conexión y vuelve a intentarlo.',
+                            ),
+                          );
+                        }
+                      }
+                    : null,
                 onAccept: invitation.isPending && free
                     ? () => _accept(invitation)
                     : null,
@@ -835,17 +903,7 @@ class _PeopleViewState extends State<_PeopleView> {
             },
           ),
           const SizedBox(height: 28),
-          if (membership == null) ...[
-            const SectionHeading('Personas del rancho', large: true),
-            const SizedBox(height: 8),
-            const StatusPanel(
-              kind: StatusKind.info,
-              title: 'No hay un rancho activo.',
-              message:
-                  'Elige un rancho en «Cuenta y rancho» para ver quién '
-                  'participa en él.',
-            ),
-          ] else if (!_manages) ...[
+          if (membership != null && !_manages) ...[
             SectionHeading(
               'Tu acceso en ${membership.ranch.name}',
               large: true,
@@ -868,102 +926,109 @@ class _PeopleViewState extends State<_PeopleView> {
                   'quien tiene esa facultad en el rancho. Aquí solo ves tu '
                   'propio acceso.',
             ),
-          ] else ...[
-            SectionHeading('Personas de ${membership.ranch.name}', large: true),
-            const SizedBox(height: 4),
-            Text(
-              'Solo aparecen quienes ya aceptaron una invitación o crearon '
-              'el rancho. El servidor no informa el nombre de cada persona: '
-              'se distinguen por perfil y fecha.',
-              style: theme.textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 8),
-            _ListingBody<RanchMember>(
-              listing: _members,
-              loadingLabel: 'Consultando las personas del rancho…',
-              emptyTitle: 'Todavía no hay personas con acceso.',
-              emptyMessage: 'Invita a alguien para que participe.',
-              onRetry: _reloadAll,
-              onMore: () => _load(
-                _members,
-                (page) => _service.listMembers(membership.ranch.id, page: page),
-                more: true,
+          ] else if (membership != null) ...[
+            if (canReadRanchPeople(membership)) ...[
+              SectionHeading(
+                'Personas de ${membership.ranch.name}',
+                large: true,
               ),
-              itemBuilder: (member) => _MemberTile(
-                member: member,
-                own: sameAccount(member.userId, _accountId),
-                official:
-                    _officialOwnerId != null &&
-                    sameAccount(member.userId, _officialOwnerId!),
-                since: _instant(member.validFrom),
-                onTap: () => _openMember(member),
+              const SizedBox(height: 4),
+              Text(
+                'Selecciona a una persona para consultar su acceso.',
+                style: theme.textTheme.bodyMedium,
               ),
-            ),
-            const SizedBox(height: 28),
-            const SectionHeading('Invitaciones enviadas', large: true),
-            const SizedBox(height: 4),
-            Text(
-              'Una invitación pendiente no da acceso: la persona no aparece '
-              'arriba hasta que la acepta.',
-              style: theme.textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 12),
-            if (_profiles != null && ready)
-              OutlinedButton.icon(
-                onPressed: busy ? null : _invite,
-                icon: const Icon(Icons.person_add_alt_1_outlined),
-                label: const Text(invitePersonLabel),
-              )
-            else if (_members.loaded || _sent.loaded)
-              StatusPanel(
-                kind: StatusKind.warning,
-                title: 'Por ahora no se puede invitar.',
-                message:
-                    'No se pudieron consultar los límites de los perfiles, '
-                    'así que no se sabe qué facultades se pueden conceder.',
-                actionLabel: 'Actualizar',
-                onAction: _reloadAll,
-              ),
-            const SizedBox(height: 12),
-            _ListingBody<RanchInvitation>(
-              listing: _sent,
-              loadingLabel: 'Consultando las invitaciones enviadas…',
-              emptyTitle: 'No hay invitaciones enviadas.',
-              emptyMessage:
-                  'Las invitaciones pendientes, aceptadas y caducadas de '
-                  'este rancho aparecerán aquí.',
-              onRetry: _reloadAll,
-              onMore: () => _load(
-                _sent,
-                (page) => _service.listRanchInvitations(
-                  membership.ranch.id,
-                  page: page,
+              const SizedBox(height: 8),
+              _ListingBody<RanchMember>(
+                listing: _members,
+                loadingLabel: 'Consultando las personas del rancho…',
+                emptyTitle: 'Todavía no hay personas con acceso.',
+                emptyMessage: 'Invita a alguien para que participe.',
+                onRetry: _reloadAll,
+                onMore: () => _load(
+                  _members,
+                  (page) =>
+                      _service.listMembers(membership.ranch.id, page: page),
+                  more: true,
                 ),
-                more: true,
+                itemBuilder: (member) => _MemberTile(
+                  member: member,
+                  own: sameAccount(member.userId, _accountId),
+                  official:
+                      _officialOwnerId != null &&
+                      sameAccount(member.userId, _officialOwnerId!),
+                  since: _instant(member.validFrom),
+                  onTap: () => _openMember(member),
+                ),
               ),
-              groupBuilder: (invitations) => _SentInvitations(
-                invitations: invitations,
-                formatInstant: _instant,
-                actionsFor: (invitation) {
-                  final free =
-                      ready &&
-                      !busy &&
-                      _operations.pendingOn(
-                            _accountId,
-                            'invitation:${invitation.id}',
-                          ) ==
-                          null;
-                  return (
-                    onResend: invitation.canResend && free
-                        ? () => _resend(invitation)
-                        : null,
-                    onCancel: invitation.isPending && free
-                        ? () => _cancel(invitation)
-                        : null,
-                  );
-                },
+              const SizedBox(height: 28),
+            ],
+            if (invitableProfiles(membership).isNotEmpty) ...[
+              const SectionHeading('Invitaciones enviadas', large: true),
+              const SizedBox(height: 4),
+              Text(
+                'Una invitación pendiente no da acceso: la persona no aparece '
+                'arriba hasta que la acepta.',
+                style: theme.textTheme.bodyMedium,
               ),
-            ),
+              const SizedBox(height: 12),
+              if (_profiles != null && ready)
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _invite,
+                  icon: const Icon(Icons.person_add_alt_1_outlined),
+                  label: const Text(invitePersonLabel),
+                )
+              else if (_members.loaded || _sent.loaded)
+                StatusPanel(
+                  kind: StatusKind.warning,
+                  title: 'Por ahora no se puede invitar.',
+                  message:
+                      'No se pudieron consultar los límites de los perfiles, '
+                      'así que no se sabe qué facultades se pueden conceder.',
+                  actionLabel: 'Actualizar',
+                  onAction: _reloadAll,
+                ),
+              const SizedBox(height: 12),
+              _ListingBody<RanchInvitation>(
+                listing: _sent,
+                loadingLabel: 'Consultando las invitaciones enviadas…',
+                emptyTitle: 'No hay invitaciones enviadas.',
+                emptyMessage:
+                    'Las invitaciones pendientes, aceptadas y caducadas de '
+                    'este rancho aparecerán aquí.',
+                onRetry: _reloadAll,
+                onMore: () => _load(
+                  _sent,
+                  (page) => _service.listRanchInvitations(
+                    membership.ranch.id,
+                    page: page,
+                  ),
+                  more: true,
+                ),
+                groupBuilder: (invitations) => _SentInvitations(
+                  invitations: invitations,
+                  formatInstant: _instant,
+                  actionsFor: (invitation) {
+                    final free =
+                        canInviteProfile(membership, invitation.profile) &&
+                        ready &&
+                        !busy &&
+                        _operations.pendingOn(
+                              _accountId,
+                              'invitation:${invitation.id}',
+                            ) ==
+                            null;
+                    return (
+                      onResend: invitation.canResend && free
+                          ? () => _resend(invitation)
+                          : null,
+                      onCancel: invitation.isPending && free
+                          ? () => _cancel(invitation)
+                          : null,
+                    );
+                  },
+                ),
+              ),
+            ],
           ],
         ],
       ),
@@ -1036,7 +1101,7 @@ class _ListingBody<T> extends StatelessWidget {
           )
         else if (!listing.loaded)
           LoadingView(label: loadingLabel)
-        else if (listing.items.isEmpty)
+        else if (listing.items.isEmpty && !listing.hasNext)
           StatusPanel(
             kind: StatusKind.empty,
             title: emptyTitle,
@@ -1089,11 +1154,13 @@ class _OwnInvitationCard extends StatelessWidget {
     required this.invitation,
     required this.onAccept,
     required this.onReject,
+    this.onCheck,
   });
 
   final RanchInvitation invitation;
   final VoidCallback? onAccept;
   final VoidCallback? onReject;
+  final VoidCallback? onCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -1104,6 +1171,8 @@ class _OwnInvitationCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (invitation.ranchName case final name?)
+              Text(name, style: theme.textTheme.titleLarge),
             Text(
               'Invitación como ${profileLabel(invitation.profile).toLowerCase()}',
               style: theme.textTheme.titleMedium,
@@ -1145,6 +1214,11 @@ class _OwnInvitationCard extends StatelessWidget {
                 ],
               ),
             ],
+            if (onCheck != null)
+              TextButton(
+                onPressed: onCheck,
+                child: const Text('Comprobar mi acceso'),
+              ),
           ],
         ),
       ),
@@ -1175,12 +1249,11 @@ class _MemberTile extends StatelessWidget {
         minTileHeight: 64,
         minVerticalPadding: 10,
         title: Text(
-          own
-              ? '${profileLabel(member.profile)} (tú)'
-              : profileLabel(member.profile),
+          '${member.displayName ?? profileLabel(member.profile)}${own ? ' (tú)' : ''}',
         ),
         subtitle: Text(
           [
+            if (member.displayName != null) profileLabel(member.profile),
             if (official) 'Dueño oficial',
             member.isActive ? 'Con acceso desde $since' : 'Acceso retirado',
             count == 1 ? '1 facultad' : '$count facultades',

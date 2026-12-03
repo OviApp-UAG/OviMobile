@@ -40,6 +40,65 @@ final class ApiHealthService implements HealthService {
       _receipts.lookup(operationId);
 
   @override
+  Future<HealthTreatmentsResult> listTreatments({
+    required String ranchId,
+    required String animalId,
+  }) async {
+    final records = <HealthTreatmentRecord>[];
+    var page = 1;
+    while (true) {
+      final path = Uri(
+        path:
+            'ranches/${Uri.encodeComponent(ranchId)}/animals/'
+            '${Uri.encodeComponent(animalId)}/treatments/',
+        queryParameters: {'page': '$page', 'page_size': '$healthPageSize'},
+      ).toString();
+      final result = await _client.get(path);
+      switch (result) {
+        case ApiSuccess(
+          statusCode: 200,
+          data: final List<Object?> data,
+          :final meta,
+        ):
+          final pagination = AnimalPagination.tryParse(meta['pagination']);
+          if (pagination == null || data.length > healthPageSize) {
+            return HealthTreatmentsFailed(
+              message: _unrecognizedResponse,
+              supportReference: result.requestId,
+            );
+          }
+          for (final row in data) {
+            final treatment = HealthTreatmentRecord.tryParse(row);
+            if (treatment == null) {
+              return HealthTreatmentsFailed(
+                message: _unrecognizedResponse,
+                supportReference: result.requestId,
+              );
+            }
+            records.add(treatment);
+          }
+          if (page >= pagination.totalPages) {
+            records.sort((a, b) => b.effectiveDate.compareTo(a.effectiveDate));
+            return HealthTreatmentsLoaded(List.unmodifiable(records));
+          }
+          page++;
+        case ApiSuccess():
+          return HealthTreatmentsFailed(
+            message: _unrecognizedResponse,
+            supportReference: result.requestId,
+          );
+        case ApiNormalizedError(statusCode: 403 || 404):
+          return HealthTreatmentsWithheld(supportReference: result.requestId);
+        case ApiFailure():
+          return HealthTreatmentsFailed(
+            message: describeApiFailure(result),
+            supportReference: result.requestId,
+          );
+      }
+    }
+  }
+
+  @override
   Future<HealthProductsResult> listProducts({String? name}) async {
     final filter = name?.trim();
     final query = [

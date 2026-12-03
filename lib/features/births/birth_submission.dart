@@ -1,4 +1,3 @@
-import '../../session/session_protection_ports.dart';
 import '../../storage/capture_intent_coordinator.dart';
 import '../../storage/draft_repository.dart';
 import '../../storage/local_store.dart';
@@ -11,14 +10,14 @@ final class BirthSubmission {
   BirthSubmission({
     required this.draftId,
     required this.store,
-    required this.grant,
-    required this.clock,
+    required this.captureContext,
+    required this.isCurrent,
   }) : _coordinator = CaptureIntentCoordinator(store);
 
   final String draftId;
   final LocalStore store;
-  final OfflineAuthorizationMetadata grant;
-  final MonotonicClock clock;
+  final Map<String, Object?> Function() captureContext;
+  final bool Function() isCurrent;
   final CaptureIntentCoordinator _coordinator;
   OperationCapture? _frozen;
 
@@ -28,22 +27,13 @@ final class BirthSubmission {
     List<CapturePhoto> photos,
   ) async {
     final access = store.accessContext;
-    if (access == null ||
+    if (!isCurrent() ||
+        access == null ||
         access.identity.accountId != draft.scope.accountId ||
-        access.permission.ranchId != draft.scope.ranchId ||
-        access.identity != grant.authorization.identity ||
-        access.authorizationId != grant.authorization.id) {
+        access.permission.ranchId != draft.scope.ranchId) {
       throw const LocalAccessDenied();
     }
     final payload = draft.capturePayload(today);
-    final continuity = grant.referenceReading.continuityId;
-    final hasBootId = RegExp(
-      r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-      caseSensitive: false,
-    ).hasMatch(continuity);
-    final elapsed = hasBootId
-        ? clock.read()?.since(grant.referenceReading)
-        : null;
     final capture = _frozen ??= OperationCapture(
       ranchId: draft.scope.ranchId,
       deviceId: access.identity.deviceId,
@@ -53,24 +43,18 @@ final class BirthSubmission {
       authorizationRef: access.authorizationId,
       photos: List.unmodifiable(photos),
       payload: payload,
-      captureContext: {
-        'declared_at': DateTime.now().toUtc().toIso8601String(),
-        'server_reference_at': grant.authorization.serverReferenceAt
-            .toUtc()
-            .toIso8601String(),
-        'monotonic_elapsed_ms': elapsed?.inMilliseconds,
-        'boot_context_id': elapsed == null
-            ? null
-            : grant.referenceReading.continuityId,
-        'time_confidence': elapsed == null ? 'UNCERTAIN' : 'CONTRASTABLE',
-      },
+      captureContext: captureContext(),
     );
-    final existing = await store.drafts.find(draft.scope.ranchId, draftId);
+    // El editor conserva su propio borrador. La cola requiere guardar el
+    // cuerpo exacto del envío antes de promover su intención.
+    final pendingId = 'birth-submit:$draftId';
+    final existing = await store.drafts.find(draft.scope.ranchId, pendingId);
+    if (!isCurrent()) throw const LocalAccessDenied();
     if (existing != null) {
       final intent = await _coordinator.registerDraft(
         ranchId: capture.ranchId,
         kind: capture.kind,
-        draftId: draftId,
+        draftId: pendingId,
       );
       final recovered = await _coordinator.recover(intent);
       if (recovered.status != CaptureConfirmationStatus.pending) {
@@ -84,17 +68,19 @@ final class BirthSubmission {
     }
     await store.drafts.save(
       Draft(
-        draftId: draftId,
+        draftId: pendingId,
         ranchId: capture.ranchId,
         kind: capture.kind,
         payload: capture.payload,
       ),
     );
+    if (!isCurrent()) throw const LocalAccessDenied();
     final intent = await _coordinator.registerDraft(
       ranchId: capture.ranchId,
       kind: capture.kind,
-      draftId: draftId,
+      draftId: pendingId,
     );
+    if (!isCurrent()) throw const LocalAccessDenied();
     return _coordinator.confirm(intent, capture);
   }
 }

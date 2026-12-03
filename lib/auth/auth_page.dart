@@ -18,9 +18,8 @@ class AuthPage extends StatefulWidget {
       verification = null,
       onRecoverAccount = null;
 
-  const AuthPage.registerAccount({super.key})
+  const AuthPage.registerAccount({super.key, this.access})
     : register = true,
-      access = null,
       verification = null,
       onRecoverAccount = null;
 
@@ -42,6 +41,14 @@ class _AuthPageState extends State<AuthPage> {
   bool _hidePassword = true;
   bool _loading = false;
   String? _message;
+  bool _acceptedNotice = false;
+  bool _registered = false;
+  bool _uncertainRegistration = false;
+
+  RegistrationNoticeProvider? get _notice => switch (widget.access) {
+    final RegistrationNoticeProvider notice => notice,
+    _ => null,
+  };
 
   @override
   void dispose() {
@@ -79,6 +86,9 @@ class _AuthPageState extends State<AuthPage> {
               email: identifier,
               phone: phone,
               password: _password.text,
+              acceptedNoticeVersion: _acceptedNotice
+                  ? _notice?.noticeVersion
+                  : null,
             )
           : await access.signIn(
               identifier: identifier,
@@ -91,8 +101,13 @@ class _AuthPageState extends State<AuthPage> {
     if (!mounted) return;
     setState(() {
       _loading = false;
+      _registered = result == AccessResult.registered;
+      _uncertainRegistration = result == AccessResult.registrationUnknown;
       _message = switch (result) {
         AccessResult.authenticated => null,
+        AccessResult.registered => null,
+        AccessResult.registrationRejected => 'No pudimos crear la cuenta. Revisa los datos, usa una contraseña difícil de adivinar y comprueba el aviso vigente.',
+        AccessResult.registrationUnknown => 'No pudimos confirmar si se creó la cuenta. Intenta iniciar sesión con los datos que usaste antes de registrarte otra vez.',
         AccessResult.additionalAuthentication =>
           'Tu cuenta requiere una verificación adicional para iniciar sesión.',
         AccessResult.institutionalAccount =>
@@ -108,7 +123,9 @@ class _AuthPageState extends State<AuthPage> {
       };
     });
 
-    if (result == AccessResult.preview ||
+    if (result == AccessResult.registered ||
+        result == AccessResult.registrationUnknown ||
+        result == AccessResult.preview ||
         result == AccessResult.authenticated) {
       TextInput.finishAutofillContext(shouldSave: false);
       _password.clear();
@@ -211,6 +228,49 @@ class _AuthPageState extends State<AuthPage> {
   Widget _buildForm(BuildContext context, {required bool available}) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final notice = _notice;
+    final missingNotice =
+        notice != null &&
+        (notice.noticeVersion.trim().isEmpty ||
+            notice.noticeText.trim().isEmpty ||
+            notice.noticeVersion.length > 32);
+    if (widget.register &&
+        (_registered ||
+            _uncertainRegistration ||
+            missingNotice ||
+            !available)) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              _registered ? 'Cuenta creada' : 'Crea tu cuenta',
+              style: theme.textTheme.headlineSmall,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              _registered
+                  ? 'Inicia sesión con tu teléfono o correo y la contraseña que elegiste.'
+                  : _message ??
+                        (missingNotice
+                            ? 'El registro estará disponible cuando se publique el aviso de privacidad para esta aplicación.'
+                            : 'El registro necesita una conexión configurada con OviApp.'),
+              style: theme.textTheme.bodyLarge,
+            ),
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: () => Navigator.of(context).maybePop(),
+            child: const Text('Volver al inicio de sesión'),
+          ),
+        ],
+      );
+    }
     return Form(
       key: _form,
       child: AutofillGroup(
@@ -350,6 +410,41 @@ class _AuthPageState extends State<AuthPage> {
               onFieldSubmitted: (_) => _submit(),
             ),
             const SizedBox(height: 24),
+            if (widget.register && notice != null) ...[
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text('Leer el aviso de privacidad'),
+                children: [SelectableText(notice.noticeText)],
+              ),
+              FormField<bool>(
+                initialValue: false,
+                validator: (value) => value == true
+                    ? null
+                    : 'Acepta el aviso para crear tu cuenta.',
+                builder: (field) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: _acceptedNotice,
+                      title: const Text('Leí y acepto el aviso de privacidad'),
+                      onChanged: _loading
+                          ? null
+                          : (value) {
+                              setState(() => _acceptedNotice = value == true);
+                              field.didChange(value == true);
+                            },
+                    ),
+                    if (field.hasError)
+                      Text(
+                        field.errorText!,
+                        style: TextStyle(color: colors.error),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             if (_loading) const LinearProgressIndicator(),
             if (_message case final message?) ...[
               Semantics(
@@ -367,13 +462,15 @@ class _AuthPageState extends State<AuthPage> {
               onPressed: _loading ? null : _submit,
               child: Text(widget.register ? 'Continuar' : 'Iniciar sesión'),
             ),
-            if (!widget.register && !available) ...[
+            if (!widget.register &&
+                (widget.verification == null || !available)) ...[
               const SizedBox(height: 12),
               OutlinedButton(
                 onPressed: () {
                   Navigator.of(context).push<void>(
                     MaterialPageRoute<void>(
-                      builder: (_) => const AuthPage.registerAccount(),
+                      builder: (_) =>
+                          AuthPage.registerAccount(access: widget.access),
                     ),
                   );
                 },

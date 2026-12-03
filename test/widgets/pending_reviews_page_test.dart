@@ -547,10 +547,7 @@ void main() {
         find.text('No fue posible consultar las fichas de prueba.'),
         findsOneWidget,
       );
-      expect(
-        find.text('Referencia para soporte: req-ficticia-pendientes'),
-        findsOneWidget,
-      );
+      expect(find.text('Copiar referencia para soporte'), findsOneWidget);
       expect(find.text('Folio OV-001'), findsNothing);
 
       service.recordsResults.remove(RecordQuality.provisional);
