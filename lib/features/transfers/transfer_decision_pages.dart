@@ -608,9 +608,9 @@ class _AcceptBodyState extends State<_AcceptBody> {
         child: Text(_sending ? 'Enviando…' : 'Revisar y aceptar el lote'),
       ),
       supporting: hasErrors
-          ? const Semantics(
+          ? Semantics(
               liveRegion: true,
-              child: Text('Revisa los datos marcados.'),
+              child: const Text('Revisa los datos marcados.'),
             )
           : null,
       children: [

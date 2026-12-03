@@ -306,9 +306,9 @@ class _PrepareBodyState extends State<_PrepareBody> {
             ),
             supporting: _problems.isEmpty
                 ? null
-                : const Semantics(
+                : Semantics(
                     liveRegion: true,
-                    child: Text('Completa los datos marcados.'),
+                    child: const Text('Completa los datos marcados.'),
                   ),
           )
         else
